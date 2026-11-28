@@ -2051,6 +2051,9 @@ def test_audit_keeps_numeric_usage_values_under_token_keys(tmp_path: Path) -> No
     from rbit.audit import AuditLog
 
     log = AuditLog(tmp_path)
-    log.record("turn", args={"max_tokens": 4096, "input_tokens": 1200})
+    log.record("turn", args={"max_tokens": 4096, "input_tokens": 1200, "tokens": [1, 2], "password": 123456, "pin_token": 884213})
     text = "".join(p.read_text() for p in (tmp_path / ".rbit" / "audit").glob("*.jsonl"))
     assert "4096" in text and "1200" in text
+    assert "123456" not in text and "884213" not in text
+    from rbit.audit import redact
+    assert "hunter2" not in redact("x" * 150 + "_password=hunter2")

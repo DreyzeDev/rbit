@@ -25,13 +25,24 @@ _SECRET_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
     (re.compile(r"\b(gh[pousr])_[A-Za-z0-9]{16,}"), r"\1_***REDACTED***"),
     (re.compile(r"\b(xox[baprs])-[A-Za-z0-9-]{10,}"), r"\1-***REDACTED***"),
     (
-        re.compile(r"(?i)(?<![A-Za-z0-9_])([A-Za-z0-9_]{0,100}?(?:api[_-]?key|secret|password|passwd|pwd|token)[A-Za-z0-9_-]{0,60})([\"']?\s*[:=]\s*)(\"[^\"]*\"|'[^']*'|\S+)"),
+        re.compile(r"(?i)((?:api[_-]?key|secret|password|passwd|pwd|token)[A-Za-z0-9_-]{0,60})([\"']?\s*[:=]\s*)(\"[^\"]*\"|'[^']*'|\S+)"),
         r"\1\2***REDACTED***",
     ),
 )
 
 MAX_FIELD_CHARS = 4000
 _SECRET_KEY = re.compile(r"(?i)(api[_-]?key|token|secret|password|passwd|pwd)")
+
+
+_PLURAL_TOKENS = re.compile(r"(?i)tokens")
+_HARD_SECRET = re.compile(r"(?i)api[_-]?key|secret|password|passwd|pwd")
+
+
+def _is_secret_key(name: str) -> bool:
+    """A field name that holds a credential. `tokens` (plural: usage counts, `max_tokens`) is not one."""
+    if not _SECRET_KEY.search(name):
+        return False
+    return bool(_HARD_SECRET.search(name)) or not _PLURAL_TOKENS.search(name)
 
 
 def redact(text: str) -> str:
@@ -58,7 +69,7 @@ def _clip(value: Any, limit: int = MAX_FIELD_CHARS, *, redacting: bool = False) 
     if isinstance(value, dict):
         out: dict[str, Any] = {}
         for k, v in value.items():
-            if redacting and isinstance(v, (str, bytes, list, tuple, set, frozenset, dict)) and len(v) and _SECRET_KEY.search(str(k)):
+            if redacting and v is not None and v != "" and _is_secret_key(str(k)):
                 out[str(k)] = "***REDACTED***"
             else:
                 out[str(k)] = _clip(v, limit, redacting=redacting)

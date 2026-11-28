@@ -113,7 +113,7 @@ _FALSE_PASS_CONTEXT_RE = re.compile(
 )
 
 
-_GUARD_MARKERS = ("**[loop guard]**", "**[budget guard]**", "**[fallback]**", "**[provider error]**", "**[max steps]**", "**[error]**", "**budget guard:**")
+_GUARD_MARKERS = ("**[loop guard]**", "**[budget guard]**", "**[fallback]**", "**[provider error]**", "**[max steps]**")
 
 
 def _claims_success(reply_text: str) -> bool:
