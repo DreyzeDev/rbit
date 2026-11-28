@@ -751,6 +751,8 @@ def _run_models(workspace: Path, provider: str | None, verbose: bool, refresh: b
         engine = AgentEngine(workspace=workspace, executor=ToolExecutor(workspace=workspace, session=Session(), get_config=lambda: cfg), get_config=lambda: cfg)
         key = storage.resolve_api_key(cfg).strip()
         base = str(cfg.get("api_base") or "")
+        if key and not engine._key_allowed(cfg, key, base):
+            key = ""  # an environment key is not sent to a foreign api_base
         if base and key:
             ok, message, fetched = asyncio.run(engine.fetch_provider_models(base, key))
             if ok and fetched:

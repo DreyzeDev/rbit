@@ -4001,6 +4001,8 @@ class ToolExecutor:
         api_key = str(image_cfg.get("api_key") or "").strip() or (
             self.storage.resolve_api_key(config) if self.storage else ""
         )
+        if api_key and not image_cfg.get("api_key") and not StorageManager.env_key_allowed(api_key, api_base):
+            api_key = ""  # an environment key is only sent to its own provider
         if not api_key:
             return ToolResult(False, "image_generate: missing API key", "Configure `image.api_key` or the provider key.")
         model = str(image_cfg.get("model") or args.get("model") or "gpt-image-1")

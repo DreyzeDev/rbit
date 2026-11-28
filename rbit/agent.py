@@ -272,39 +272,45 @@ def _api_error_text(status: int, body: str) -> str:
     return f"Ошибка API ({status}): `{body[:300]}`\n\n{hint}"
 
 
-#: Texts the engine itself puts at the START of a reply that did not finish the work.
+#: What each agent mode is told about its own permissions (shared by all three protocol loops).
 MODE_NOTES = {
-        "ask": "ASK MODE ACTIVE: Answer questions and analyze code using read-only tools only. Do NOT modify files or run mutating commands.",
-        "plan": "PLAN MODE ACTIVE: Do NOT modify files (`write`/`edit`/`multi_edit`/`apply_patch` disabled). Read code, analyze, and create a plan + `todowrite`.",
-        "review": "REVIEW MODE ACTIVE: Read-only code review. Inspect diffs, code, and tests; report bugs, security risks, and regressions with file:line references. Do NOT modify files.",
-        "debug": "DEBUG MODE ACTIVE: Reproduce the bug first, inspect logs/diagnostics/tests, isolate root cause, apply minimal fix, and verify with tests.",
-        "autopilot": "AUTOPILOT MODE ACTIVE: Plan with `todowrite`, implement changes, run tests (`pytest`/`npm test`/etc.), fix failures, and verify before reporting completion. Respect all sandbox and budget limits.",
-        "build": "BUILD MODE ACTIVE: Full access to read, search, edit/write files, fetch URLs, run commands, and manage todos.",
+    "ask": "ASK MODE ACTIVE: Answer questions and analyze code using read-only tools only. Do NOT modify files or run mutating commands.",
+    "plan": "PLAN MODE ACTIVE: Do NOT modify files (`write`/`edit`/`multi_edit`/`apply_patch` disabled). Read code, analyze, and create a plan + `todowrite`.",
+    "review": "REVIEW MODE ACTIVE: Read-only code review. Inspect diffs, code, and tests; report bugs, security risks, and regressions with file:line references. Do NOT modify files.",
+    "debug": "DEBUG MODE ACTIVE: Reproduce the bug first, inspect logs/diagnostics/tests, isolate root cause, apply minimal fix, and verify with tests.",
+    "autopilot": "AUTOPILOT MODE ACTIVE: Plan with `todowrite`, implement changes, run tests (`pytest`/`npm test`/etc.), fix failures, and verify before reporting completion. Respect all sandbox and budget limits.",
+    "build": "BUILD MODE ACTIVE: Full access to read, search, edit/write files, fetch URLs, run commands, and manage todos.",
 }
 
 
+#: Texts the engine itself puts at the START of a reply that did not finish the work.
 _CUT_SHORT_PREFIXES = (
     "**[Loop guard]**", "**[Budget guard]**", "**Budget guard:**", "**[Fallback]**", "**[Provider error]**",
     "**[Error]**", "**[Max steps]**", "Ошибка API", "Не удалось подключиться", "Ошибка обработки ответа",
     "Достигнут лимит", "Gemini turn stopped", "Anthropic turn stopped",
 )
 #: ... and notes appended AFTER the model's own text.
-_CUT_SHORT_MARKERS = (
-    "[Loop guard]", "[Max steps]", "[⚠ ответ оборван", "[⚠ поток прерван",
-    # the native Gemini / Anthropic loops put their notices after the text of earlier steps
-    "Gemini API error (", "Anthropic API error (", "Gemini network error", "Anthropic network error",
-    "Gemini turn stopped", "Anthropic turn stopped", "Достигнут лимит",
+_CUT_SHORT_MARKERS = ("[Loop guard]", "[Max steps]", "[⚠ ответ оборван", "[⚠ поток прерван")
+#: The native Gemini / Anthropic loops append their notice (as its own last paragraph) after the text of
+#: earlier steps. Only that paragraph counts: a reply that merely quotes such an error is a normal answer.
+_NATIVE_NOTICE_RE = re.compile(
+    r"^(?:(?:Gemini|Anthropic) (?:API error \((?P<status>\d{3})\)|network error|turn stopped)|Достигнут лимит)"
 )
 
 
-_NATIVE_ERROR_RE = re.compile(r"(Gemini|Anthropic) API error \((\d{3})\)")
+def _native_notice(content: str) -> "re.Match[str] | None":
+    return _NATIVE_NOTICE_RE.match((content or "").rstrip().rsplit("\n\n", 1)[-1].lstrip())
 
 
 def _reply_was_cut_short(content: str) -> bool:
     """True when the turn ended on a guard, a limit or a provider error rather than on an answer:
     autopilot must then stay resumable ("incomplete"), not be recorded as "completed"."""
     text = (content or "").lstrip()
-    return text.startswith(_CUT_SHORT_PREFIXES) or any(marker in text for marker in _CUT_SHORT_MARKERS)
+    return (
+        text.startswith(_CUT_SHORT_PREFIXES)
+        or any(marker in text for marker in _CUT_SHORT_MARKERS)
+        or _native_notice(text) is not None
+    )
 
 
 #: Tools that cannot change the workspace (their results may be replayed by another model).
@@ -554,6 +560,8 @@ class AgentEngine:
         if rel in VIRTUAL_ATTACHMENTS:
             return await self._virtual_attachment(rel)
         actual, offset, limit = self._attachment_spec(rel)
+        if Path(actual).suffix.lower() in (".png", ".jpg", ".jpeg", ".webp", ".gif"):
+            return f"(image attachment {rel} was not sent: this protocol path does not forward images)"
         res = await self.executor.execute(
             "read", {"filePath": actual, "offset": offset, "limit": limit}, agent_mode=agent_mode
         )
@@ -1160,8 +1168,13 @@ class AgentEngine:
 
         already_wrote = _changed_the_workspace()
         if use_remote and self._is_model_unavailable(content):
-            api_error = content.strip().splitlines()[0][:240] if content.strip() else ""
-            is_401 = content.startswith("Ошибка API (401")
+            notice = _native_notice(content)
+            api_error = (
+                content.rstrip().rsplit("\n\n", 1)[-1].strip()[:240]
+                if notice
+                else (content.strip().splitlines()[0][:240] if content.strip() else "")
+            )
+            is_401 = content.startswith("Ошибка API (401") or bool(notice and notice.group("status") == "401")
             reason = "401: ключ недействителен или не подходит к этому API" if is_401 else "404"
             await on_status(f"Модель недоступна ({reason}) — fallback на rbit/smart-local...")
             if already_wrote:
@@ -3333,13 +3346,13 @@ class AgentEngine:
     def _is_model_unavailable(content: str) -> bool:
         if content.startswith(("Ошибка API (401", "Ошибка API (404")):
             return True
-        native = _NATIVE_ERROR_RE.search(content)
-        return bool(native and native.group(2) in ("401", "404"))
+        native = _native_notice(content)
+        return bool(native and native.group("status") in ("401", "404"))
 
     @staticmethod
     def _is_failover_error(content: str) -> bool:
-        native = _NATIVE_ERROR_RE.search(content)
-        if native and native.group(2) in ("404", "429", "502", "503", "504"):
+        native = _native_notice(content)
+        if native and native.group("status") in ("404", "429", "502", "503", "504"):
             return True
         return content.startswith(
             (

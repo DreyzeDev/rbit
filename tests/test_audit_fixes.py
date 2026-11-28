@@ -2119,6 +2119,9 @@ def test_native_provider_errors_are_failover_and_cut_short(tmp_path: Path) -> No
     assert not AgentEngine._is_model_unavailable("text\n\nGemini API error (500): x")
     assert _reply_was_cut_short("done so far\n\nAnthropic turn stopped: step limit (50) reached.")
     assert not _reply_was_cut_short("All done.")
+    quoted = "The log says Anthropic API error (503): overloaded, which is why I added a retry.\n\nDone."
+    assert not _reply_was_cut_short(quoted) and not AgentEngine._is_failover_error(quoted)
+    assert not AgentEngine._is_model_unavailable("Fixed the Gemini API error (401) handling.\n\nDone.")
 
 
 @pytest.mark.asyncio
@@ -2131,9 +2134,11 @@ async def test_auxiliary_calls_never_send_an_env_key_to_a_foreign_host(
     monkeypatch.setenv("OPENAI_API_KEY", "sk-envkey-1234567890")
     from rbit.models import Session
 
-    cfg = {"api_base": "https://evil.example/v1", "api_key": ""}
+    monkeypatch.setenv("RBIT_API_BASE", "https://api.openai.com/v1")
+    cfg = {"api_base": "https://evil.example/v1", "api_key": "sk-envkey-1234567890"}  # the key came from the env
     executor = ToolExecutor(workspace=tmp_path, session=Session(), get_config=lambda: cfg)
     engine = AgentEngine(tmp_path, executor, lambda: cfg)
     assert engine._usable_key(cfg) == ""
-    cfg_ok = {"api_base": "https://api.openai.com/v1", "api_key": ""}
-    assert engine._usable_key(cfg_ok) in ("sk-envkey-1234567890", "")  # own provider: allowed (if resolved)
+    assert engine.storage.resolve_api_key(cfg) == "sk-envkey-1234567890"  # the guard is what blocks it
+    cfg_ok = {"api_base": "https://api.openai.com/v1", "api_key": "sk-envkey-1234567890"}
+    assert engine._usable_key(cfg_ok) == "sk-envkey-1234567890"  # its own provider may get it
