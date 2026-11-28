@@ -132,6 +132,13 @@ class PersistentShell:
         except (asyncio.TimeoutError, ProcessLookupError):
             pass
 
+    def terminate(self) -> None:
+        """Synchronous best-effort stop (process exit, TUI quit): the shell and what it started."""
+        process = self.process
+        self.process = None
+        if process is not None and process.returncode is None:
+            self._kill_group(process)
+
     @staticmethod
     def _kill_group(process: asyncio.subprocess.Process) -> None:
         """SIGKILL the shell and everything it started (they share the shell's process group)."""

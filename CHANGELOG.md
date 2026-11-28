@@ -29,6 +29,18 @@ All notable changes to rbit are documented here. The format follows
 
 ### Fixed
 
+- Bug hunt, round 3: the browser tool's SSRF check covered only the first URL — a public page could
+  redirect (or be clicked) to `169.254.169.254`/localhost and the text came back to the model; every
+  request now passes the guard, redirects are followed hop by hop, and the (persistent) Playwright
+  session runs on one dedicated thread (the sync API fails across threads) and is torn down fully
+  after a failed launch; the page title is treated as untrusted and U+2060-2069 no longer hide an
+  injection phrase. `ssh_exec`/`docker`/`gh` children no longer inherit stdin (under `rbit acp` they
+  could swallow protocol messages), are capped, killed with their group on timeout/cancel and reaped.
+  The terminal shell and the browser are stopped when the TUI quits, after each `rbit serve`/ACP turn
+  and at interpreter exit (they were orphaned). ACP: attached files (`resource`/`resource_link`) reach
+  the model, and a cancelled prompt leaves no unanswered user message. Subagents: names are found
+  regardless of case, `tools: [a, b]` parses, a `mode: build` agent without `tools:` can edit, and a
+  config agent replaces the builtin of the same name.
 - Bug hunt, files reviewed one by one: the persistent `terminal` tool corrupted output (multibyte
   characters split across reads, a stripped leading space in ` M file`, deleted lines that looked like a
   Windows banner), left `sleep`/servers running after a timeout or interrupt, let `read`/`cat` swallow

@@ -859,8 +859,9 @@ def _parse_ip_literal(host: str) -> ipaddress.IPv4Address | ipaddress.IPv6Addres
         return None
 
 
-async def check_url_safe(url: str, *, allow_private: bool = False) -> str | None:
-    """SSRF guard: returns an error message when `url` must not be fetched, else None."""
+def url_block_reason(url: str, *, allow_private: bool = False) -> str | None:
+    """SSRF guard (blocking): a reason when `url` must not be fetched, else None. For callers that
+    cannot await, such as the browser's request interceptor."""
     try:
         parsed = urlparse(url)
         host = parsed.hostname or ""
@@ -881,7 +882,7 @@ async def check_url_safe(url: str, *, allow_private: bool = False) -> str | None
             return f"blocked: {host} is a private, loopback or link-local address"
         return None
     try:
-        infos = await asyncio.to_thread(socket.getaddrinfo, host, None)
+        infos = socket.getaddrinfo(host, None)
     except (socket.gaierror, UnicodeError, OSError):
         return None  # unresolvable: the request itself will fail
     for info in infos:
@@ -892,6 +893,11 @@ async def check_url_safe(url: str, *, allow_private: bool = False) -> str | None
         if _is_blocked_ip(ip):
             return f"blocked: {host} resolves to a private, loopback or link-local address ({ip})"
     return None
+
+
+async def check_url_safe(url: str, *, allow_private: bool = False) -> str | None:
+    """SSRF guard: returns an error message when `url` must not be fetched, else None."""
+    return await asyncio.to_thread(url_block_reason, url, allow_private=allow_private)
 
 
 @dataclass
@@ -1203,6 +1209,7 @@ class ToolExecutor:
         self.question_cb = question_cb
         self.audit = audit
         self._terminal_shell: Any = None
+        self._resource_cleanup_registered = False
         self._browser_session: Any = None
         self.undo_stack: list[FileSnapshot] = []
         self.redo_stack: list[FileSnapshot] = []
@@ -1987,6 +1994,38 @@ class ToolExecutor:
         return f"Rewound workspace to `{meta.label}` ({restored} restored, {removed} removed{notes})."
 
     # --- Direct Bang Shell Execution (!command) ---
+    def terminate_resources(self) -> None:
+        """Stops what this executor started and left running: the persistent terminal shell (and its
+        children) and the browser. Synchronous and best-effort, safe to call more than once; it is
+        also registered to run at interpreter exit, so no entry point has to remember it."""
+        shell, self._terminal_shell = self._terminal_shell, None
+        if shell is not None:
+            try:
+                shell.terminate()
+            except Exception:  # noqa: BLE001 - shutting down
+                pass
+        browser, self._browser_session = self._browser_session, None
+        if browser is not None:
+            try:
+                browser.shutdown()
+            except Exception:  # noqa: BLE001 - shutting down
+                pass
+
+    def _register_resource_cleanup(self) -> None:
+        if not self._resource_cleanup_registered:
+            import atexit
+            import weakref
+
+            self._resource_cleanup_registered = True
+            ref = weakref.ref(self)
+
+            def _cleanup() -> None:
+                executor = ref()
+                if executor is not None:
+                    executor.terminate_resources()
+
+            atexit.register(_cleanup)
+
     async def execute_bang_shell(self, command: str) -> ToolResult:
         t0 = time.perf_counter()
         res = await self._run_subprocess(command)
@@ -3544,7 +3583,9 @@ class ToolExecutor:
             )
         action = str(args.get("action") or "open").strip().lower()
         if self._browser_session is None:
-            self._browser_session = BrowserSession()
+            allow_private = self._allow_private_fetch()
+            self._browser_session = BrowserSession(url_guard=lambda url: url_block_reason(url, allow_private=allow_private))
+            self._register_resource_cleanup()
         session: BrowserSession = self._browser_session
         try:
             if action == "open":
@@ -3552,21 +3593,20 @@ class ToolExecutor:
                 problem = await check_url_safe(page_url, allow_private=self._allow_private_fetch())
                 if problem:
                     return ToolResult(False, "blocked: unsafe URL", f"browser open refused `{page_url}`: {problem}")
-                result = await asyncio.to_thread(session.open, page_url)
+                result = await session.run(session.open, page_url)
             elif action == "click":
-                result = await asyncio.to_thread(session.click, str(args.get("selector") or ""))
+                result = await session.run(session.click, str(args.get("selector") or ""))
             elif action == "fill":
-                result = await asyncio.to_thread(
-                    session.fill, str(args.get("selector") or ""), str(args.get("value") or "")
-                )
+                result = await session.run(session.fill, str(args.get("selector") or ""), str(args.get("value") or ""))
             elif action in ("content", "snapshot"):
-                result = await asyncio.to_thread(session.content)
+                result = await session.run(session.content)
             elif action == "screenshot":
                 target_path = self.resolve_path(str(args.get("path") or "screenshot.png"))
-                result = await asyncio.to_thread(session.screenshot, str(target_path))
+                result = await session.run(session.screenshot, str(target_path))
             elif action == "close":
-                result = await asyncio.to_thread(session.close)
+                await asyncio.to_thread(session.shutdown)
                 self._browser_session = None
+                return ToolResult(True, "browser closed", "Browser session closed.")
             else:
                 return ToolResult(
                     False,
@@ -3864,6 +3904,7 @@ class ToolExecutor:
                 return ToolResult(False, "terminal: sandbox unavailable", str(exc))
             policy = sandbox.policy_for(cfg, self.workspace) if sandbox.enabled(cfg) else None
             self._terminal_shell = PersistentShell(self.workspace, policy=policy)
+            self._register_resource_cleanup()
         shell: PersistentShell = self._terminal_shell
         if action == "close":
             await shell.close()

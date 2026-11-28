@@ -27,6 +27,11 @@ logger = logging.getLogger("rbit.acp")
 Runner = Callable[[str, str, Callable[[str], Awaitable[None]]], Awaitable[str]]
 
 
+def _attr(value: str) -> str:
+    """An XML-attribute-safe copy of `value` (the uri/name come from the client)."""
+    return value.replace("&", "&amp;").replace('"', "&quot;").replace("<", "&lt;").replace(">", "&gt;")[:500]
+
+
 class ACPServer:
     def __init__(self, runner: Runner | None = None, workspace: Path | None = None) -> None:
         self.workspace = (workspace or Path.cwd()).resolve()
@@ -84,16 +89,25 @@ class ACPServer:
             if text:
                 await send_chunk(text)
 
-        reply = await engine.run_turn(
-            session=session,
-            user_msg=user_msg,
-            agent_mode=self.modes.get(session_id, "build"),
-            model_id=self.models.get(session_id) or str(storage.load_config().get("model", "rbit/smart-local")),
-            on_tool_start=_noop,
-            on_tool_end=_noop,
-            on_status=_status,
-            on_stream_chunk=_chunk,
-        )
+        try:
+            reply = await engine.run_turn(
+                session=session,
+                user_msg=user_msg,
+                agent_mode=self.modes.get(session_id, "build"),
+                model_id=self.models.get(session_id) or str(storage.load_config().get("model", "rbit/smart-local")),
+                on_tool_start=_noop,
+                on_tool_end=_noop,
+                on_status=_status,
+                on_stream_chunk=_chunk,
+            )
+        except BaseException:
+            # The turn did not finish (error, `session/cancel`): do not leave an unanswered user
+            # message behind, or a retry would send it twice.
+            if session.messages and session.messages[-1] is user_msg:
+                session.messages.pop()
+            raise
+        finally:
+            executor.terminate_resources()  # a new executor per prompt: stop its shell/browser now
         session.messages.append(reply)
         storage.save_session(session)
         if getattr(reply, "interrupted", False):
@@ -263,18 +277,43 @@ class ACPServer:
             }
         return None
 
+    #: Text of one attached file kept in the prompt (editors send whole files for `@file`).
+    MAX_ATTACHMENT_CHARS = 100_000
+
     @staticmethod
     def _extract_prompt(parts: Any) -> str:
+        """The prompt text. `text` blocks as they are; `resource` (embedded file contents) and
+        `resource_link` blocks (what an editor sends for `@main.py`) become <attachment> sections,
+        so the model actually sees what the user attached (`embeddedContext` is advertised)."""
         if isinstance(parts, str):
             return parts.strip()
         if not isinstance(parts, list):
             return ""
         texts: list[str] = []
         for part in parts:
-            if isinstance(part, dict) and part.get("type") == "text":
+            if not isinstance(part, dict):
+                continue
+            kind = part.get("type")
+            if kind == "text":
                 text = str(part.get("text") or "").strip()
                 if text:
                     texts.append(text)
+            elif kind == "resource":
+                resource = part.get("resource")
+                if isinstance(resource, dict):
+                    uri = str(resource.get("uri") or "")
+                    body = resource.get("text")
+                    if isinstance(body, str) and body:
+                        limit = ACPServer.MAX_ATTACHMENT_CHARS
+                        more = "\n[… truncated]" if len(body) > limit else ""
+                        texts.append(f'<attachment uri="{_attr(uri)}">\n{body[:limit]}{more}\n</attachment>')
+                    elif uri:
+                        texts.append(f'<attachment uri="{_attr(uri)}"/>  (binary content not included)')
+            elif kind == "resource_link":
+                uri = str(part.get("uri") or "")
+                name = str(part.get("name") or "")
+                if uri or name:
+                    texts.append(f'<attachment uri="{_attr(uri)}" name="{_attr(name)}"/>  (a link: read the file if you need it)')
         return "\n".join(texts).strip()
 
     async def serve(self, stdin: Any = None, stdout: Any = None) -> None:

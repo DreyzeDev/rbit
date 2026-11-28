@@ -230,10 +230,10 @@ async def _run_headless(args: argparse.Namespace) -> int:
     model_id = args.model or cfg.get("model", "rbit/smart-local")
     agent_mode = args.agent or "build"
     if agent_mode not in ("ask", "plan", "build", "debug", "review", "autopilot"):
-        from rbit.subagents import load_subagents, subagent_names
+        from rbit.subagents import find_subagent, load_subagents, subagent_names
 
         definitions = load_subagents(workspace, cfg)
-        definition = definitions.get(agent_mode)
+        definition = find_subagent(definitions, agent_mode)
         if definition is None:
             console.print(f"[red]Unknown agent:[/] {markup_escape(agent_mode)}. Available: build, plan, " + markup_escape(", ".join(subagent_names(definitions))))
             return 1
@@ -4831,9 +4831,12 @@ def _run_serve(
     ):
         loop = asyncio.new_event_loop()
         asyncio.set_event_loop(loop)
+        turn_executor: ToolExecutor | None = None
         turn_cfg = dict(cfg)  # per-turn copy: an `effort` override must not leak into other turns
         try:
-            executor = ToolExecutor(workspace=workspace, session=session, storage=storage, get_config=lambda: turn_cfg)
+            executor = turn_executor = ToolExecutor(
+                workspace=workspace, session=session, storage=storage, get_config=lambda: turn_cfg
+            )
             approvals_on = os.environ.get("RBIT_APPROVALS") == "1"
             executor.always_allow_bash = not approvals_on
 
@@ -4979,6 +4982,8 @@ def _run_serve(
                     pass
             with active_lock:
                 active_turns.pop(session.id, None)
+            if turn_executor is not None:
+                turn_executor.terminate_resources()  # one executor per turn: do not leak its shell/browser
             sink.put({"type": "done", "session_id": session.id})
             sink.put(None)
             loop.close()

@@ -35,7 +35,7 @@ from .envscrub import sanitized_env
 from .usage import BudgetGuard, UsageLedger, estimate_cost, extract_provider_cost, normalize_budget_mode, split_usage
 from .skills import load_skills, skills_prompt
 from .storage import StorageManager
-from .subagents import READONLY_TOOL_NAMES, SubagentDef, load_subagents, subagent_names
+from .subagents import READONLY_TOOL_NAMES, SubagentDef, find_subagent, load_subagents, subagent_names
 from .tools import (
     OPENAI_TOOLS_SCHEMA,
     READONLY_TOOLS,
@@ -3040,7 +3040,7 @@ class AgentEngine:
         kind = str(args.get("agent") or "explore").strip().lower()
         cfg = self.get_config() or {}
         definitions = load_subagents(self.workspace, cfg)
-        definition = definitions.get(kind)
+        definition = find_subagent(definitions, kind)
         if definition is None:
             return ToolResult(
                 False,

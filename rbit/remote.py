@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import asyncio
+import os
+import signal
 import re
 
 from .envscrub import sanitized_env
@@ -64,6 +66,10 @@ def build_ssh_exec_cmd(
     return cmd
 
 
+#: Output kept from one remote command (callers truncate further); the rest is read and dropped.
+MAX_REMOTE_OUTPUT_BYTES = 2_000_000
+
+
 async def run_remote_argv(
     argv: list[str],
     *,
@@ -76,17 +82,52 @@ async def run_remote_argv(
         env.update(extra_env)
     proc = await asyncio.create_subprocess_exec(
         *argv,
+        # Never the parent's stdin: under `rbit acp` that is the JSON-RPC pipe (ssh forwards stdin to
+        # the remote command and would swallow the client's next message), in the TUI the terminal.
+        stdin=asyncio.subprocess.DEVNULL,
         stdout=asyncio.subprocess.PIPE,
         stderr=asyncio.subprocess.STDOUT,
         env=env,
+        start_new_session=os.name != "nt",
     )
+    chunks: list[bytes] = []
+    kept = 0
+
+    async def collect() -> None:
+        nonlocal kept
+        assert proc.stdout is not None
+        while True:
+            data = await proc.stdout.read(65536)
+            if not data:
+                return
+            if kept < MAX_REMOTE_OUTPUT_BYTES:  # past the cap keep reading (the child must not block) but drop
+                chunks.append(data[: MAX_REMOTE_OUTPUT_BYTES - kept])
+                kept += len(chunks[-1])
+
     try:
-        stdout, _ = await asyncio.wait_for(proc.communicate(), timeout=max(1.0, float(timeout)))
+        await asyncio.wait_for(collect(), timeout=max(1.0, float(timeout)))
+        await proc.wait()
     except asyncio.TimeoutError:
-        try:
-            proc.kill()
-        except ProcessLookupError:
-            pass
+        await _stop(proc)
         return 124, f"Remote command timed out after {timeout:.0f}s."
-    text = (stdout or b"").decode("utf-8", errors="replace")
+    except asyncio.CancelledError:  # the tool call was cancelled: do not leave ssh/gh running
+        await _stop(proc)
+        raise
+    text = b"".join(chunks).decode("utf-8", errors="replace")
     return int(proc.returncode or 0), text
+
+
+async def _stop(proc: asyncio.subprocess.Process) -> None:
+    """Kill the child (and its group) and reap it."""
+    if proc.returncode is None:
+        try:
+            if os.name != "nt" and proc.pid:
+                os.killpg(proc.pid, signal.SIGKILL)
+            else:
+                proc.kill()
+        except (ProcessLookupError, PermissionError, OSError):
+            pass
+    try:
+        await asyncio.wait_for(proc.wait(), timeout=5.0)
+    except Exception:  # noqa: BLE001 - best effort
+        pass

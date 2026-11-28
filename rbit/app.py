@@ -797,6 +797,10 @@ class RbitApp(App[None]):
 
     def on_unmount(self) -> None:
         try:
+            self.executor.terminate_resources()  # the terminal shell and the browser must not outlive the app
+        except Exception:
+            pass
+        try:
             self.mcp.terminate()
         except Exception:
             pass

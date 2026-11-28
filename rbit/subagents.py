@@ -27,6 +27,9 @@ READONLY_TOOL_NAMES = {
     "list_changes", "todowrite", "skill",
 }
 
+#: What a `mode: build` agent may use when its definition lists no `tools:`.
+BUILD_TOOL_NAMES = READONLY_TOOL_NAMES | {"write", "edit", "multi_edit", "apply_patch", "bash"}
+
 EXPLORE_PROMPT = (
     "You are an explore subagent inside rbit. You have ONLY read-only tools. "
     "{workspace}\n"
@@ -110,7 +113,11 @@ def _parse_tools(value: Any) -> set[str] | None:
     if value is None:
         return None
     if isinstance(value, str):
-        items = [part.strip() for part in value.replace(";", ",").split(",")]
+        # frontmatter is read as text: `tools: [read, grep]` arrives as "[read, grep]"
+        text = value.strip()
+        if text.startswith("[") and text.endswith("]"):
+            text = text[1:-1]
+        items = [part.strip().strip("'\"").strip() for part in text.replace(";", ",").split(",")]
     elif isinstance(value, (list, tuple, set)):
         items = [str(part).strip() for part in value]
     else:
@@ -122,8 +129,9 @@ def _definition(name: str, meta: dict[str, Any], body: str, source: str) -> Suba
     mode = str(meta.get("mode") or "").strip().lower()
     read_only = mode not in ("build", "primary", "all")
     tools = _parse_tools(meta.get("tools")) if isinstance(meta, dict) else None
-    if tools is None and read_only:
-        tools = set(READONLY_TOOL_NAMES)
+    if tools is None:
+        # a build agent with no `tools:` list is a coder, not a read-only agent that cannot edit
+        tools = set(READONLY_TOOL_NAMES if read_only else BUILD_TOOL_NAMES)
     return SubagentDef(
         name=name,
         description=str(meta.get("description") or "").strip(),
@@ -202,8 +210,16 @@ def load_subagents(workspace: Path, config: dict[str, Any] | None = None) -> dic
             if not any(key in entry for key in ("description", "prompt", "mode", "tools", "model")):
                 continue
             definition = _definition(str(name), entry, str(entry.get("prompt") or ""), "config")
-            agents[str(name)] = definition
+            _store(agents, str(name), definition, override=True)  # config wins, case-insensitively
     return agents
+
+
+def find_subagent(agents: dict[str, SubagentDef], name: str) -> SubagentDef | None:
+    """Looks an agent up by name, ignoring case (`CodeReviewer.md` is found as `codereviewer`)."""
+    if name in agents:
+        return agents[name]
+    lowered = name.strip().lower()
+    return next((definition for key, definition in agents.items() if key.lower() == lowered), None)
 
 
 def subagent_names(agents: dict[str, SubagentDef]) -> list[str]:
