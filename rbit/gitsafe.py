@@ -24,7 +24,11 @@ _FORCING_LONG = ("--ext-diff", "--textconv")
 def _forces_external(token: str) -> bool:
     """`--ext-diff`, `--textconv` or any abbreviation git accepts (`--ext`, `--textc=...`)."""
     name = token.split("=", 1)[0]
-    return len(name) > 2 and name.startswith("--") and any(full.startswith(name) for full in _FORCING_LONG)
+    if name == "--text":  # a different, exact option (`-a`): `--text` is also a prefix of `--textconv`
+        return False
+    # `--ext` is already unambiguous; `--te`/`--tex`/`--text` are not (or are another option)
+    minimum = {"--ext-diff": 5, "--textconv": 7}
+    return any(full.startswith(name) and len(name) >= minimum[full] for full in _FORCING_LONG)
 
 _DIFFING = frozenset({"diff", "show", "log", "blame", "diff-tree", "format-patch"})
 #: Global options that take their value as the next argument (`--exec-path` only takes `=value`).

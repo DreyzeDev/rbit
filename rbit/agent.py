@@ -2654,7 +2654,8 @@ class AgentEngine:
                     stdout=asyncio.subprocess.PIPE,
                     stderr=asyncio.subprocess.STDOUT,
                     # Its own session: nothing git or a hook runs can grab the TUI's terminal (a prompt
-                    # would garble the screen), and a timeout can stop the whole group.
+                    # would garble the screen), and a timeout can stop the whole group. (Signing with a
+                    # terminal pinentry therefore needs a graphical agent or `commit.gpgsign=false`.)
                     start_new_session=os.name != "nt",
                 )
             out, _err = await asyncio.wait_for(proc.communicate(), timeout=timeout)
@@ -2676,8 +2677,8 @@ class AgentEngine:
         group whatever happened (a hook child may trap SIGTERM although git has exited).
         Windows: `taskkill /T /F`, which is always forceful.
         """
-        if proc is None:
-            return
+        if proc is None or proc.returncode is not None:
+            return  # already reaped: its pid (and group id) may belong to someone else now
         pid: int = int(getattr(proc, "pid", 0) or 0)
 
         def signal_group(sig: int) -> None:
@@ -2686,27 +2687,31 @@ class AgentEngine:
             except (ProcessLookupError, PermissionError, OSError):
                 pass
 
+        async def reap() -> None:
+            try:
+                await asyncio.wait_for(proc.wait(), timeout=3.0)
+            except Exception:  # noqa: BLE001 - best effort
+                pass
+
         if os.name == "nt":
-            if proc.returncode is None and pid > 0:
+            if pid > 0:
                 try:
                     await asyncio.to_thread(
                         subprocess.run, ["taskkill", "/T", "/F", "/PID", str(pid)], capture_output=True, check=False
                     )
                 except Exception:  # noqa: BLE001 - best effort
                     proc.kill()
+            await reap()
             return
         if pid <= 0:
             return
         signal_group(signal.SIGTERM)
         try:
-            await asyncio.wait_for(proc.wait(), timeout=3.0)
-        except Exception:  # noqa: BLE001 - still running after 3s
-            pass
-        signal_group(signal.SIGKILL)  # also reaches children that ignored SIGTERM
-        try:
-            await asyncio.wait_for(proc.wait(), timeout=3.0)
-        except Exception:  # noqa: BLE001 - best effort
-            pass
+            await reap()
+        finally:
+            # also when cancelled again during the grace period: children that ignored SIGTERM must go
+            signal_group(signal.SIGKILL)
+        await reap()
 
     async def _run_git(self, *args: str, timeout: float | None = None) -> str:
         code, out = await self._run_git_full(*args, timeout=timeout)

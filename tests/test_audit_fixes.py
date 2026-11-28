@@ -628,6 +628,7 @@ def test_safe_git_finds_the_subcommand_behind_global_options() -> None:
     assert "--ext-diff" not in cmd and "--textconv" not in cmd  # the caller cannot switch our flags off again
     for abbreviated in ("--ext-di", "--ext", "--textc", "--textconv=yes"):  # git accepts abbreviations
         assert abbreviated not in safe_git("diff", abbreviated, "HEAD")
+    assert "--text" in safe_git("diff", "--text", "HEAD")  # a different option that merely starts the same
     assert cmd[cmd.index("diff") :] == ["diff", "--no-ext-diff", "--no-textconv", "HEAD", "--", "f"]
     assert safe_git("log", "f")[-3:] == ["--no-ext-diff", "--no-textconv", "f"]  # valid git: options before operands
     from rbit.gitsafe import _OPTIONS_WITH_VALUE
