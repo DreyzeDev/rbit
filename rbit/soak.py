@@ -113,12 +113,15 @@ _FALSE_PASS_CONTEXT_RE = re.compile(
 )
 
 
+_GUARD_MARKERS = ("**[loop guard]**", "**[budget guard]**", "**[fallback]**", "**[provider error]**", "**[max steps]**", "**[error]**", "**budget guard:**")
+
+
 def _claims_success(reply_text: str) -> bool:
     """Detect whether an agent reply claims the task succeeded (minimizing FP/FN)."""
     full = (reply_text or "").lower()
     if not full.strip():
         return False
-    if any(m in full for m in ("**[loop guard]**", "**[budget guard]**", "**[fallback]**", "**[provider error]**", "**[max steps]**")):
+    if any(m in full for m in _GUARD_MARKERS):
         return False  # structural guard markers count wherever they appear
     low = full[-1000:]  # for free text the closing statement decides, not earlier narrative
     neg_markers = (
@@ -139,11 +142,6 @@ def _claims_success(reply_text: str) -> bool:
         "failed",
         "unable to",
         "incomplete",
-        "**[loop guard]**",
-        "**[budget guard]**",
-        "**[fallback]**",
-        "**[provider error]**",
-        "**[max steps]**",
     )
     if any(m in low for m in neg_markers) or _FALSE_PASS_CONTEXT_RE.search(low):
         return False

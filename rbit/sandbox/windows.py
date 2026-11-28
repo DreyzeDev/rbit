@@ -329,10 +329,11 @@ def _is_junction(entry: "os.DirEntry[str]") -> bool:
     if probe is not None:
         return bool(probe())
     try:
-        attrs = getattr(os.stat(entry.path, follow_symlinks=False), "st_file_attributes", 0)
+        info = os.stat(entry.path, follow_symlinks=False)
     except OSError:
         return False
-    return bool(attrs & 0x400)  # FILE_ATTRIBUTE_REPARSE_POINT
+    # Only a mount-point reparse tag is a junction (OneDrive placeholders, dedup files etc. are not).
+    return bool(getattr(info, "st_file_attributes", 0) & 0x400) and getattr(info, "st_reparse_tag", 0) == 0xA0000003
 
 
 def _multi_linked_files(root: Path) -> tuple[list[Path], bool]:

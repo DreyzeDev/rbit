@@ -12,6 +12,7 @@ import re
 import stat
 import sys
 import tempfile
+import threading
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -93,6 +94,7 @@ class Policy:
 
 
 _FALLBACK_TMP: dict[str, Path] = {}
+_FALLBACK_LOCK = threading.Lock()
 
 
 def private_tmp(workspace: Path) -> Path:
@@ -100,8 +102,10 @@ def private_tmp(workspace: Path) -> Path:
     digest = hashlib.sha256(str(Path(workspace).resolve()).encode("utf-8", "replace")).hexdigest()[:12]
     uid = os.getuid() if hasattr(os, "getuid") else "u"
     path = Path(tempfile.gettempdir()) / f"rbit-sandbox-{uid}" / digest
-    if digest in _FALLBACK_TMP and _FALLBACK_TMP[digest].is_dir():
-        return _FALLBACK_TMP[digest]
+    with _FALLBACK_LOCK:
+        cached = _FALLBACK_TMP.get(digest)
+    if cached is not None and cached.is_dir():
+        return cached
     try:
         path.parent.mkdir(mode=0o700, exist_ok=True)
         if os.name != "nt":
@@ -114,8 +118,12 @@ def private_tmp(workspace: Path) -> Path:
             os.chmod(path.parent, 0o700)
             os.chmod(path, 0o700)
     except OSError:
-        path = Path(tempfile.mkdtemp(prefix="rbit-sandbox-"))
-        _FALLBACK_TMP[digest] = path  # one stable fallback per workspace, not a new directory per call
+        with _FALLBACK_LOCK:
+            cached = _FALLBACK_TMP.get(digest)
+            if cached is None or not cached.is_dir():
+                cached = Path(tempfile.mkdtemp(prefix="rbit-sandbox-"))
+                _FALLBACK_TMP[digest] = cached  # one stable fallback per workspace, not a new directory per call
+            path = cached
     return path
 
 

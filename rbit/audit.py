@@ -25,7 +25,7 @@ _SECRET_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
     (re.compile(r"\b(gh[pousr])_[A-Za-z0-9]{16,}"), r"\1_***REDACTED***"),
     (re.compile(r"\b(xox[baprs])-[A-Za-z0-9-]{10,}"), r"\1-***REDACTED***"),
     (
-        re.compile(r"(?i)\b([A-Za-z0-9_.-]{0,100}?(?:api[_-]?key|secret|password|passwd|pwd|token)[A-Za-z0-9_-]{0,60})([\"']?\s*[:=]\s*)(\"[^\"]*\"|'[^']*'|\S+)"),
+        re.compile(r"(?i)(?<![A-Za-z0-9_])([A-Za-z0-9_]{0,100}?(?:api[_-]?key|secret|password|passwd|pwd|token)[A-Za-z0-9_-]{0,60})([\"']?\s*[:=]\s*)(\"[^\"]*\"|'[^']*'|\S+)"),
         r"\1\2***REDACTED***",
     ),
 )
@@ -58,7 +58,7 @@ def _clip(value: Any, limit: int = MAX_FIELD_CHARS, *, redacting: bool = False) 
     if isinstance(value, dict):
         out: dict[str, Any] = {}
         for k, v in value.items():
-            if redacting and v not in (None, "", [], {}) and _SECRET_KEY.search(str(k)):
+            if redacting and isinstance(v, (str, bytes, list, tuple, set, frozenset, dict)) and len(v) and _SECRET_KEY.search(str(k)):
                 out[str(k)] = "***REDACTED***"
             else:
                 out[str(k)] = _clip(v, limit, redacting=redacting)

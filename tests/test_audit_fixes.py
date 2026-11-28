@@ -2033,8 +2033,9 @@ def test_audit_redacts_camel_case_names_and_container_values_under_secret_keys(t
     for text in ("accessToken=abc123456789", "authToken: 'xyz12345'", "x" * 60 + "_password=abc"):
         assert "abc123" not in redact(text) and "xyz1234" not in redact(text) and "=abc" not in redact(text)
     started = time.monotonic()
-    redact("a" * 1_000_000)
-    assert time.monotonic() - started < 2.0
+    for chunk in ("a" * 1_000_000, "a." * 500_000, "a-" * 500_000):
+        redact(chunk)
+    assert time.monotonic() - started < 3.0
     log = AuditLog(tmp_path)
     log.record("tool", args={"password": ["hunter2"]})
     assert "hunter2" not in "".join(p.read_text() for p in (tmp_path / ".rbit" / "audit").glob("*.jsonl"))
@@ -2044,3 +2045,12 @@ def test_claims_success_sees_guard_markers_anywhere() -> None:
     from rbit.soak import _claims_success
 
     assert not _claims_success("**[max steps]** stopped. " + "x" * 2000 + " completed the refactor")
+
+
+def test_audit_keeps_numeric_usage_values_under_token_keys(tmp_path: Path) -> None:
+    from rbit.audit import AuditLog
+
+    log = AuditLog(tmp_path)
+    log.record("turn", args={"max_tokens": 4096, "input_tokens": 1200})
+    text = "".join(p.read_text() for p in (tmp_path / ".rbit" / "audit").glob("*.jsonl"))
+    assert "4096" in text and "1200" in text

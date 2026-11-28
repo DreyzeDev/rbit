@@ -35,7 +35,7 @@ All notable changes to rbit are documented here. The format follows
   closing statement for success claims; the seccomp filter let x32-ABI syscalls (`0x40000000|nr`)
   through its denylist; Windows sandbox called `DirEntry.is_junction` (3.12+) on 3.10/3.11; project
   formatters ran unconfined under `shell_sandbox: strict` without a backend; `private_tmp` trusted a
-  pre-created `/tmp/rbit-sandbox-<uid>` (owner/symlink check, one stable `mkdtemp` fallback). Follow-ups: camelCase secret names (`accessToken=…`) and long names are redacted, any value under a secret-named key is hidden, junctions are skipped on Python 3.10/3.11, guard markers in soak replies count wherever they appear.
+  pre-created `/tmp/rbit-sandbox-<uid>` (owner/symlink check, one stable `mkdtemp` fallback). Follow-ups: camelCase secret names (`accessToken=…`) and long names are redacted, any value under a secret-named key is hidden, junctions are skipped on Python 3.10/3.11, guard markers in soak replies count wherever they appear; redaction regex is linear again on dotted/dashed blobs, numeric usage values (`max_tokens`) are kept, only real junction reparse points are skipped, the fallback scratch dir is lock-protected.
 - Bug hunt, round 10 (models/router/soak/audit): model failover appended a stale loop variable instead of
   the tier models (crash or duplicates, tiers never reached); the audit log missed `OPENAI_API_KEY=…`,
   quoted JSON secrets and secret-named dict keys, and could raise on `Path`/set values; soak: a hanging
