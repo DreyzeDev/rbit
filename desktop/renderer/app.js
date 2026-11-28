@@ -442,7 +442,7 @@ async function refreshMetadata() {
 
   if (usage) {
     const tok = Number(usage.total_tokens || usage.tokens || 0);
-    const cost = Number(usage.cost_usd || usage.cost || 0);
+    const cost = Number(usage.cost_usd_today || usage.cost_usd || usage.cost || 0);
     usagePill.textContent = `${tok.toLocaleString()} tok · $${cost.toFixed(4)}`;
   }
 }

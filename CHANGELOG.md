@@ -29,6 +29,13 @@ All notable changes to rbit are documented here. The format follows
 
 ### Fixed
 
+- Bug hunt, round 9 (`cli.py`): `rbit -a ask|review|…` silently started the TUI in build mode (the TUI
+  accepts plan/build only now); the headless test gate reported only the fix round, ran after failed
+  edits, and exited 0 even when tests still failed (now merges both rounds, counts successful edits,
+  re-runs the gate and exits 1); `--trace-log` wrote nested tool arguments unredacted; `soak --resume`
+  without `--log-dir` started over (picks the latest checkpointed run); `doctor --fix-shim` crashed on a
+  non-ASCII Windows user name; `sandbox policy` printed a traceback for refused workspaces; `/v1/usage`
+  `cost_usd` is today's only and is now named `cost_usd_today`.
 - Bug hunt, round 8 (TUI): the debounced session save at exit never ran (a thread worker started from
   `on_unmount` is cancelled first), losing the last ~1.2 s of edits; expanding a tool card or the
   reasoning line did not change its height, so the new lines stayed clipped; prompt history (F3) and

@@ -33,7 +33,7 @@ from . import lockfile
 from .gitsafe import safe_git, subcommand
 from .models import ChatMessage, Session, ToolCallRecord, get_model_info, short_id
 from .storage import StorageManager
-from .tools import MUTATING_TOOLS, ToolExecutor, detect_test_command
+from .tools import MUTATING_TOOLS, ToolExecutor, detect_test_command, redact_secrets
 from .widgets import detect_git_branch
 
 
@@ -339,7 +339,7 @@ async def _run_headless(args: argparse.Namespace) -> int:
 
     async def on_tool_start(rec: ToolCallRecord) -> None:
         if trace_writer is not None:
-            trace_writer.emit("tool_start", tool=rec.name, arguments=rec.arguments)
+            trace_writer.emit("tool_start", tool=rec.name, arguments=redact_secrets(json.dumps(rec.arguments, ensure_ascii=False, default=str)))
         if jsonl_mode:
             _jsonl({"event": "tool_start", "name": rec.name, "arguments": rec.arguments})
         elif not json_mode:
@@ -401,15 +401,16 @@ async def _run_headless(args: argparse.Namespace) -> int:
     session.messages.append(reply)
     storage.save_session(session)
 
+    gate_failed = False
     if (
         cfg.get("test_gate", True)
         and cfg.get("self_check", True)
         and not executor.session_readonly
-        and any(tc.name in MUTATING_TOOLS for tc in reply.tool_calls)
+        and any(tc.name in MUTATING_TOOLS and tc.status == "success" for tc in reply.tool_calls)
     ):
         mutated_files: list[str] = []
         for tc in reply.tool_calls:
-            if tc.name not in MUTATING_TOOLS:
+            if tc.name not in MUTATING_TOOLS or tc.status != "success":
                 continue
             raw_path = (tc.arguments or {}).get("filePath") or (tc.arguments or {}).get("path")
             if raw_path:
@@ -437,6 +438,7 @@ async def _run_headless(args: argparse.Namespace) -> int:
                     session.messages.append(fix_msg)
                     storage.save_session(session)
                     try:
+                        first_reply = reply
                         reply = await engine.run_turn(
                             session=session,
                             user_msg=fix_msg,
@@ -449,10 +451,22 @@ async def _run_headless(args: argparse.Namespace) -> int:
                         )
                         session.messages.append(reply)
                         storage.save_session(session)
+                        # Report the whole run, not just the fix round.
+                        reply.tool_calls = list(first_reply.tool_calls) + list(reply.tool_calls)
+                        reply.content = (first_reply.content or "") + "\n\n" + (reply.content or "")
+                        try:
+                            reply.tokens = int(first_reply.tokens or 0) + int(reply.tokens or 0)
+                            reply.duration_s = float(first_reply.duration_s or 0) + float(reply.duration_s or 0)
+                        except (TypeError, ValueError):
+                            pass
+                        recheck = await executor.execute("bash", {"command": test_cmd, "timeout": 300}, agent_mode)
+                        gate_failed = not recheck.ok
                     except Exception as exc:  # noqa: BLE001 - keep initial reply if fix round fails
                         if not json_mode and not jsonl_mode:
                             console.print(f"[yellow]Test gate auto-fix failed:[/] {markup_escape(str(exc))}")
 
+    if gate_failed and not json_mode and not jsonl_mode:
+        console.print("[yellow]Test gate: tests still fail after the auto-fix round.[/]")
     if jsonl_mode:
         _jsonl(
             {
@@ -493,7 +507,7 @@ async def _run_headless(args: argparse.Namespace) -> int:
             f"\n[#fab283]▣[/] [#808080]{markup_escape(reply.agent.capitalize())} · {markup_escape(str(reply.model))} · "
             f"{reply.duration_s:.2f}s · session {markup_escape(str(session.id))}[/]"
         )
-    return 0
+    return 1 if gate_failed else 0
 
 
 def _run_sandbox(workspace: Path, action: str, as_json: bool = False) -> int:
@@ -510,7 +524,14 @@ def _run_sandbox(workspace: Path, action: str, as_json: bool = False) -> int:
         return 0
     info = sandbox.status(cfg)
     if action == "policy":
-        policy = sandbox.policy_for(cfg, workspace)
+        try:
+            policy = sandbox.policy_for(cfg, workspace)
+        except (sandbox.SandboxUnavailable, ValueError, OSError) as exc:
+            if as_json:
+                print(json.dumps({"ok": False, "error": str(exc)}))
+            else:
+                print(f"Sandbox policy unavailable: {exc}")
+            return 1
         payload = {
             "platform": info["platform"],
             "backend": info["backend"],
@@ -600,7 +621,9 @@ def install_windows_cmd_shim(scripts_dir: Path | None = None, *, remove_exe: boo
     target_dir = scripts_dir or _default_windows_scripts_dir()
     target_dir.mkdir(parents=True, exist_ok=True)
     cmd_path = target_dir / "rbit.cmd"
-    cmd_path.write_text(f'@echo off\r\n"{sys.executable}" -m rbit %*\r\n', encoding="ascii")
+    # cmd.exe reads batch files in the OEM/ANSI code page, so a non-ASCII user name needs "mbcs".
+    codec = "mbcs" if sys.platform == "win32" else "utf-8"
+    cmd_path.write_text(f'@echo off\r\n"{sys.executable}" -m rbit %*\r\n', encoding=codec, newline="")
     if remove_exe:
         exe_path = target_dir / "rbit.exe"
         if exe_path.exists():
@@ -2210,7 +2233,12 @@ def main(argv: list[str] | None = None) -> int:
             parsed = p.parse_args(rest)
             ws = _resolve_workspace(parsed.dir)
             tasks = load_soak_tasks(Path(parsed.tasks)) if parsed.tasks else default_soak_tasks()
-            log_dir = Path(parsed.log_dir) if parsed.log_dir else (ws / ".rbit" / "soak" / short_id())
+            if parsed.log_dir:
+                log_dir = Path(parsed.log_dir)
+            else:
+                soak_root = ws / ".rbit" / "soak"
+                prior = sorted((d for d in soak_root.glob("*") if (d / "checkpoint.json").exists()), key=lambda d: d.stat().st_mtime) if parsed.resume and soak_root.is_dir() else []
+                log_dir = prior[-1] if prior else soak_root / short_id()
             runner = AutopilotSoakRunner(
                 workspace=ws,
                 log_dir=log_dir,
@@ -2981,7 +3009,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("-c", "--continue", dest="continue_last", action="store_true", help="Continue most recent session")
     parser.add_argument("-s", "--session", help="Resume specific session by ID")
     parser.add_argument("-m", "--model", help="Override active model ID")
-    parser.add_argument("-a", "--agent", choices=["ask", "plan", "build", "debug", "review", "autopilot"], default="build", help="Initial agent mode")
+    parser.add_argument("-a", "--agent", choices=["plan", "build"], default="build", help="Initial agent mode")
     parser.add_argument(
         "-e",
         "--effort",
@@ -5298,7 +5326,7 @@ def _run_serve(
                         "sessions": len(stored),
                         "messages": sum(len(session.messages) for session in stored),
                         "tokens": sum(session.total_tokens for session in stored),
-                        "cost_usd": round(sum(r.cost_usd for r in day_rows), 6),
+                        "cost_usd_today": round(sum(r.cost_usd for r in day_rows), 6),
                         "tool_calls": sum(
                             len(message.tool_calls) for session in stored for message in session.messages
                         ),

@@ -1216,7 +1216,8 @@ async def test_headless_run_triggers_test_gate_fix_round(
         archived=False,
     )
     rc = await _run_headless(args)
-    assert rc == 0
+    # The fake fix round leaves calc.py broken, so the re-run gate fails and the exit code says so.
+    assert rc == 1
     assert calls["n"] == 2
 
 
