@@ -29,7 +29,7 @@ log = logging.getLogger(__name__)
 #: (workspace, untrusted keys) pairs already reported in the log by this process.
 _WARNED_UNTRUSTED: set[tuple[str, tuple[str, ...]]] = set()
 
-_WARNED_SESSIONS: set[tuple[str, float]] = set()
+_WARNED_SESSIONS: dict[str, float] = {}  # path -> mtime of the version already warned about
 _WARNED_PLAINTEXT: set[str] = set()
 
 
@@ -231,13 +231,7 @@ class StorageManager:
             import tempfile
 
             key = hashlib.sha256(str(self.workspace).lower().encode("utf-8", errors="replace")).hexdigest()[:16]
-            lock = Path(tempfile.gettempdir(), f"rbit-lock-{key}.lock")
-            try:
-                owner = int(lock.read_text(encoding="utf-8").strip() or 0)
-            except (ValueError, OSError):
-                owner = 0
-            if owner == os.getpid():  # never remove another instance's lock
-                lock.unlink(missing_ok=True)
+            lockfile.release(Path(tempfile.gettempdir(), f"rbit-lock-{key}.lock"))  # only if still ours
         except OSError:
             pass
 
@@ -632,11 +626,8 @@ class StorageManager:
                 sessions.append(Session.from_dict(data))
             except Exception as exc:
                 self.corrupt_sessions.append(p.name)
-                marker = (str(p), mtime(p))
-                if marker not in _WARNED_SESSIONS:  # polled every few seconds: say it once per file version
-                    if len(_WARNED_SESSIONS) > 500:
-                        _WARNED_SESSIONS.clear()  # bounded: a rewritten corrupt file would add an entry per version
-                    _WARNED_SESSIONS.add(marker)
+                if _WARNED_SESSIONS.get(str(p)) != mtime(p):  # polled every few seconds: once per file version
+                    _WARNED_SESSIONS[str(p)] = mtime(p)  # (one entry per file, so it stays bounded)
                     log.warning("skipping unreadable session %s: %s", p.name, exc)
                 continue
         if use_sqlite:

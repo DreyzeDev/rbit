@@ -23,6 +23,15 @@ def _read_pid(lock: Path) -> int:
         return 0
 
 
+def release(lock: Path) -> None:
+    """Removes `lock` only if it still holds THIS process's PID (it may have been taken over as stale)."""
+    try:
+        if _read_pid(lock) == os.getpid():
+            lock.unlink()
+    except OSError:
+        pass
+
+
 def acquire(
     lock: Path,
     alive: Callable[[int], bool],
@@ -40,7 +49,10 @@ def acquire(
         fd = os.open(str(tmp), os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
         with os.fdopen(fd, "w", encoding="utf-8") as handle:
             handle.write(str(pid))
-        for _ in range(attempts):
+        guard_waits = 0
+        attempt = 0
+        while attempt < attempts:
+            attempt += 1
             if _try_link(tmp, lock, pid):
                 return True, None
             other = _read_pid(lock)
@@ -59,6 +71,9 @@ def acquire(
             # otherwise delete the lock the first has just taken): serialise that step with a guard.
             if not _take_guard(guard):
                 time.sleep(0.05)
+                guard_waits += 1
+                if guard_waits <= 100:  # waiting for another contender's takeover is not a failed attempt
+                    attempt -= 1
                 continue
             try:
                 if _read_pid(lock) == other:  # still the same stale lock, not one just taken over

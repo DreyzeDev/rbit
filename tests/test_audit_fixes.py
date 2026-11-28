@@ -1084,8 +1084,10 @@ def test_schedule_store_busy_is_an_error_not_a_silent_unlocked_write(tmp_path: P
         real_sleep = scheduler_mod.time.sleep
         scheduler_mod.time.sleep = lambda _s: None  # type: ignore[assignment]
         try:
+            entry, err = sched.add("p", "every 5m")
+            assert entry is None and "busy" in err  # reported, not written unlocked
             with pytest.raises(TimeoutError, match="busy"):
-                sched.add("p", "every 5m")
+                sched.remove("x")
         finally:
             scheduler_mod.time.sleep = real_sleep  # type: ignore[assignment]
         assert lock.read_text(encoding="utf-8") == str(holder.pid)  # the holder's lock is untouched
@@ -1131,8 +1133,38 @@ def test_service_restart_refuses_when_the_old_port_holder_is_unverified(tmp_path
         )
         with pytest.raises(ServiceStartError, match="could not be verified"):
             manager.restart(tmp_path)  # was: silently started a second server
-        assert manager.stop_unverified is True
+        assert "left alone" in manager.stop_blocked
     finally:
         proc.kill()
         proc.wait()
         listener.close()
+
+
+def test_schedule_add_and_remove_report_a_busy_store_instead_of_crashing(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from rbit.scheduler import Scheduler
+
+    def busy(self: Scheduler):  # noqa: ANN202
+        raise TimeoutError("the schedule store is busy")
+
+    monkeypatch.setattr(Scheduler, "_locked", busy)
+    assert Scheduler(tmp_path).add("p", "every 5m") == (None, "the schedule store is busy")
+    from rbit.cli import main as cli_main
+
+    assert cli_main(["schedule", "remove", "x", "-d", str(tmp_path)]) == 1  # a message and exit 1, no traceback
+    ex = _executor(tmp_path)
+    import asyncio
+
+    res = asyncio.run(ex.execute("schedule", {"action": "remove", "id": "x"}, "build"))
+    assert not res.ok and "busy" in res.output
+
+
+def test_lock_release_removes_only_our_own_lock(tmp_path: Path) -> None:
+    from rbit import lockfile
+
+    lock = tmp_path / "l.lock"
+    lock.write_text("1", encoding="utf-8")  # somebody else's
+    lockfile.release(lock)
+    assert lock.exists()
+    lock.write_text(str(os.getpid()), encoding="utf-8")
+    lockfile.release(lock)
+    assert not lock.exists()

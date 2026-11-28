@@ -3811,8 +3811,12 @@ class ToolExecutor:
             )
         if action in ("remove", "delete"):
             target = str(args.get("id") or args.get("name") or "").strip()
+            try:
+                removed = scheduler.remove(target)
+            except TimeoutError as exc:
+                return ToolResult(False, "schedule store busy", str(exc))
             return ToolResult(
-                scheduler.remove(target),
+                removed,
                 f"schedule removed: {target}" if target else "missing id/name",
                 "Use action=list to see schedule IDs.",
             )

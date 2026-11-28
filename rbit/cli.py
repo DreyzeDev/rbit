@@ -29,6 +29,7 @@ from . import __version__
 from .agent import AgentEngine, discover_ollama_models
 from .models import _migrate_session_dict
 from .app import RbitApp
+from . import lockfile
 from .gitsafe import safe_git, subcommand
 from .models import ChatMessage, Session, ToolCallRecord, get_model_info, short_id
 from .storage import StorageManager
@@ -3216,11 +3217,8 @@ def _run_service(args: argparse.Namespace) -> int:
         return 0
     if cmd == "stop":
         stopped = manager.stop()
-        if getattr(manager, "stop_unverified", False):
-            console.print(
-                "[yellow]something still listens on the service's port, but it could not be verified as the "
-                "rbit service, so it was left alone (and the record kept). Check `rbit service status`.[/]"
-            )
+        if manager.stop_blocked:
+            console.print(f"[yellow]{markup_escape(manager.stop_blocked)}[/]")
             return 1
         console.print("service stopped" if stopped else "service is not running")
         return 0
@@ -3657,7 +3655,11 @@ def _run_schedule(args: argparse.Namespace) -> int:
         console.print(f"created {entry['id']} ({markup_escape(str(entry['schedule']))})")
         return 0
     if cmd == "remove":
-        removed = scheduler.remove(args.target)
+        try:
+            removed = scheduler.remove(args.target)
+        except TimeoutError as exc:
+            console.print(f"[red]schedule:[/] {markup_escape(str(exc))}")
+            return 1
         console.print(("removed " if removed else "not found: ") + markup_escape(args.target))
         return 0 if removed else 1
     if cmd == "run-due":
@@ -3737,10 +3739,7 @@ async def _run_schedule_due(workspace: Path) -> int:
                 console.print(f"[red]could not record run for {label}:[/] {markup_escape(str(exc))}")
         return 0 if ran else 1
     finally:
-        try:
-            lock_path.unlink()
-        except OSError:
-            pass
+        lockfile.release(lock_path)  # only if still ours
 
 
 def _config_redacted(cfg: dict[str, Any]) -> dict[str, Any]:
@@ -5677,7 +5676,11 @@ def _run_serve(
                 from urllib.parse import unquote
 
                 target = unquote(self.path.rsplit("/", 1)[-1])
-                ok = bool(target) and Scheduler(workspace).remove(target)
+                try:
+                    ok = bool(target) and Scheduler(workspace).remove(target)
+                except TimeoutError as exc:
+                    self._send_json({"error": str(exc), "id": target}, 503)
+                    return
                 self._send_json({"deleted": ok, "id": target}, 200 if ok else 404)
                 return
             if self.path.startswith("/v1/artifacts/"):

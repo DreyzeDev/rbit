@@ -92,11 +92,7 @@ class Scheduler:
             try:
                 yield
             finally:
-                try:  # never remove a lock another process has meanwhile taken over as stale
-                    if int(lock.read_text(encoding="utf-8").strip() or 0) == os.getpid():
-                        lock.unlink()
-                except (OSError, ValueError):
-                    pass
+                lockfile.release(lock)  # (only if it is still ours: it may have been taken over as stale)
 
     @staticmethod
     def next_run(spec: str, *, after: float | None = None) -> float | None:
@@ -223,8 +219,11 @@ class Scheduler:
         next_run = self.next_run(spec)
         if next_run is None:
             return None, f"invalid schedule: {spec!r} (use 'every 30m', 'daily 09:30', or ISO datetime)"
-        with self._locked():
-            return self._add_locked(prompt, spec, name, model, agent, unattended, next_run)
+        try:
+            with self._locked():
+                return self._add_locked(prompt, spec, name, model, agent, unattended, next_run)
+        except TimeoutError as exc:
+            return None, str(exc)
 
     def _add_locked(
         self, prompt: str, spec: str, name: str, model: str, agent: str, unattended: bool, next_run: float

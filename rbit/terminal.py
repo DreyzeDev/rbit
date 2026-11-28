@@ -235,4 +235,8 @@ class PersistentShell:
                     await process.wait()
                 except ProcessLookupError:
                     pass
+        else:
+            # The shell is gone but a job it started with `&`/`nohup` may not be: while any member
+            # lives the group id stays reserved, so this reaches only our own leftovers.
+            self._kill_group(process)
 

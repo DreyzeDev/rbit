@@ -190,8 +190,8 @@ def _cmdline_mentions_rbit(pid: int) -> bool:
 class ServiceManager:
     def __init__(self, state_path: Path | None = None) -> None:
         self.state_path = state_path or _state_path()
-        #: set by `stop()` when a live process holds the old port but cannot be proven to be our server
-        self.stop_unverified = False
+        #: why the last `stop()` left a live process alone or could not stop it ("" when it did not)
+        self.stop_blocked = ""
 
     def read(self) -> ServiceState | None:
         if not self.state_path.exists():
@@ -319,11 +319,14 @@ class ServiceManager:
         if state is None:
             return False
         was_running = _alive(state.pid)
-        self.stop_unverified = False
+        self.stop_blocked = ""
         verified = was_running and (_authenticated(state.url, state.token) or _cmdline_mentions_rbit(state.pid))
         if was_running and not verified:
             if _port_open(state.host, state.port):
-                self.stop_unverified = True  # callers must not say "not running" or start a second server
+                self.stop_blocked = (
+                    "something still listens on the service's port but could not be verified as the rbit "
+                    "service, so it was left alone and the record kept; check `rbit service status`"
+                )
                 return False  # something still listens where our server was: unverified, so neither signal nor forget it
             was_running = False  # a reused PID and nothing on our port: the record is stale, the process is not ours
         if was_running:
@@ -345,6 +348,7 @@ class ServiceManager:
             except OSError:
                 pass
             if _alive(state.pid):
+                self.stop_blocked = f"the service (pid {state.pid}) did not exit after SIGTERM and SIGKILL; the record was kept"
                 return False  # could not stop it: keep the record
         settings = self.get_settings()
         self.clear()
@@ -354,11 +358,8 @@ class ServiceManager:
 
     def restart(self, workspace: Path, host: str = "127.0.0.1", port: int | None = None) -> ServiceState:
         self.stop()
-        if self.stop_unverified:
-            raise ServiceStartError(
-                "a process that may be the old service still holds its port and could not be verified; "
-                "stop it yourself (see `rbit service status`) before restarting"
-            )
+        if self.stop_blocked:
+            raise ServiceStartError(f"not restarting: {self.stop_blocked}")
         return self.start(workspace, host=host, port=port)
 
     def _raw(self) -> dict[str, Any]:
