@@ -29,6 +29,17 @@ All notable changes to rbit are documented here. The format follows
 
 ### Fixed
 
+- Bug hunt, round 4 (LSP/MCP/plugins/formatters): parallel `lsp` calls started several language servers
+  (one leaked) or sent `didOpen` before the handshake finished — start-up is serialised and a crashed
+  server is restarted; hover/definition/references/symbols/rename now send the file's current text
+  first (an edited or never-opened file was answered from stale text or an error); published
+  diagnostics are matched by normalised path (percent-encoding, drive letters), so files no longer look
+  clean; `lsp rename` rewrote CRLF files to LF, replaced non-UTF-8 bytes, split lines on form feeds,
+  dropped edits at the end of the file and reversed same-position insertions — edits are now applied
+  to the exact bytes, atomically. MCP: a large JSON-RPC line killed a *sandboxed* server (64 KiB
+  stream limit), closing the client turned an in-flight call into `CancelledError`, and empty
+  arguments were dropped. A plugin whose `register()` or `setup()` raised stopped every later plugin
+  from loading or left its hooks running; a user `npx` formatter was silently dropped.
 - Bug hunt, round 3: the browser tool's SSRF check covered only the first URL — a public page could
   redirect (or be clicked) to `169.254.169.254`/localhost and the text came back to the model; every
   request now passes the guard, redirects are followed hop by hop, and the (persistent) Playwright

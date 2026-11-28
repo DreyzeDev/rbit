@@ -183,6 +183,7 @@ async def spawn(
     stdin: bool = False,
     stdout: bool = True,
     stderr: str = "pipe",
+    limit: int | None = None,
 ) -> Any:
     """Starts `argv` confined by `policy`; returns an `asyncio.subprocess.Process` look-alike.
 
@@ -210,6 +211,7 @@ async def spawn(
         stdout=pipe if stdout else null,
         stderr=err,
         start_new_session=True,
+        limit=limit if limit else 2**16,  # stream buffer (asyncio's default is 64 KiB): a long JSON-RPC line must fit
     )
 
 

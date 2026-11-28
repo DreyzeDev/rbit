@@ -1396,3 +1396,170 @@ async def test_acp_cancel_removes_the_user_message_even_when_others_followed_it(
     with pytest.raises(asyncio.CancelledError):
         await task
     assert [m.role for m in server.sessions["s1"].messages] == ["assistant"]  # "hello" is gone (was left in)
+
+
+# --- LSP -----------------------------------------------------------------------------
+
+_FAKE_LSP = r'''
+import json, os, sys
+open(sys.argv[1] + "." + str(os.getpid()), "w").write("started")
+def read():
+    headers = {}
+    while True:
+        line = sys.stdin.buffer.readline()
+        if not line: return None
+        if line in (b"\r\n", b"\n"): break
+        k, _, v = line.decode().partition(":"); headers[k.lower()] = v.strip()
+    return json.loads(sys.stdin.buffer.read(int(headers["content-length"])))
+def send(obj):
+    body = json.dumps(obj).encode()
+    sys.stdout.buffer.write(b"Content-Length: %d\r\n\r\n" % len(body) + body); sys.stdout.buffer.flush()
+log = open(sys.argv[1] + ".log", "a")
+while True:
+    msg = read()
+    if msg is None: break
+    log.write(msg.get("method", "") + "\n"); log.flush()
+    if msg.get("method") == "initialize": send({"jsonrpc": "2.0", "id": msg["id"], "result": {"capabilities": {}}})
+    elif msg.get("method") == "textDocument/hover": send({"jsonrpc": "2.0", "id": msg["id"], "result": {"contents": {"value": "hover-ok"}}})
+    elif msg.get("method") == "shutdown": send({"jsonrpc": "2.0", "id": msg["id"], "result": None})
+'''
+
+
+def _lsp_client(tmp_path: Path):
+    from rbit.lsp import LSPClient, LSPServerDef
+
+    script = tmp_path / "fake_lsp.py"
+    script.write_text(_FAKE_LSP, encoding="utf-8")
+    definition = LSPServerDef(name="fake", command=[sys.executable, str(script), str(tmp_path / "marker")], extensions=[".py"])
+    return LSPClient(definition, tmp_path)
+
+
+@pytest.mark.asyncio
+async def test_parallel_lsp_calls_share_one_server_and_sync_the_document_first(tmp_path: Path) -> None:
+    client = _lsp_client(tmp_path)
+    (tmp_path / "a.py").write_text("x = 1\n", encoding="utf-8")
+    try:
+        results = await asyncio.gather(*(client.hover(tmp_path / "a.py", 1, 1) for _ in range(4)), client.start())
+        assert results[:4] == ["hover-ok"] * 4
+        assert len(list(tmp_path.glob("marker.*[0-9]"))) == 1  # was: one server per parallel caller, the rest leaked
+        methods = (tmp_path / "marker.log").read_text(encoding="utf-8").split()
+        assert methods.index("initialized") < methods.index("textDocument/didOpen") < methods.index("textDocument/hover")
+        (tmp_path / "a.py").write_text("x = 2\n", encoding="utf-8")
+        await client.hover(tmp_path / "a.py", 1, 1)
+        assert "textDocument/didChange" in (tmp_path / "marker.log").read_text(encoding="utf-8")  # edited text is re-sent
+    finally:
+        await client.close()
+
+
+@pytest.mark.asyncio
+async def test_lsp_client_restarts_a_server_that_crashed(tmp_path: Path) -> None:
+    client = _lsp_client(tmp_path)
+    (tmp_path / "a.py").write_text("x = 1\n", encoding="utf-8")
+    try:
+        assert await client.hover(tmp_path / "a.py", 1, 1) == "hover-ok"
+        assert client.process is not None
+        client.process.kill()
+        await client.process.wait()
+        assert await client.hover(tmp_path / "a.py", 1, 1) == "hover-ok"  # was: dead for the rest of the session
+        assert len(list(tmp_path.glob("marker.*[0-9]"))) == 2
+    finally:
+        await client.close()
+
+
+def test_lsp_edits_keep_line_endings_odd_separators_and_order(tmp_path: Path) -> None:
+    from rbit.lsp import LSPClient, LSPServerDef
+
+    client = LSPClient(LSPServerDef(name="x", command=["x"], extensions=[".py"]), tmp_path)
+
+    def edit(path: Path, sl: int, sc: int, el: int, ec: int, text: str) -> tuple[Path, dict[str, int], str]:
+        return path, {"start_line": sl, "start_column": sc, "end_line": el, "end_column": ec}, text
+
+    crlf = tmp_path / "crlf.txt"
+    crlf.write_bytes(b"alpha\r\nbeta\r\ngamma\r\n")
+    assert client.apply_edits([edit(crlf, 1, 0, 1, 4, "BETA")]) == 1
+    assert crlf.read_bytes() == b"alpha\r\nBETA\r\ngamma\r\n"  # was rewritten to LF throughout
+
+    ff = tmp_path / "ff.txt"
+    ff.write_text("one\n\x0c\ntwo\nthree\n", encoding="utf-8")  # a form feed is not an LSP line break
+    assert client.apply_edits([edit(ff, 3, 0, 3, 5, "THREE")]) == 1
+    assert ff.read_text(encoding="utf-8") == "one\n\x0c\ntwo\nTHREE\n"  # was one line off
+
+    eof = tmp_path / "eof.txt"
+    eof.write_text("a\n", encoding="utf-8")
+    assert client.apply_edits([edit(eof, 1, 0, 1, 0, "appended\n")]) == 1  # the position after the last newline
+    assert eof.read_text(encoding="utf-8") == "a\nappended\n"
+    empty = tmp_path / "empty.txt"
+    empty.write_text("", encoding="utf-8")
+    assert client.apply_edits([edit(empty, 0, 0, 0, 0, "x")]) == 1 and empty.read_text(encoding="utf-8") == "x"
+
+    same = tmp_path / "same.txt"
+    same.write_text("z\n", encoding="utf-8")
+    client.apply_edits([edit(same, 0, 0, 0, 0, "A"), edit(same, 0, 0, 0, 0, "B")])
+    assert same.read_text(encoding="utf-8") == "ABz\n"  # insertions at one position keep their order (was "BAz")
+
+    latin = tmp_path / "latin1.txt"
+    latin.write_bytes(b"caf\xe9\nx\n")
+    assert client.apply_edits([edit(latin, 1, 0, 1, 1, "y")]) == 0  # not UTF-8: skipped, not corrupted with U+FFFD
+    assert latin.read_bytes() == b"caf\xe9\nx\n"
+    assert not list(tmp_path.glob(".*.tmp"))
+
+
+def test_lsp_uri_keys_match_however_the_server_encodes() -> None:
+    from rbit.lsp import _uri_key
+
+    assert _uri_key("file:///home/u/a%40b/x%2By.py") == _uri_key(Path("/home/u/a@b/x+y.py").as_uri())
+    assert _uri_key("untitled:1") == "untitled:1"
+
+
+# --- plugins / mcp / formatters -----------------------------------------------------
+
+
+def test_a_failing_plugin_neither_stops_the_others_nor_leaves_hooks_behind(tmp_path: Path, caplog: pytest.LogCaptureFixture) -> None:
+    from rbit.plugins import PluginRegistry, load_plugins
+
+    (tmp_path / "bad_register.py").write_text("def register(registry):\n    raise NameError('boom')\n", encoding="utf-8")
+    (tmp_path / "bad_setup.py").write_text(
+        "def on_tool_before(ctx):\n    return ctx\n\ndef setup(app):\n    raise RuntimeError('setup failed')\n", encoding="utf-8"
+    )
+    (tmp_path / "good.py").write_text("def on_tool_after(ctx):\n    return ctx\n", encoding="utf-8")
+
+    class App:
+        workspace = tmp_path
+
+    registry = PluginRegistry()
+    loaded = load_plugins(App(), {"plugins": ["bad_register.py", "bad_setup.py", "good.py"], "shell_sandbox": "off"}, registry)
+    assert loaded == ["good.py"]  # was: bad_register raised out of load_plugins and good.py never loaded
+    assert registry.count("tool.execute.before") == 0  # bad_setup's hook is not left running on every tool call
+    assert registry.count("tool.execute.after") == 1
+
+
+def test_custom_npx_formatter_is_available_without_a_node_dependency(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from rbit.formatters import _custom_definition, _executable_available
+
+    monkeypatch.setattr("shutil.which", lambda name: "/usr/bin/npx" if name == "npx" else None)
+    definition = _custom_definition("deno-md", {"command": ["npx", "some-fmt", "$FILE"], "extensions": [".md"]}, None)
+    assert definition is not None
+    assert _executable_available(tmp_path, ["npx", "some-fmt", "$FILE"], definition)  # was silently dropped
+
+
+@pytest.mark.asyncio
+async def test_mcp_close_fails_pending_calls_instead_of_cancelling_them() -> None:
+    from rbit.mcp import MCPClient, MCPError
+
+    client = MCPClient.__new__(MCPClient)
+    client._closed = False
+    client._reader = client._stderr = client._proc = None
+    client.http_client = None
+    client._owned_http = False
+    fut: asyncio.Future[object] = asyncio.get_running_loop().create_future()
+    client._pending = {1: fut}
+    await client.close()
+    assert isinstance(fut.exception(), MCPError)  # not CancelledError: a tool call gets a failed result
+
+
+def test_mcp_command_keeps_empty_arguments() -> None:
+    from rbit.mcp import MCPClient
+
+    client = MCPClient.__new__(MCPClient)
+    client.config = {"command": ["python3", "-c", "x", "", "after"]}
+    assert client._command_argv()[3:] == ["", "after"]  # dropping "" shifted every later positional argument

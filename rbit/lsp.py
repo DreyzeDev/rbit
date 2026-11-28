@@ -12,6 +12,7 @@ import asyncio
 import json
 import logging
 import os
+import re
 import shutil
 from urllib.parse import unquote, urlparse
 from urllib.request import url2pathname
@@ -221,9 +222,39 @@ def utf16_to_index(text: str, units: int) -> int:
     return len(text)
 
 
+_EOL = re.compile(r"\r\n|\n|\r")
+
+
+def lsp_lines(text: str, *, keepends: bool = False) -> list[str]:
+    """Split `text` into lines the way LSP counts them: only `\\n`, `\\r\\n` and `\\r` end a line.
+    (`str.splitlines` also splits on \\x0c, \\x85, U+2028 and friends, which shifts every later line.)"""
+    out: list[str] = []
+    pos = 0
+    for match in _EOL.finditer(text):
+        out.append(text[pos : match.end() if keepends else match.start()])
+        pos = match.end()
+    if pos < len(text):
+        out.append(text[pos:])
+    return out
+
+
+def _uri_key(uri: str) -> str:
+    """A comparable form of a `file://` URI: servers percent-encode, lower-case drive letters and
+    escape `@`/`+`/non-ASCII differently, so raw strings of the same file often differ."""
+    from urllib.parse import unquote, urlparse
+
+    parsed = urlparse(uri)
+    if parsed.scheme != "file":
+        return uri
+    path = unquote(parsed.path)
+    if os.name == "nt" and re.match(r"^/[A-Za-z]:", path):
+        path = path[1:]
+    return os.path.normcase(path)
+
+
 def _read_lines(path: Path) -> list[str]:
     try:
-        return path.read_text(encoding="utf-8", errors="replace").splitlines()
+        return lsp_lines(path.read_text(encoding="utf-8", errors="replace"))
     except OSError:
         return []
 
@@ -275,17 +306,53 @@ class LSPClient:
         self._reader_task: asyncio.Task[None] | None = None
         self._stderr_task: asyncio.Task[None] | None = None
         self._failed: str = ""
+        self._start_lock = asyncio.Lock()  # parallel tool calls must share ONE server and wait for its handshake
+        self._ready = False
+        self._restarts = 0
 
     @property
     def failed(self) -> str:
         return self._failed
 
     async def start(self) -> bool:
-        if self.process is not None:
-            return True
-        if self._failed:
-            # Negative cache: do not respawn a server that already failed.
-            return False
+        """True when the server is running and has finished its `initialize` handshake.
+
+        Serialised: two parallel tool calls used to start two servers (one leaked) or send `didOpen`
+        before `initialized`. A server that crashed is started again, up to three times.
+        """
+        async with self._start_lock:
+            if self.process is not None:
+                if self._ready and self.process.returncode is None:
+                    return True
+                await self._reset_dead()
+                self._restarts += 1
+                if self._restarts > 3:
+                    self._failed = "the language server keeps exiting"
+            if self._failed:
+                # Negative cache: do not respawn a server that already failed.
+                return False
+            return await self._spawn_and_initialize()
+
+    async def _reset_dead(self) -> None:
+        """Forgets a server that exited (or never became ready) so a fresh one can be started."""
+        for task in (self._reader_task, self._stderr_task):
+            if task is not None and not task.done():
+                task.cancel()
+        process, self.process = self.process, None
+        self._ready = False
+        self._opened.clear()
+        self._diagnostics.clear()
+        for future in self._pending.values():
+            if not future.done():
+                future.set_exception(RuntimeError("language server exited"))
+        self._pending.clear()
+        if process is not None and process.returncode is None:
+            try:
+                process.kill()
+            except ProcessLookupError:
+                pass
+
+    async def _spawn_and_initialize(self) -> bool:
         try:
             sandbox.ensure(self.global_config)
             if sandbox.enabled(self.global_config):
@@ -319,6 +386,7 @@ class LSPClient:
         if isinstance(result, dict):
             logger.debug("lsp %s initialized: %s", self.definition.name, result.get("serverInfo"))
         await self._notify("initialized", {})
+        self._ready = True
         return True
 
     def _initialize_params(self) -> dict[str, Any]:
@@ -403,7 +471,7 @@ class LSPClient:
         params = message.get("params") or {}
         if method == "textDocument/publishDiagnostics" and isinstance(params, dict):
             uri = str(params.get("uri") or "")
-            self._diagnostics[uri] = self._parse_diagnostics(uri, params.get("diagnostics") or [])
+            self._diagnostics[_uri_key(uri)] = self._parse_diagnostics(uri, params.get("diagnostics") or [])
             self._diagnostics_event.set()
         elif method in ("window/logMessage", "window/showMessage"):
             logger.debug("lsp %s %s: %s", self.definition.name, method, params.get("message"))
@@ -470,30 +538,28 @@ class LSPClient:
     def language_id(self, path: Path) -> str:
         return self.definition.language_ids.get(path.suffix.lower(), "plaintext")
 
-    async def open_file(self, path: Path) -> bool:
-        if self.process is None and not await self.start():
+    async def sync_document(self, path: Path) -> bool:
+        """Sends the file's CURRENT text to the server (`didOpen`, or `didChange` if already open).
+
+        Position queries (hover, definition, references, rename...) need this first: an unopened
+        document is an error for some servers, and an edited one would be answered from stale text.
+        """
+        if not await self.start():
             return False
         try:
             text = path.read_text(encoding="utf-8", errors="replace")
         except OSError:
             return False
         uri = path.resolve().as_uri()
-        if uri in self._opened:
-            version = self._opened[uri] + 1
-            self._opened[uri] = version
-            self._diagnostics_event.clear()
-            try:
+        try:
+            if uri in self._opened:
+                version = self._opened[uri] + 1
                 await self._notify(
                     "textDocument/didChange",
                     {"textDocument": {"uri": uri, "version": version}, "contentChanges": [{"text": text}]},
                 )
-            except RuntimeError:
-                return False
-        else:
-            version = 1
-            self._opened[uri] = version
-            self._diagnostics_event.clear()
-            try:
+            else:
+                version = 1
                 await self._notify(
                     "textDocument/didOpen",
                     {
@@ -505,8 +571,15 @@ class LSPClient:
                         }
                     },
                 )
-            except RuntimeError:
-                return False
+        except (RuntimeError, OSError):  # the server died (broken pipe): the next start() replaces it
+            return False
+        self._opened[uri] = version  # only once the server has actually been told
+        return True
+
+    async def open_file(self, path: Path) -> bool:
+        self._diagnostics_event.clear()
+        if not await self.sync_document(path):
+            return False
         try:
             await asyncio.wait_for(self._diagnostics_event.wait(), DIAGNOSTIC_TIMEOUT)
         except asyncio.TimeoutError:
@@ -514,10 +587,10 @@ class LSPClient:
         return True
 
     def diagnostics(self, path: Path) -> list[LSPDiagnostic]:
-        return self._diagnostics.get(path.resolve().as_uri(), [])
+        return self._diagnostics.get(_uri_key(path.resolve().as_uri()), [])
 
     async def document_symbols(self, path: Path) -> list[dict[str, Any]]:
-        if self.process is None and not await self.start():
+        if not await self.sync_document(path):
             return []
         uri = path.resolve().as_uri()
         try:
@@ -547,7 +620,7 @@ class LSPClient:
     async def rename(
         self, path: Path, line: int, column: int, new_name: str
     ) -> list[tuple[Path, dict[str, int], str]]:
-        if self.process is None and not await self.start():
+        if not await self.sync_document(path):
             return []
         uri = path.resolve().as_uri()
         params = {
@@ -626,47 +699,67 @@ class LSPClient:
         return True
 
     def apply_edits(self, edits: list[tuple[Path, dict[str, int], str]]) -> int:
+        """Applies workspace edits, touching only what they change: bytes and line endings elsewhere
+        in the file stay exactly as they were (CRLF files are not rewritten to LF, undecodable files
+        are skipped instead of having bytes replaced), and each file is replaced atomically."""
         by_file: dict[Path, list[tuple[dict[str, int], str]]] = {}
         for path, range_info, new_text in edits:
             by_file.setdefault(path, []).append((range_info, new_text))
         applied = 0
         for path, file_edits in by_file.items():
             try:
-                lines = path.read_text(encoding="utf-8", errors="replace").splitlines(keepends=True)
-            except OSError:
+                text = path.read_bytes().decode("utf-8")  # strict: no U+FFFD written back
+            except (OSError, UnicodeDecodeError):
                 continue
-            for range_info, new_text in sorted(
-                file_edits,
+            lines = lsp_lines(text, keepends=True)
+            if not lines or lines[-1].endswith(("\n", "\r")):
+                lines.append("")  # LSP may address the (empty) line after the last newline
+            indexed = list(enumerate(file_edits))
+            # bottom-up so earlier positions stay valid; edits at the same position keep their order
+            # (the later one is applied first, so the earlier ends up in front)
+            indexed.sort(
                 key=lambda item: (
-                    -item[0]["start_line"],
-                    -item[0]["start_column"],
-                    -item[0]["end_line"],
-                    -item[0]["end_column"],
-                ),
-            ):
+                    -int(item[1][0].get("start_line", 0)),
+                    -int(item[1][0].get("start_column", 0)),
+                    -int(item[1][0].get("end_line", 0)),
+                    -int(item[1][0].get("end_column", 0)),
+                    -item[0],
+                )
+            )
+            changed = 0
+            for _order, (range_info, new_text) in indexed:
                 try:
                     start_line = int(range_info["start_line"])
                     end_line = int(range_info["end_line"])
                 except (KeyError, TypeError, ValueError):
                     continue
-                if start_line < 0 or end_line >= len(lines):
+                if start_line < 0 or end_line < start_line or end_line >= len(lines):
                     continue
                 start_text = lines[start_line]
-                start_column = utf16_to_index(start_text, int(range_info.get("start_column", 0)))
                 end_text = lines[end_line]
-                end_column = utf16_to_index(end_text, int(range_info.get("end_column", 0)))
+                start_column = utf16_to_index(start_text.rstrip("\r\n"), int(range_info.get("start_column", 0)))
+                end_column = utf16_to_index(end_text.rstrip("\r\n"), int(range_info.get("end_column", 0)))
                 prefix = start_text[:start_column]
                 suffix = end_text[end_column:]
                 lines[start_line : end_line + 1] = [prefix + new_text + suffix]
-                applied += 1
-            try:
-                path.write_text("".join(lines), encoding="utf-8")
-            except OSError:
+                changed += 1
+            if not changed:
                 continue
+            tmp = path.with_name(f".{path.name}.rbit-lsp.tmp")
+            try:
+                tmp.write_bytes("".join(lines).encode("utf-8"))
+                try:
+                    shutil.copymode(path, tmp)
+                except OSError:
+                    pass
+                os.replace(tmp, path)
+                applied += changed
+            except OSError:
+                tmp.unlink(missing_ok=True)
         return applied
 
     async def hover(self, path: Path, line: int, column: int) -> str:
-        if self.process is None and not await self.start():
+        if not await self.sync_document(path):
             return ""
         uri = path.resolve().as_uri()
         try:
@@ -689,7 +782,7 @@ class LSPClient:
         return str(contents or "")
 
     async def locations(self, method: str, path: Path, line: int, column: int) -> list[dict[str, Any]]:
-        if self.process is None and not await self.start():
+        if not await self.sync_document(path):
             return []
         uri = path.resolve().as_uri()
         params = {

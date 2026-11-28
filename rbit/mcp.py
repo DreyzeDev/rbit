@@ -129,7 +129,9 @@ class MCPClient:
             raw = shlex.split(raw, posix=(os.name != "nt"))
         if not isinstance(raw, (list, tuple)):
             return []
-        argv = [str(part) for part in raw if str(part)]
+        argv = [str(part) for part in raw if part is not None]  # (an empty argument is still an argument)
+        if argv and not argv[0]:
+            return []
         if argv:
             resolved = _which(argv[0])
             if resolved:
@@ -205,7 +207,7 @@ class MCPClient:
                 env_values={str(k): str(v) for k, v in extra_env.items()} if isinstance(extra_env, dict) else None,
                 cwd=Path(cwd),
             )
-            self._proc = await sandbox.spawn(list(self.command), policy, stdin=True, stderr="pipe")
+            self._proc = await sandbox.spawn(list(self.command), policy, stdin=True, stderr="pipe", limit=STREAM_LIMIT)
         else:
             self._proc = await asyncio.create_subprocess_exec(
                 *self.command,
@@ -230,7 +232,10 @@ class MCPClient:
         self._closed = True
         for fut in self._pending.values():
             if not fut.done():
-                fut.cancel()
+                # not cancel(): a tool call awaiting this would see CancelledError and unwind as if its own
+                # task were cancelled, instead of getting a failed tool result
+                fut.set_exception(MCPError("MCP client was closed"))
+                fut.exception()  # mark it retrieved (nobody may be waiting any more)
         self._pending.clear()
         if self._reader is not None:
             self._reader.cancel()

@@ -136,6 +136,10 @@ def _executable_available(workspace: Path, command: list[str], definition: Forma
             candidate = workspace / candidate
         return candidate.exists()
     if first == "npx":
+        # (a user-defined formatter has no `node_dependency`: then `npx` alone must be enough, an empty
+        # name is never "present" and used to drop the formatter silently)
+        if not definition.node_dependency:
+            return shutil.which("npx") is not None
         return shutil.which("npx") is not None and _node_dependency_present(workspace, definition.node_dependency)
     if definition.node_dependency and not _node_dependency_present(workspace, definition.node_dependency):
         return False

@@ -69,6 +69,13 @@ class PluginRegistry:
             if callable(callback):
                 self.on(hook, callback, name=name)
 
+    def _snapshot(self) -> dict[str, list[tuple[str, HookFn]]]:
+        return {hook: list(entries) for hook, entries in self._hooks.items()}
+
+    def _restore(self, snapshot: dict[str, list[tuple[str, HookFn]]]) -> None:
+        """Drops every hook added since `snapshot` (a plugin that failed half-way)."""
+        self._hooks = {hook: list(entries) for hook, entries in snapshot.items()}
+
     def count(self, hook: str) -> int:
         return len(self._hooks.get(hook, []))
 
@@ -149,6 +156,7 @@ def load_plugins(app: Any, config: dict[str, Any] | None = None, registry: Plugi
     except Exception:  # noqa: BLE001 - metadata backends vary across Python versions
         eps = []
     for ep in eps:
+        snapshot = registry._snapshot()
         try:
             obj = ep.load()
             obj(app)
@@ -156,7 +164,8 @@ def load_plugins(app: Any, config: dict[str, Any] | None = None, registry: Plugi
             loaded.append(ep.name)
             logger.info("plugin loaded: %s", ep.name)
         except Exception:
-            logger.debug("plugin %s failed", getattr(ep, "name", "?"), exc_info=True)
+            registry._restore(snapshot)  # no hooks of a plugin that is reported as failed
+            logger.warning("plugin %s failed to load", getattr(ep, "name", "?"), exc_info=True)
     entries = (config or {}).get("plugins")
     if isinstance(entries, list):
         for entry in entries:
@@ -168,14 +177,18 @@ def load_plugins(app: Any, config: dict[str, Any] | None = None, registry: Plugi
             except Exception:
                 logger.warning("local plugin %s failed to import", name, exc_info=True)
                 continue
-            registry.load_object(module, name=name)
-            setup = getattr(module, "setup", None)
-            if callable(setup):
-                try:
+            snapshot = registry._snapshot()
+            try:
+                registry.load_object(module, name=name)  # runs the plugin's own `register(registry)`
+                setup = getattr(module, "setup", None)
+                if callable(setup):
                     setup(app)
-                except Exception:
-                    logger.warning("local plugin %s setup failed", name, exc_info=True)
-                    continue
+            except Exception:
+                # one buggy plugin must not stop the rest, and must not leave hooks behind that run on
+                # every tool call while it is reported as not loaded
+                registry._restore(snapshot)
+                logger.warning("local plugin %s failed to load", name, exc_info=True)
+                continue
             loaded.append(name)
             logger.info("local plugin loaded: %s", name)
     return loaded
