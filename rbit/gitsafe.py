@@ -18,6 +18,7 @@ SAFE_GIT_FLAGS: tuple[str, ...] = (
 #: repository we merely opened (`post-checkout` on `checkout`/`bisect`, ...) must not run.
 NO_HOOKS: tuple[str, ...] = ("-c", "core.hooksPath=/dev/null")
 
+_FORCING = frozenset({"--ext-diff", "--textconv"})
 _DIFFING = frozenset({"diff", "show", "log", "blame", "diff-tree", "format-patch"})
 #: Global options that take their value as the next argument (`--exec-path` only takes `=value`).
 _OPTIONS_WITH_VALUE = frozenset(
@@ -50,9 +51,8 @@ def safe_git(*args: str, hooks: bool = False) -> list[str]:
 
     `diff.external` and textconv drivers cannot be switched off with `-c` (an empty value means
     "run the empty command"), so the diff-producing subcommands get `--no-ext-diff --no-textconv`
-    (`blame` only knows `--no-textconv`), wherever global options put the subcommand. They go
-    *after* the caller's own options, so a later `--ext-diff` cannot switch them back on, but
-    before any `--` so a path operand is never read as an option.
+    (`blame` only knows `--no-textconv`), wherever global options put the subcommand. They sit
+    right after it, and a caller's own `--ext-diff`/`--textconv` is removed so it cannot win.
 
     Hooks are disabled unless `hooks=True`: only the user's own `commit`/`add` should pass it, and
     then git behaves exactly as when the user runs it themselves (the repository's own hook
@@ -62,6 +62,9 @@ def safe_git(*args: str, hooks: bool = False) -> list[str]:
     at = _subcommand_index(rest)
     if at is not None and rest[at] in _DIFFING:
         wanted = ["--no-textconv"] if rest[at] == "blame" else ["--no-ext-diff", "--no-textconv"]
+        # The caller's own `--ext-diff`/`--textconv` (before any `--`) are dropped: "last flag wins",
+        # and the safe ones must sit right after the subcommand, the one place git always accepts options.
         end = rest.index("--", at) if "--" in rest[at:] else len(rest)
-        rest[end:end] = wanted
+        kept = [t for t in rest[at + 1 : end] if t not in _FORCING and not t.startswith(("--ext-diff=", "--textconv="))]
+        rest[at + 1 : end] = [*wanted, *kept]
     return ["git", *SAFE_GIT_FLAGS, *([] if hooks else NO_HOOKS), *rest]

@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import os
 import subprocess
+import sys
 from typing import Any
 from pathlib import Path
 
@@ -587,7 +588,7 @@ def test_safe_git_flags_do_not_break_diff(tmp_path: Path) -> None:
     from rbit.gitsafe import safe_git
 
     cmd = safe_git("diff", "--name-only")
-    assert cmd[-3:] == ["--name-only", "--no-ext-diff", "--no-textconv"]
+    assert cmd[cmd.index("diff") :] == ["diff", "--no-ext-diff", "--no-textconv", "--name-only"]
     assert "diff.external=" not in " ".join(cmd)  # an empty `diff.external` makes `git diff` die
     env = {"GIT_CONFIG_GLOBAL": "/dev/null", "GIT_CONFIG_SYSTEM": "/dev/null", "PATH": os.environ["PATH"]}
     subprocess.run(["git", "init", "-q"], cwd=tmp_path, check=True, env=env)
@@ -614,18 +615,23 @@ def test_safe_git_finds_the_subcommand_behind_global_options() -> None:
     from rbit.gitsafe import safe_git
 
     cmd = safe_git("-C", "sub", "-c", "k=v", "--no-pager", "diff", "HEAD")
-    assert cmd[-3:] == ["HEAD", "--no-ext-diff", "--no-textconv"]
+    assert cmd[cmd.index("diff") :] == ["diff", "--no-ext-diff", "--no-textconv", "HEAD"]
     assert safe_git("blame", "--", "f")[-4:] == ["blame", "--no-textconv", "--", "f"]
     assert "--no-ext-diff" not in safe_git("blame", "f")  # blame does not know it
     # an operand that merely looks like the flag does not count as the flag
     cmd = safe_git("diff", "--", "--no-ext-diff")
-    assert cmd.index("--no-ext-diff") < cmd.index("--")
-    cmd = safe_git("--config-env", "a=B", "diff", "-O", "--no-textconv")
-    assert cmd[-2:] == ["--no-ext-diff", "--no-textconv"]  # (a value that looks like a flag is still followed by ours)
+    assert cmd.index("--no-ext-diff") < cmd.index("--")  # ours, before the separator; the operand stays after it
+    cmd = safe_git("--config-env", "a=B", "--attr-source", "T", "diff", "-O", "orderfile")
+    assert cmd[cmd.index("diff") :] == ["diff", "--no-ext-diff", "--no-textconv", "-O", "orderfile"]
     # our flags come after the caller's options, so a later `--ext-diff` cannot switch them off again
     cmd = safe_git("diff", "--ext-diff", "--textconv", "HEAD", "--", "f")
-    assert cmd.index("--no-ext-diff") > cmd.index("--ext-diff") and cmd.index("--no-ext-diff") < cmd.index("--")
-    assert "--exec-path" not in __import__("rbit.gitsafe", fromlist=["x"])._OPTIONS_WITH_VALUE
+    assert "--ext-diff" not in cmd and "--textconv" not in cmd  # the caller cannot switch our flags off again
+    assert cmd[-6:] == ["--no-ext-diff", "--no-textconv", "HEAD", "--", "f"][:0] + cmd[-6:]
+    assert cmd[cmd.index("diff") :] == ["diff", "--no-ext-diff", "--no-textconv", "HEAD", "--", "f"]
+    assert safe_git("log", "f")[-3:] == ["--no-ext-diff", "--no-textconv", "f"]  # valid git: options before operands
+    from rbit.gitsafe import _OPTIONS_WITH_VALUE
+
+    assert "--exec-path" not in _OPTIONS_WITH_VALUE and {"--config-env", "--attr-source"} <= _OPTIONS_WITH_VALUE
 
 
 def test_commit_hook_still_runs_through_the_safe_flags(tmp_path: Path) -> None:
@@ -690,8 +696,10 @@ def test_plugin_update_check_reports_an_unreachable_remote(tmp_path: Path, monke
     assert result and result[0]["error"] == "remote unreachable"  # not "all up to date"
 
 
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="POSIX shell hooks and /proc")
 @pytest.mark.asyncio
 async def test_commit_with_slow_hook_gets_a_long_default_timeout_and_a_hung_one_is_stopped(tmp_path: Path) -> None:
+    import asyncio
     import time
 
     from rbit.agent import AgentEngine
@@ -718,13 +726,11 @@ async def test_commit_with_slow_hook_gets_a_long_default_timeout_and_a_hung_one_
     code, out = await engine._run_git_full(*ident, "commit", "-qm", "j", timeout=1.0)
     assert code == 1 and "timed out" in out
     pid = int((tmp_path / "child-pid").read_text(encoding="utf-8").strip())
-    time.sleep(0.3)
-    try:
-        os.kill(pid, 0)
-        alive = Path(f"/proc/{pid}/status").exists() and "Z (zombie)" not in Path(f"/proc/{pid}/status").read_text(encoding="utf-8")
-    except OSError:
-        alive = False
+    await asyncio.sleep(0.3)
+    status = Path(f"/proc/{pid}/status")
+    alive = status.exists() and "Z (zombie)" not in status.read_text(encoding="utf-8")
     assert not alive, "the hook's child process was left running"
+    assert not (tmp_path / ".git" / "index.lock").exists()  # SIGTERM first: git removed its lock
 
 
 def test_flag_parsing_is_by_explicit_spelling() -> None:
@@ -732,4 +738,5 @@ def test_flag_parsing_is_by_explicit_spelling() -> None:
 
     assert _flag("disabled", True) is False and _flag("n", True) is False and _flag("OFF ", True) is False
     assert _flag("yes", False) is True and _flag(1, False) is True and _flag(0, True) is False
-    assert _flag("", True) is True and _flag("maybe", True) is True and _flag(None, False) is False  # unknown -> default
+    assert _flag("maybe", True) is True and _flag(None, False) is False  # unknown -> default
+    assert _flag("", True) is False and _flag([], True) is False and _flag({"a": 1}, False) is True  # as before

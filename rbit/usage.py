@@ -76,8 +76,11 @@ def _flag(value: Any, default: bool) -> bool:
         word = value.strip().lower()
         if word in _TRUE:
             return True
-        if word in _FALSE:
+        if word in _FALSE or word == "":
             return False
+        return default
+    if isinstance(value, (list, dict)):
+        return bool(value)  # as a JSON truthiness test always did
     return default
 
 

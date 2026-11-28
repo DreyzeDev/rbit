@@ -9,11 +9,13 @@ import os
 import random
 import re
 import signal
+import subprocess
+import sys
 import time
 from datetime import datetime, timezone
 from email.utils import parsedate_to_datetime
 from pathlib import Path
-from typing import Any, Awaitable, Callable
+from typing import Any, Awaitable, Callable, cast
 
 import httpx
 
@@ -2652,32 +2654,56 @@ class AgentEngine:
                     env=sanitized_env(),
                     stdout=asyncio.subprocess.PIPE,
                     stderr=asyncio.subprocess.STDOUT,
-                    start_new_session=os.name != "nt",  # its own group: a timeout can stop the hooks too
+                    # its own process group (3.11+, no new session: gpg/ssh prompts still reach the
+                    # terminal), so a timeout can stop the hooks along with git
+                    **cast(dict[str, Any], {"process_group": 0} if os.name != "nt" and sys.version_info >= (3, 11) else {}),
                 )
             out, _err = await asyncio.wait_for(proc.communicate(), timeout=timeout)
             return proc.returncode, out.decode("utf-8", errors="replace").strip()
         except asyncio.TimeoutError:
             await self._stop_process_tree(proc)
             return 1, f"git {subcommand(*args)} timed out after {timeout:.0f}s"
+        except asyncio.CancelledError:  # the worker was replaced or rbit is quitting: leave nothing running
+            await self._stop_process_tree(proc)
+            raise
         except Exception as exc:
             return 1, f"git unavailable: {exc}"
 
     @staticmethod
     async def _stop_process_tree(proc: Any) -> None:
-        """Kill `proc` and its children (hooks, linters) and reap it, so nothing keeps editing the tree."""
-        if proc is None:
+        """Stop `proc` and what it started (hooks, linters) and reap it.
+
+        SIGTERM first so git can drop its `index.lock`, SIGKILL if it has not exited after 3s.
+        Without a process group (Windows, Python < 3.11) only git itself (and on Windows its tree,
+        via `taskkill`) is stopped.
+        """
+        if proc is None or proc.returncode is not None:
             return
+        pid: int = int(getattr(proc, "pid", 0) or 0)
+        grouped = os.name != "nt" and sys.version_info >= (3, 11) and pid > 0
+
+        def signal_tree(sig: int) -> None:
+            try:
+                if grouped:
+                    os.killpg(pid, sig)
+                elif sig == signal.SIGTERM and os.name != "nt":
+                    proc.terminate()
+                elif os.name == "nt" and pid:
+                    subprocess.run(["taskkill", "/T", "/F", "/PID", str(pid)], capture_output=True, check=False)
+                else:
+                    proc.kill()
+            except (ProcessLookupError, PermissionError, OSError):
+                pass
+
+        signal_tree(signal.SIGTERM)
         try:
-            if os.name != "nt" and getattr(proc, "pid", None):
-                os.killpg(proc.pid, signal.SIGKILL)
-            else:
-                proc.kill()
-        except (ProcessLookupError, PermissionError, OSError):
-            pass
-        try:
-            await asyncio.wait_for(proc.wait(), timeout=5.0)
-        except Exception:  # noqa: BLE001 - best effort
-            pass
+            await asyncio.wait_for(proc.wait(), timeout=3.0)
+        except Exception:  # noqa: BLE001 - still running: escalate
+            signal_tree(getattr(signal, "SIGKILL", signal.SIGTERM))
+            try:
+                await asyncio.wait_for(proc.wait(), timeout=3.0)
+            except Exception:  # noqa: BLE001 - best effort
+                pass
 
     async def _run_git(self, *args: str, timeout: float | None = None) -> str:
         code, out = await self._run_git_full(*args, timeout=timeout)
