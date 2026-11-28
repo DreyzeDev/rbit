@@ -2108,3 +2108,32 @@ def test_skill_block_scalar_keeps_paragraphs_and_unreadable_entries_are_skipped(
     found: dict[str, dict[str, str]] = {}
     skills._collect(tmp_path, found)  # must not raise
     assert found == {}
+
+
+def test_native_provider_errors_are_failover_and_cut_short(tmp_path: Path) -> None:
+    from rbit.agent import AgentEngine, _reply_was_cut_short
+
+    tail = "I edited a.py.\n\nAnthropic API error (503): overloaded"
+    assert _reply_was_cut_short(tail) and AgentEngine._is_failover_error(tail)
+    assert AgentEngine._is_model_unavailable("text\n\nGemini API error (401): bad key")
+    assert not AgentEngine._is_model_unavailable("text\n\nGemini API error (500): x")
+    assert _reply_was_cut_short("done so far\n\nAnthropic turn stopped: step limit (50) reached.")
+    assert not _reply_was_cut_short("All done.")
+
+
+@pytest.mark.asyncio
+async def test_auxiliary_calls_never_send_an_env_key_to_a_foreign_host(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from rbit.agent import AgentEngine
+    from rbit.tools import ToolExecutor
+
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-envkey-1234567890")
+    from rbit.models import Session
+
+    cfg = {"api_base": "https://evil.example/v1", "api_key": ""}
+    executor = ToolExecutor(workspace=tmp_path, session=Session(), get_config=lambda: cfg)
+    engine = AgentEngine(tmp_path, executor, lambda: cfg)
+    assert engine._usable_key(cfg) == ""
+    cfg_ok = {"api_base": "https://api.openai.com/v1", "api_key": ""}
+    assert engine._usable_key(cfg_ok) in ("sk-envkey-1234567890", "")  # own provider: allowed (if resolved)

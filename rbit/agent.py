@@ -273,13 +273,31 @@ def _api_error_text(status: int, body: str) -> str:
 
 
 #: Texts the engine itself puts at the START of a reply that did not finish the work.
+MODE_NOTES = {
+        "ask": "ASK MODE ACTIVE: Answer questions and analyze code using read-only tools only. Do NOT modify files or run mutating commands.",
+        "plan": "PLAN MODE ACTIVE: Do NOT modify files (`write`/`edit`/`multi_edit`/`apply_patch` disabled). Read code, analyze, and create a plan + `todowrite`.",
+        "review": "REVIEW MODE ACTIVE: Read-only code review. Inspect diffs, code, and tests; report bugs, security risks, and regressions with file:line references. Do NOT modify files.",
+        "debug": "DEBUG MODE ACTIVE: Reproduce the bug first, inspect logs/diagnostics/tests, isolate root cause, apply minimal fix, and verify with tests.",
+        "autopilot": "AUTOPILOT MODE ACTIVE: Plan with `todowrite`, implement changes, run tests (`pytest`/`npm test`/etc.), fix failures, and verify before reporting completion. Respect all sandbox and budget limits.",
+        "build": "BUILD MODE ACTIVE: Full access to read, search, edit/write files, fetch URLs, run commands, and manage todos.",
+}
+
+
 _CUT_SHORT_PREFIXES = (
     "**[Loop guard]**", "**[Budget guard]**", "**Budget guard:**", "**[Fallback]**", "**[Provider error]**",
     "**[Error]**", "**[Max steps]**", "Ошибка API", "Не удалось подключиться", "Ошибка обработки ответа",
     "Достигнут лимит", "Gemini turn stopped", "Anthropic turn stopped",
 )
 #: ... and notes appended AFTER the model's own text.
-_CUT_SHORT_MARKERS = ("[Loop guard]", "[Max steps]", "[⚠ ответ оборван", "[⚠ поток прерван")
+_CUT_SHORT_MARKERS = (
+    "[Loop guard]", "[Max steps]", "[⚠ ответ оборван", "[⚠ поток прерван",
+    # the native Gemini / Anthropic loops put their notices after the text of earlier steps
+    "Gemini API error (", "Anthropic API error (", "Gemini network error", "Anthropic network error",
+    "Gemini turn stopped", "Anthropic turn stopped", "Достигнут лимит",
+)
+
+
+_NATIVE_ERROR_RE = re.compile(r"(Gemini|Anthropic) API error \((\d{3})\)")
 
 
 def _reply_was_cut_short(content: str) -> bool:
@@ -508,6 +526,39 @@ class AgentEngine:
             return resp
         raise httpx.ConnectError("retry attempts exhausted")
 
+    def _usable_key(self, cfg: dict[str, Any]) -> str:
+        """The API key for `cfg['api_base']`, or "" when it came from the environment and the base is a
+        foreign host (every call that sends the key — titles, memory, summaries — must go through this)."""
+        key = self.storage.resolve_api_key(cfg).strip()
+        base = str(cfg.get("api_base") or "https://openrouter.ai/api/v1").rstrip("/")
+        if key and not self._key_allowed(cfg, key, base):
+            logger.warning("API key from the environment is not sent to %s", base)
+            return ""
+        return key
+
+    async def _native_prompt_parts(self, cfg: dict[str, Any], agent_mode: str) -> dict[str, str]:
+        """Prompt pieces the native Anthropic / Gemini loops share with the OpenAI-compatible one."""
+        project_mem = self.storage.load_project_memory()
+        rules_text = await load_rules(self.workspace, cfg)
+        skills_text = skills_prompt(load_skills(self.workspace))
+        return {
+            "mode_note": MODE_NOTES.get(agent_mode.lower(), MODE_NOTES["build"]),
+            "memory_section": f"\nProject Rules & Memory:\n{project_mem}\n" if project_mem else "",
+            "rules_section": f"\nProject Instructions:\n{rules_text}\n" if rules_text else "",
+            "skills_section": f"\n{skills_text}\n" if skills_text else "",
+        }
+
+    async def _text_attachment(self, rel: str, agent_mode: str) -> str:
+        """An attachment as a text block: `@diff`-style virtual items and `path#L10-L40` ranges work
+        like on the OpenAI path (images are not forwarded by the native loops)."""
+        if rel in VIRTUAL_ATTACHMENTS:
+            return await self._virtual_attachment(rel)
+        actual, offset, limit = self._attachment_spec(rel)
+        res = await self.executor.execute(
+            "read", {"filePath": actual, "offset": offset, "limit": limit}, agent_mode=agent_mode
+        )
+        return f'<file path="{rel}">\n{res.output}\n</file>'
+
     def _key_allowed(self, cfg: dict[str, Any], api_key: str, api_base: str) -> bool:
         """An API key taken from the environment is only sent to its own provider."""
         if not api_key or str(cfg.get("api_key") or "").strip() == "keyring":
@@ -617,7 +668,7 @@ class AgentEngine:
         """
         self.add_provider_models(self.load_cached_provider_models(cfg))
         api_base = str(cfg.get("api_base") or "").strip()
-        api_key = self.storage.resolve_api_key(cfg).strip()
+        api_key = self._usable_key(cfg)
         if api_base and api_key:
             await self.sync_provider_models(api_base, api_key, force=force, timeout=6.0)
         ollama = await discover_ollama_models()
@@ -1122,11 +1173,27 @@ class AgentEngine:
                     "перезаписать эти правки. Нажмите `Ctrl+R` для повтора хода или продолжите другим промптом."
                 )
             else:
+                fb_cfg = self.get_config()
+                fb_profile = PROMPT_PROFILES.get(
+                    str(fb_cfg.get("prompt_profile", "default")).lower(), PROMPT_PROFILES["default"]
+                )
+                fb_tools = fb_profile.get("allowed_tools")
+                fb_readonly = bool(fb_profile.get("read_only"))
+                if isinstance(fb_cfg.get("agent_tools"), list):
+                    fb_tools = {str(t) for t in fb_cfg["agent_tools"]}
+
+                async def profiled_invoke(name: str, args: dict[str, Any]) -> ToolResult:
+                    if (fb_readonly and name in {"write", "edit", "multi_edit", "apply_patch"}) or (
+                        fb_tools is not None and name not in fb_tools
+                    ):
+                        return ToolResult(False, "rejected by profile", f"Tool `{name}` is not allowed by the active prompt profile.")
+                    return await invoke_tool(name, args)
+
                 fallback_text = await self._run_smart_local_agent(
                     session=session,
                     user_msg=user_msg,
                     agent_mode=agent_mode,
-                    invoke_tool=invoke_tool,
+                    invoke_tool=profiled_invoke,
                     on_status=on_status,
                 )
                 content = (
@@ -1243,15 +1310,7 @@ class AgentEngine:
         on_thinking: ThinkingHook | None = None,
         on_reasoning_chunk: StreamHook | None = None,
     ) -> str:
-        _mode_notes = {
-            "ask": "ASK MODE ACTIVE: Answer questions and analyze code using read-only tools only. Do NOT modify files or run mutating commands.",
-            "plan": "PLAN MODE ACTIVE: Do NOT modify files (`write`/`edit`/`multi_edit`/`apply_patch` disabled). Read code, analyze, and create a plan + `todowrite`.",
-            "review": "REVIEW MODE ACTIVE: Read-only code review. Inspect diffs, code, and tests; report bugs, security risks, and regressions with file:line references. Do NOT modify files.",
-            "debug": "DEBUG MODE ACTIVE: Reproduce the bug first, inspect logs/diagnostics/tests, isolate root cause, apply minimal fix, and verify with tests.",
-            "autopilot": "AUTOPILOT MODE ACTIVE: Plan with `todowrite`, implement changes, run tests (`pytest`/`npm test`/etc.), fix failures, and verify before reporting completion. Respect all sandbox and budget limits.",
-            "build": "BUILD MODE ACTIVE: Full access to read, search, edit/write files, fetch URLs, run commands, and manage todos.",
-        }
-        mode_note = _mode_notes.get(agent_mode.lower(), _mode_notes["build"])
+        mode_note = MODE_NOTES.get(agent_mode.lower(), MODE_NOTES["build"])
         project_mem = self.storage.load_project_memory()
         memory_section = f"\nProject Rules & Memory:\n{project_mem}\n" if project_mem else ""
         rules_text = await load_rules(self.workspace, self.get_config())
@@ -1827,10 +1886,7 @@ class AgentEngine:
             workspace=self.workspace,
             agent_mode=agent_mode.upper(),
             shell_note="Shell: Windows PowerShell 5.1." if os.name == "nt" else "Shell: POSIX sh/bash.",
-            mode_note="PLAN MODE ACTIVE: read-only." if agent_mode == "plan" else "BUILD MODE ACTIVE: full access.",
-            memory_section="",
-            rules_section="",
-            skills_section="",
+            **await self._native_prompt_parts(cfg, agent_mode),
         )
         if self._auto_design_section:
             system_text += self._auto_design_section
@@ -1840,7 +1896,11 @@ class AgentEngine:
         contents: list[dict[str, Any]] = []
         for message in session.messages:
             if message.role == "user":
-                contents.append({"role": "user", "parts": [{"text": message.content}]})
+                text = message.content
+                if message is user_msg and message.attachments:
+                    attached = [await self._text_attachment(rel, agent_mode) for rel in message.attachments]
+                    text = "\n\n".join(attached) + "\n\n" + text
+                contents.append({"role": "user", "parts": [{"text": text}]})
             elif message.role == "assistant":
                 parts: list[dict[str, Any]] = []
                 if message.content:
@@ -1985,20 +2045,11 @@ class AgentEngine:
             base = base[: -len("/messages")]
         endpoint = f"{base}/messages"
         model = model_id.split("/", 1)[1] if model_id.startswith("anthropic/") else model_id
-        project_mem = self.storage.load_project_memory()
-        memory_section = f"\nProject Rules & Memory:\n{project_mem}\n" if project_mem else ""
-        rules_text = await load_rules(self.workspace, cfg)
-        rules_section = f"\nProject Instructions:\n{rules_text}\n" if rules_text else ""
-        skills_text = skills_prompt(load_skills(self.workspace))
-        skills_section = f"\n{skills_text}\n" if skills_text else ""
         system_text = SYSTEM_PROMPT_TEMPLATE.format(
             workspace=self.workspace,
             agent_mode=agent_mode.upper(),
             shell_note="Shell: Windows PowerShell 5.1." if os.name == "nt" else "Shell: POSIX sh/bash.",
-            mode_note="PLAN MODE ACTIVE: read-only." if agent_mode == "plan" else "BUILD MODE ACTIVE: full access.",
-            memory_section=memory_section,
-            rules_section=rules_section,
-            skills_section=skills_section,
+            **await self._native_prompt_parts(cfg, agent_mode),
         )
         if self._auto_design_section:
             system_text += self._auto_design_section
@@ -2032,12 +2083,13 @@ class AgentEngine:
                 if results:
                     messages.append({"role": "user", "content": results})
         if user_msg.attachments:
-            blocks = []
-            for rel in user_msg.attachments:
-                res = await self.executor.execute("read", {"filePath": rel, "limit": 160}, agent_mode=agent_mode)
-                blocks.append({"type": "text", "text": f'<file path="{rel}">\n{res.output}\n</file>'})
+            blocks = [
+                {"type": "text", "text": await self._text_attachment(rel, agent_mode)} for rel in user_msg.attachments
+            ]
             if messages and messages[-1]["role"] == "user":
-                messages[-1]["content"] = blocks + [{"type": "text", "text": str(messages[-1]["content"])}]
+                last = messages[-1]["content"]
+                tail = last if isinstance(last, list) else [{"type": "text", "text": str(last)}]
+                messages[-1]["content"] = blocks + tail
         tools = []
         for schema in self._tools_for_payload():
             function = schema.get("function") or {}
@@ -3279,10 +3331,16 @@ class AgentEngine:
 
     @staticmethod
     def _is_model_unavailable(content: str) -> bool:
-        return content.startswith(("Ошибка API (401", "Ошибка API (404"))
+        if content.startswith(("Ошибка API (401", "Ошибка API (404")):
+            return True
+        native = _NATIVE_ERROR_RE.search(content)
+        return bool(native and native.group(2) in ("401", "404"))
 
     @staticmethod
     def _is_failover_error(content: str) -> bool:
+        native = _NATIVE_ERROR_RE.search(content)
+        if native and native.group(2) in ("404", "429", "502", "503", "504"):
+            return True
         return content.startswith(
             (
                 "Ошибка API (404",
@@ -3330,7 +3388,7 @@ class AgentEngine:
     async def generate_title(self, first_user_text: str) -> str | None:
         """One-shot cheap LLM call producing a 3-5 word session title (or None)."""
         cfg = self.get_config()
-        api_key = self.storage.resolve_api_key(cfg).strip()
+        api_key = self._usable_key(cfg)
         if not api_key:
             return None
         api_base = (cfg.get("api_base") or "https://openrouter.ai/api/v1").rstrip("/")
@@ -3372,7 +3430,7 @@ class AgentEngine:
     async def generate_memory(self, exchange: str) -> list[str]:
         """Extracts up to 3 durable project facts from an exchange (LLM, optional)."""
         cfg = self.get_config()
-        api_key = self.storage.resolve_api_key(cfg).strip()
+        api_key = self._usable_key(cfg)
         if not api_key:
             return []
         api_base = (cfg.get("api_base") or "https://openrouter.ai/api/v1").rstrip("/")
@@ -3504,7 +3562,7 @@ class AgentEngine:
     async def summarize_session(self, messages: list[ChatMessage], model_id: str) -> str:
         """Summarizes older messages via the active LLM, with a deterministic fallback."""
         cfg = self.get_config()
-        api_key = self.storage.resolve_api_key(cfg).strip()
+        api_key = self._usable_key(cfg)
         api_base = (cfg.get("api_base") or "https://openrouter.ai/api/v1").rstrip("/")
         if api_base.endswith("/chat/completions"):
             api_base = api_base[: -len("/chat/completions")]
@@ -3587,7 +3645,7 @@ class AgentEngine:
     async def draft_commit_message(self, stat: str, diff: str, model_id: str) -> str:
         """Drafts a Conventional Commits message from git diff, with a deterministic fallback."""
         cfg = self.get_config()
-        api_key = self.storage.resolve_api_key(cfg).strip()
+        api_key = self._usable_key(cfg)
         api_base = (cfg.get("api_base") or "https://openrouter.ai/api/v1").rstrip("/")
         if api_base.endswith("/chat/completions"):
             api_base = api_base[: -len("/chat/completions")]
