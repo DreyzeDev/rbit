@@ -45,6 +45,14 @@ def _as_int(value: Any) -> int:
         return 0
 
 
+def _as_float(value: Any) -> float:
+    try:
+        number = float(value or 0.0)
+    except (TypeError, ValueError):
+        return 0.0
+    return number if number == number and abs(number) != float("inf") else 0.0
+
+
 @dataclass
 class TodoItem:
     id: str
@@ -130,7 +138,7 @@ class ChatMessage:
             model=data.get("model", ""),
             timestamp=data.get("timestamp", now_iso()),
             tokens=_as_int(data.get("tokens")),
-            duration_s=float(data.get("duration_s") or 0.0),
+            duration_s=_as_float(data.get("duration_s")),
             interrupted=bool(data.get("interrupted", False)),
             attachments=list(data.get("attachments") or []),
             tool_calls=tcs,
@@ -185,10 +193,10 @@ SESSION_SCHEMA_VERSION = 1
 
 def _migrate_session_dict(data: dict[str, Any]) -> dict[str, Any]:
     """Brings older session payloads up to SESSION_SCHEMA_VERSION."""
-    version = int(data.get("schema_version") or 0)
+    version = _as_int(data.get("schema_version"))
     if version < 1:
         # v0 -> v1: pinned flag, per-message ids, sanitized timestamps.
-        for m in data.get("messages", []):
+        for m in data.get("messages") or []:
             if isinstance(m, dict):
                 m.setdefault("pinned", False)
                 m.setdefault("id", short_id())
@@ -278,8 +286,8 @@ class ModelInfo:
             id=str(data.get("id", "")),
             name=str(data.get("name") or data.get("id", "")),
             provider=str(data.get("provider") or "Custom"),
-            context_window=int(data.get("context_window") or 200_000),
-            cost_per_1k=float(data.get("cost_per_1k") or 0.0),
+            context_window=_as_int(data.get("context_window")) or 200_000,
+            cost_per_1k=_as_float(data.get("cost_per_1k")),
         )
 
 

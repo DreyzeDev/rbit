@@ -1977,3 +1977,27 @@ async def test_switching_sessions_clears_undo_and_the_last_edits_are_saved_on_ex
         session_id = app.session.id
     saved = StorageManager(tmp_path).find_session(session_id)
     assert saved is not None and saved.title == "edited just before quitting 2"  # the pending save ran synchronously
+
+
+def test_failover_audit_and_model_loading_survive_bad_values(tmp_path: Path) -> None:
+    from rbit.audit import AuditLog, redact
+    from rbit.models import ModelInfo, Session
+    from rbit.router import failover_candidates
+    from rbit.soak import _run_verify
+
+    cfg = {"model_router": {"tiers": {"balanced": "a", "fast": "b"}}}
+    assert failover_candidates("z", cfg) == ["a", "b"]
+    cfg["model_router"]["fallback_models"] = ["x"]
+    assert failover_candidates("z", cfg) == ["x", "a", "b"]
+
+    assert "abc123xyz" not in redact("export OPENAI_API_KEY=abc123xyz")
+    assert "hunter2" not in redact('{"password": "hunter2"}')
+    log = AuditLog(tmp_path)
+    log.record("tool", arguments={"password": "hunter2", "path": tmp_path, "s": {1, 2}}, event="x")
+    assert "hunter2" not in "".join(p.read_text() for p in (tmp_path / ".rbit" / "audit").glob("*.jsonl"))
+
+    assert Session.from_dict({"id": "s", "messages": None, "schema_version": "abc"}).messages == []
+    assert ModelInfo.from_dict({"id": "m", "cost_per_1k": "free", "context_window": "big"}).cost_per_1k == 0.0
+
+    ok, code, out = _run_verify(tmp_path, "exit 3")
+    assert (ok, code) == (False, 3)

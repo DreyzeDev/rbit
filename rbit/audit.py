@@ -25,12 +25,13 @@ _SECRET_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
     (re.compile(r"\b(gh[pousr])_[A-Za-z0-9]{16,}"), r"\1_***REDACTED***"),
     (re.compile(r"\b(xox[baprs])-[A-Za-z0-9-]{10,}"), r"\1-***REDACTED***"),
     (
-        re.compile(r"(?i)\b(api[_-]?key|token|secret|password|passwd|pwd)\b\s*[:=]\s*\S+"),
-        r"\1=***REDACTED***",
+        re.compile(r"(?i)([A-Za-z0-9_.-]*(?:api[_-]?key|token|secret|password|passwd|pwd)[A-Za-z0-9_-]*)([\"']?\s*[:=]\s*)(\"[^\"]*\"|'[^']*'|\S+)"),
+        r"\1\2***REDACTED***",
     ),
 )
 
 MAX_FIELD_CHARS = 4000
+_SECRET_KEY = re.compile(r"(?i)(api[_-]?key|token|secret|password|passwd|pwd)")
 
 
 def redact(text: str) -> str:
@@ -55,7 +56,13 @@ def _clip(value: Any, limit: int = MAX_FIELD_CHARS, *, redacting: bool = False) 
             return text[:limit] + f"… [truncated {len(text) - limit} chars]"
         return text
     if isinstance(value, dict):
-        return {str(k): _clip(v, limit, redacting=redacting) for k, v in value.items()}
+        out: dict[str, Any] = {}
+        for k, v in value.items():
+            if redacting and isinstance(v, str) and _SECRET_KEY.search(str(k)) and v:
+                out[str(k)] = "***REDACTED***"
+            else:
+                out[str(k)] = _clip(v, limit, redacting=redacting)
+        return out
     if isinstance(value, list):
         return [_clip(v, limit, redacting=redacting) for v in value]
     return value
@@ -76,7 +83,7 @@ class AuditLog:
     def _path_for(self, now: datetime) -> Path:
         return self.dir / f"{now.strftime('%Y-%m-%d')}.jsonl"
 
-    def record(self, event: str, **fields: Any) -> None:
+    def record(self, event: str, /, **fields: Any) -> None:
         """Appends one entry. Never raises: auditing must not break a turn."""
         if not self.enabled:
             return
@@ -94,8 +101,8 @@ class AuditLog:
         try:
             self.dir.mkdir(parents=True, exist_ok=True)
             with self._path_for(now).open("a", encoding="utf-8", newline="\n") as fh:
-                fh.write(json.dumps(entry, ensure_ascii=False) + "\n")
-        except OSError:
+                fh.write(json.dumps(entry, ensure_ascii=False, default=str) + "\n")
+        except (OSError, TypeError, ValueError):
             return
 
     def tool_call(

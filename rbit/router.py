@@ -169,7 +169,7 @@ def failover_candidates(current_model: str, config: dict[str, Any] | None) -> li
         tier_model = _tier_map(config).get(tier)
         if tier_model and tier_model not in seen:
             seen.add(tier_model)
-            out.append(m)
+            out.append(tier_model)
     return out
 
 

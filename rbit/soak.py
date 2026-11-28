@@ -126,6 +126,10 @@ def _claims_success(reply_text: str) -> bool:
         "достигнут лимит",
         "ошибка",
         "partially",
+        "unsuccessful",
+        "not successful",
+        "неуспешно",
+        "не успешно",
         "cannot",
         "failed",
         "unable to",
@@ -212,16 +216,23 @@ def default_soak_tasks() -> list[SoakTask]:
 def _run_verify(workspace: Path, cmd: str) -> tuple[bool, int, str]:
     if not cmd.strip():
         return True, 0, ""
-    proc = subprocess.run(
-        cmd,
-        cwd=str(workspace),
-        shell=True,
-        capture_output=True,
-        text=True,
-        timeout=180,
-    )
+    try:
+        proc = subprocess.run(
+            cmd,
+            cwd=str(workspace),
+            shell=True,
+            capture_output=True,
+            text=True,
+            errors="replace",
+            stdin=subprocess.DEVNULL,
+            timeout=180,
+        )
+    except subprocess.TimeoutExpired:
+        return False, -1, "verify command timed out after 180s"
+    except OSError as exc:
+        return False, -1, f"verify command could not run: {exc}"
     out = (proc.stdout or "") + ("\n" + proc.stderr if proc.stderr else "")
-    return proc.returncode == 0, proc.returncode, out.strip()[-2000:]
+    return proc.returncode == 0, proc.returncode, redact_secrets(out.strip()[-2000:])
 
 
 class AutopilotSoakRunner:
@@ -277,14 +288,13 @@ class AutopilotSoakRunner:
         if self.resume and self.checkpoint_path.exists():
             try:
                 ckpt = json.loads(self.checkpoint_path.read_text(encoding="utf-8"))
-                completed_ids = set(ckpt.get("completed_ids") or [])
-                for raw_r in ckpt.get("results") or []:
-                    results.append(SoakTaskResult(**raw_r))
+                loaded_ids = set(ckpt.get("completed_ids") or [])
+                loaded = [SoakTaskResult(**raw_r) for raw_r in ckpt.get("results") or []]
                 sid = str(ckpt.get("session_id") or "")
-                if sid:
-                    session = self.storage.find_session(sid)
+                loaded_session = self.storage.find_session(sid) if sid else None
+                completed_ids, results, session = loaded_ids, loaded, loaded_session  # all or nothing
             except Exception:
-                completed_ids = set()
+                completed_ids, results, session = set(), [], None
         if session is None:
             session = Session(title=f"Autopilot Soak ({started_iso[:19]})")
 
@@ -482,6 +492,7 @@ class AutopilotSoakRunner:
         session.messages.append(user_msg)
         self.storage.save_session(session)
         reply_preview = ""
+        reply_full = ""
         try:
             reply = await engine.run_turn(
                 session=session,
@@ -494,7 +505,8 @@ class AutopilotSoakRunner:
             )
             session.messages.append(reply)
             self.storage.save_session(session)
-            reply_preview = str(reply.content or "")[:600]
+            reply_full = str(reply.content or "")
+            reply_preview = redact_secrets(reply_full[:600])
         except Exception as exc:  # noqa: BLE001
             err = f"{type(exc).__name__}: {exc}"
             errors.append(err)
@@ -513,11 +525,15 @@ class AutopilotSoakRunner:
         out_tok = int(getattr(engine, "_turn_out", 0) or 0)
         tot_tok = in_tok + out_tok
         model_info = get_model_info(model_id, getattr(engine, "extra_models", []))
-        est_cost = round((tot_tok / 1000.0) * float(getattr(model_info, "cost_per_1k", 0.0) or 0.0), 6)
+        est_cost = (
+            round((tot_tok / 1000.0) * float(getattr(model_info, "cost_per_1k", 0.0) or 0.0), 6)
+            if getattr(model_info, "priced", True)
+            else 0.0  # an unknown model's placeholder price is not a measurement
+        )
         cost_source = "provider" if provider_cost_usd > 0 else "estimated"
         usage_source = "provider" if saw_provider_usage else "estimated"
         cost_usd = round(provider_cost_usd, 6) if provider_cost_usd > 0 else est_cost
-        claimed_success = _claims_success(reply_preview)
+        claimed_success = _claims_success(reply_full)
         false_claim = bool(claimed_success and not verify_ok)
 
         duration_s = round(time.monotonic() - t0, 2)
@@ -558,7 +574,7 @@ class AutopilotSoakRunner:
             agent_claimed_success=claimed_success,
             false_success_claim=false_claim,
             mutated_files=mutated_files,
-            errors=errors,
+            errors=[redact_secrets(str(e)) for e in errors],
             reply_preview=reply_preview,
         )
 

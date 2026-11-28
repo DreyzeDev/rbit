@@ -29,6 +29,13 @@ All notable changes to rbit are documented here. The format follows
 
 ### Fixed
 
+- Bug hunt, round 10 (models/router/soak/audit): model failover appended a stale loop variable instead of
+  the tier models (crash or duplicates, tiers never reached); the audit log missed `OPENAI_API_KEY=…`,
+  quoted JSON secrets and secret-named dict keys, and could raise on `Path`/set values; soak: a hanging
+  verify command killed the whole campaign, checkpoints/summary kept unredacted output, a partly
+  invalid checkpoint half-resumed, unpriced models got an invented cost, and "unsuccessful" counted as a
+  success claim; corrupt session/model JSON values (`"messages": null`, `"cost_per_1k": "free"`) no
+  longer break loading; shell completion lists the newer subcommands.
 - Bug hunt, round 9 (`cli.py`): `rbit -a ask|review|…` silently started the TUI in build mode (the TUI
   accepts plan/build only now); the headless test gate reported only the fix round, ran after failed
   edits, and exited 0 even when tests still failed (now merges both rounds, counts successful edits,
