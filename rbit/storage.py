@@ -12,6 +12,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import urlparse
 
+from . import lockfile
 from .models import CheckpointMeta, Session, short_id
 from .trust import (
     PERMISSION_KEYS,
@@ -28,6 +29,15 @@ log = logging.getLogger(__name__)
 #: (workspace, untrusted keys) pairs already reported in the log by this process.
 _WARNED_UNTRUSTED: set[tuple[str, tuple[str, ...]]] = set()
 
+_WARNED_SESSIONS: set[tuple[str, float]] = set()
+_WARNED_PLAINTEXT: set[str] = set()
+
+
+def _warn_plaintext_once(reason: str) -> None:
+    """Sessions are being written UNENCRYPTED although the user asked for encryption: never silently."""
+    if reason not in _WARNED_PLAINTEXT:
+        _WARNED_PLAINTEXT.add(reason)
+        log.warning("saving sessions in plain text: %s", reason)
 _SAFE_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]*$")
 _DEFAULT_BASE = "https://openrouter.ai/api/v1"
 
@@ -205,30 +215,13 @@ class StorageManager:
         key = hashlib.sha256(str(self.workspace).lower().encode("utf-8", errors="replace")).hexdigest()[:16]
         lock = Path(tempfile.gettempdir()) / f"rbit-lock-{key}.lock"
         self.ensure_dirs()
-        pid = os.getpid()
-        for _ in range(5):
-            try:
-                fd = os.open(str(lock), os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
-            except FileExistsError:
-                try:
-                    other = int(lock.read_text(encoding="utf-8").strip() or 0)
-                except (ValueError, OSError):
-                    other = 0
-                if other and other != pid and _pid_alive(other):
-                    return False, other
-                if other == pid:
-                    return True, None
-                try:  # stale or unreadable lock: take it over and retry atomically
-                    lock.unlink()
-                except OSError:
-                    time.sleep(0.05)
-                continue
-            except OSError:
-                return True, None
-            with os.fdopen(fd, "w", encoding="utf-8") as fh:
-                fh.write(str(pid))
-            return True, None
-        return True, None
+        try:
+            acquired, other = lockfile.acquire(lock, _pid_alive)
+        except OSError:
+            return True, None  # cannot create the lock (read-only temp dir...): warn-only feature, fail open
+        if acquired or other is None:
+            return True, None  # (contention that never resolved also fails open: this is only a warning)
+        return False, other
 
     def release_lock(self) -> None:
         try:
@@ -548,10 +541,12 @@ class StorageManager:
 
         passphrase = _os.environ.get("RBIT_PASSPHRASE")
         if not passphrase:
+            _warn_plaintext_once("`encrypt_sessions` is on but RBIT_PASSPHRASE is not set")
             return text
         try:
             from cryptography.fernet import Fernet
         except ImportError:
+            _warn_plaintext_once("`encrypt_sessions` is on but the `cryptography` package is missing (pip install 'rbit[crypto]')")
             return text
         key = base64.urlsafe_b64encode(hashlib.sha256(passphrase.encode()).digest())
         token = Fernet(key).encrypt(text.encode("utf-8")).decode("ascii")
@@ -619,21 +614,28 @@ class StorageManager:
         if not self.sessions_dir.exists():
             return []
         sessions: list[Session] = []
-        for p in sorted(
-            self.sessions_dir.glob("*.json"),
-            key=lambda item: item.stat().st_mtime,
-            reverse=True,
-        ):
+        use_sqlite = self._use_sqlite()  # (a full config load: once, not once per file)
+
+        def mtime(item: Path) -> float:
             try:
-                if self._use_sqlite():
-                    break
+                return item.stat().st_mtime
+            except OSError:
+                return 0.0  # deleted between the glob and the sort
+
+        for p in sorted(self.sessions_dir.glob("*.json"), key=mtime, reverse=True):
+            if use_sqlite:
+                break
+            try:
                 data = self._decode_session_file(p.read_text(encoding="utf-8-sig"))
                 sessions.append(Session.from_dict(data))
             except Exception as exc:
                 self.corrupt_sessions.append(p.name)
-                log.warning("skipping unreadable session %s: %s", p.name, exc)
+                marker = (str(p), mtime(p))
+                if marker not in _WARNED_SESSIONS:  # polled every few seconds: say it once per file version
+                    _WARNED_SESSIONS.add(marker)
+                    log.warning("skipping unreadable session %s: %s", p.name, exc)
                 continue
-        if self._use_sqlite():
+        if use_sqlite:
             conn = self._sqlite_conn()
             try:
                 for (raw,) in conn.execute(
@@ -917,7 +919,9 @@ class StorageManager:
     # --- Workspace Checkpoints (Git-independent time travel) ---
     def save_checkpoint(self, label: str, files_map: dict[str, str]) -> CheckpointMeta:
         self.ensure_dirs()
-        is_auto = str(label or "").strip().lower().startswith("auto")
+        # only labels in the automatic form ("auto" / "auto: ...") rotate with the auto checkpoints:
+        # a manual "automation setup" must not be pruned along with them
+        is_auto = re.match(r"^auto(?:$|:|-)", str(label or "").strip().lower()) is not None
         cid = ("auto-" if is_auto else "") + short_id()
         created = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
         payload = {
@@ -1027,6 +1031,8 @@ class StorageManager:
             return 0
 
     def load_checkpoint_files(self, cid: str) -> tuple[CheckpointMeta, dict[str, str]] | None:
+        if not _SAFE_ID_RE.match(str(cid or "")):
+            return None  # `../sessions/<id>` must not load an unrelated JSON file
         path = self.checkpoints_dir / f"{cid}.json"
         if not path.exists():
             return None

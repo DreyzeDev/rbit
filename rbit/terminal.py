@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import asyncio
+import codecs
 import os
+import signal
 import subprocess
 from pathlib import Path
 
@@ -13,6 +15,10 @@ from .envscrub import sanitized_env
 
 class TerminalError(RuntimeError):
     pass
+
+
+#: Output kept from one command; the rest is read (to stay in sync) and dropped.
+MAX_OUTPUT_CHARS = 1_000_000
 
 
 class PersistentShell:
@@ -25,6 +31,7 @@ class PersistentShell:
         self._lock = asyncio.Lock()
         self._marker_counter = 0
         self._buffer = ""
+        self._decoder = codecs.getincrementaldecoder("utf-8")("replace")  # a multibyte char may span two reads
 
     @staticmethod
     def _command() -> list[str]:
@@ -39,6 +46,7 @@ class PersistentShell:
         if self.process is not None and self.process.returncode is None:
             return
         self._buffer = ""
+        self._decoder.reset()
         env = sanitized_env()
         if os.name != "nt":
             # No prompts in the captured output.
@@ -60,6 +68,8 @@ class PersistentShell:
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.STDOUT,
                 env=env,
+                # its own group, so a timeout/cancel can stop what a command started (`npm start`, `sleep`)
+                start_new_session=os.name != "nt",
             )
         await self._handshake()
 
@@ -90,7 +100,7 @@ class PersistentShell:
                 data = await asyncio.wait_for(process.stdout.read(4096), timeout=remaining)
                 if not data:
                     break
-                seen += data.decode("utf-8", errors="replace")
+                seen += self._decoder.decode(data)
                 idx = seen.rfind(marker)
                 if idx != -1 and "\n" in seen[idx:]:
                     self._buffer = seen[idx + len(marker):].lstrip("\r\n")
@@ -116,13 +126,24 @@ class PersistentShell:
                 )
             except Exception:
                 pass
-        try:
-            process.kill()
-        except ProcessLookupError:
-            pass
+        self._kill_group(process)
         try:
             await asyncio.wait_for(process.wait(), timeout=3.0)
         except (asyncio.TimeoutError, ProcessLookupError):
+            pass
+
+    @staticmethod
+    def _kill_group(process: asyncio.subprocess.Process) -> None:
+        """SIGKILL the shell and everything it started (they share the shell's process group)."""
+        if os.name != "nt" and process.pid:
+            try:
+                os.killpg(process.pid, signal.SIGKILL)
+                return
+            except (ProcessLookupError, PermissionError, OSError):
+                pass
+        try:
+            process.kill()
+        except ProcessLookupError:
             pass
 
     async def run(self, command: str) -> str:
@@ -133,11 +154,13 @@ class PersistentShell:
             assert self.process is not None and self.process.stdin is not None and self.process.stdout is not None
             self._marker_counter += 1
             marker = f"__RBIT_DONE_{self._marker_counter}_{os.getpid()}__"
-            line = command.rstrip() + "\n"
             if os.name == "nt":
-                marker_cmd = f"echo {marker}\n"
+                line = command.rstrip() + "\n"
             else:
-                marker_cmd = f"echo {marker}\n"
+                # In a group with stdin detached: a command that reads (`read`, `cat`, `npm init`)
+                # gets EOF instead of swallowing the marker line and hanging until the timeout.
+                line = "{ " + command.rstrip() + "\n} </dev/null\n"
+            marker_cmd = f"echo {marker}\n"
             try:
                 self.process.stdin.write((line + marker_cmd).encode("utf-8", errors="replace"))
                 await self.process.stdin.drain()
@@ -145,36 +168,52 @@ class PersistentShell:
                 raise TerminalError(f"terminal closed: {exc}") from exc
             deadline = asyncio.get_running_loop().time() + self.timeout
             chunks: list[str] = []
-            while True:
-                remaining = deadline - asyncio.get_running_loop().time()
-                if remaining <= 0:
-                    await self._reset()
-                    raise TerminalError(f"command timed out after {self.timeout:.0f}s (shell restarted)")
-                try:
-                    data = await asyncio.wait_for(self.process.stdout.read(4096), timeout=remaining)
-                except asyncio.TimeoutError as exc:
-                    # Kill the shell so late output cannot leak into the next command.
-                    await self._reset()
-                    raise TerminalError(f"command timed out after {self.timeout:.0f}s (shell restarted)") from exc
-                if not data:
-                    await self._reset()
-                    raise TerminalError("terminal exited")
-                text = data.decode("utf-8", errors="replace")
-                self._buffer += text
-                if marker in self._buffer:
-                    before, _, after = self._buffer.partition(marker)
-                    self._buffer = after.lstrip("\r\n")
-                    # `_buffer` already holds every chunk since the last marker:
-                    # appending the chunks separately duplicated the output.
-                    chunks.append(before)
-                    break
+            kept = 0
+            dropped = 0
+            try:
+                while True:
+                    remaining = deadline - asyncio.get_running_loop().time()
+                    if remaining <= 0:
+                        await self._reset()
+                        raise TerminalError(f"command timed out after {self.timeout:.0f}s (shell restarted)")
+                    try:
+                        data = await asyncio.wait_for(self.process.stdout.read(4096), timeout=remaining)
+                    except asyncio.TimeoutError as exc:
+                        # Kill the shell so late output cannot leak into the next command.
+                        await self._reset()
+                        raise TerminalError(f"command timed out after {self.timeout:.0f}s (shell restarted)") from exc
+                    if not data:
+                        await self._reset()
+                        raise TerminalError("terminal exited")
+                    self._buffer += self._decoder.decode(data)
+                    if marker in self._buffer:
+                        before, _, after = self._buffer.partition(marker)
+                        self._buffer = after.lstrip("\r\n")
+                        # `_buffer` already holds every chunk since the last marker:
+                        # appending the chunks separately duplicated the output.
+                        chunks.append(before)
+                        break
+                    if len(self._buffer) > MAX_OUTPUT_CHARS:
+                        # `yes` or `cat huge.log`: keep reading (to find the marker) but not everything.
+                        # The tail may hold the start of the marker, so it stays in the buffer.
+                        head, self._buffer = self._buffer[: -len(marker)], self._buffer[-len(marker) :]
+                        room = max(0, MAX_OUTPUT_CHARS - kept)
+                        chunks.append(head[:room])
+                        kept += min(room, len(head))
+                        dropped += max(0, len(head) - room)
+            except asyncio.CancelledError:
+                # Interrupted by the user/agent: the command is still running in the shell, and its
+                # output and marker would answer the NEXT command. Start over.
+                await asyncio.shield(self._reset())
+                raise
             output = "".join(chunks).replace("\r\n", "\n").replace("\r", "\n")
-            lines = [
-                ln
-                for ln in output.splitlines()
-                if not ln.strip().lower().startswith(("microsoft windows", "(c) microsoft"))
-            ]
-            return "\n".join(lines).strip()
+            if len(output) > MAX_OUTPUT_CHARS:
+                dropped += len(output) - MAX_OUTPUT_CHARS
+                output = output[:MAX_OUTPUT_CHARS]
+            result = output.strip("\n")  # (not .strip(): a leading space is data, e.g. ` M file` from `git status -s`)
+            if dropped:
+                result += f"\n[… {dropped} more characters of output were dropped]"
+            return result
 
     async def close(self) -> None:
         process = self.process
@@ -191,8 +230,10 @@ class PersistentShell:
             try:
                 await asyncio.wait_for(process.wait(), timeout=2.0)
             except asyncio.TimeoutError:
-                process.kill()
+                self._kill_group(process)
                 try:
                     await process.wait()
                 except ProcessLookupError:
                     pass
+        else:
+            self._kill_group(process)  # the shell is gone, a background job may not be

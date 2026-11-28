@@ -6,6 +6,7 @@ import json
 import os
 import subprocess
 import sys
+import time
 from typing import Any
 from pathlib import Path
 
@@ -742,3 +743,280 @@ def test_flag_parsing_is_by_explicit_spelling() -> None:
     assert _flag("yes", False) is True and _flag(1, False) is True and _flag(0, True) is False
     assert _flag("maybe", True) is True and _flag(None, False) is False  # unknown -> default
     assert _flag("", True) is False and _flag([], True) is False and _flag({"a": 1}, False) is True  # as before
+
+
+# --- persistent terminal ------------------------------------------------------
+
+posix_only = pytest.mark.skipif(os.name == "nt", reason="POSIX shell")
+
+
+@posix_only
+@pytest.mark.asyncio
+async def test_terminal_output_is_exact(tmp_path: Path) -> None:
+    from rbit.terminal import PersistentShell
+
+    shell = PersistentShell(tmp_path, timeout=20.0)
+    try:
+        assert await shell.run("printf ' M foo.py\\n'") == " M foo.py"  # a leading space is data
+        assert await shell.run("echo 'Microsoft Windows support'") == "Microsoft Windows support"
+        out = await shell.run("python3 -c \"print('é' * 5000)\"")  # multibyte characters across 4 KiB reads
+        assert out == "é" * 5000 and "�" not in out
+        assert await shell.run("cd /tmp && pwd") == "/tmp"
+        assert await shell.run("pwd") == "/tmp"  # the shell is still persistent
+    finally:
+        await shell.close()
+
+
+@posix_only
+@pytest.mark.asyncio
+async def test_terminal_command_reading_stdin_does_not_hang(tmp_path: Path) -> None:
+    from rbit.terminal import PersistentShell
+
+    shell = PersistentShell(tmp_path, timeout=10.0)
+    try:
+        assert await shell.run("read x; echo got:[$x]") == "got:[]"  # EOF, not the marker line
+        assert await shell.run("cat; echo after") == "after"
+        assert await shell.run("echo still-alive") == "still-alive"
+    finally:
+        await shell.close()
+
+
+@posix_only
+@pytest.mark.asyncio
+async def test_terminal_timeout_and_cancel_stop_the_children(tmp_path: Path) -> None:
+    import asyncio
+
+    from rbit.terminal import PersistentShell, TerminalError
+
+    def alive(pid: int) -> bool:
+        status = Path(f"/proc/{pid}/status")
+        return status.exists() and "Z (zombie)" not in status.read_text(encoding="utf-8")
+
+    shell = PersistentShell(tmp_path, timeout=1.0)
+    try:
+        with pytest.raises(TerminalError, match="timed out"):
+            await shell.run("sleep 777 & echo $! > child.pid; wait")
+        await asyncio.sleep(0.3)
+        assert not alive(int((tmp_path / "child.pid").read_text(encoding="utf-8")))  # was left running
+
+        shell.timeout = 20.0
+        task = asyncio.create_task(shell.run("sleep 778 & echo $! > child2.pid; wait"))
+        await asyncio.sleep(1.0)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        await asyncio.sleep(0.3)
+        assert not alive(int((tmp_path / "child2.pid").read_text(encoding="utf-8")))
+        assert await shell.run("echo fresh") == "fresh"  # no stale output/marker from the cancelled command
+    finally:
+        await shell.close()
+
+
+@posix_only
+@pytest.mark.asyncio
+async def test_terminal_caps_runaway_output(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from rbit import terminal
+
+    monkeypatch.setattr(terminal, "MAX_OUTPUT_CHARS", 20_000)
+    shell = terminal.PersistentShell(tmp_path, timeout=20.0)
+    try:
+        out = await shell.run("python3 -c \"print('x' * 300000)\"")
+        assert len(out) < 21_000 and "more characters of output were dropped" in out
+        assert await shell.run("echo next") == "next"  # still in sync after the flood
+    finally:
+        await shell.close()
+
+
+# --- background service -------------------------------------------------------
+
+
+def test_service_stop_keeps_the_record_of_a_live_server_it_cannot_verify(tmp_path: Path) -> None:
+    import socket
+    import time
+
+    from rbit.service import ServiceManager, ServiceState
+
+    manager = ServiceManager(state_path=tmp_path / "service.json")
+    listener = socket.socket()
+    listener.bind(("127.0.0.1", 0))
+    listener.listen(5)
+    port = listener.getsockname()[1]
+    proc = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
+    try:
+        manager.write(
+            ServiceState(pid=proc.pid, port=port, host="127.0.0.1", workspace=str(tmp_path),
+                         started_at=time.time(), log="", token="busy-server-did-not-answer")
+        )
+        assert manager.stop() is False
+        assert proc.poll() is None  # not signalled: it is not provably ours
+        assert manager.read() is not None  # and not forgotten while something still listens on its port
+    finally:
+        proc.kill()
+        proc.wait()
+        listener.close()
+
+
+def test_service_url_brackets_ipv6() -> None:
+    from rbit.service import ServiceState
+
+    state = ServiceState(pid=1, port=8333, host="::1", workspace="/w", started_at=0.0, log="", token="t")
+    assert state.url == "http://[::1]:8333"
+
+
+# --- lock files ---------------------------------------------------------------
+
+
+def test_lock_has_exactly_one_winner_under_contention(tmp_path: Path) -> None:
+    lock = tmp_path / "x.lock"
+    script = (
+        "import sys, time\n"
+        "from pathlib import Path\n"
+        "from rbit import lockfile\n"
+        "from rbit.service import pid_alive\n"
+        "go = Path(sys.argv[2])\n"
+        "while not go.exists(): time.sleep(0.001)\n"
+        "ok, other = lockfile.acquire(Path(sys.argv[1]), pid_alive)\n"
+        "print('WIN' if ok else 'LOSE')\n"
+        "sys.stdout.flush()\n"
+        "time.sleep(2.5)\n"
+    )
+    go = tmp_path / "go"
+    procs = [
+        subprocess.Popen([sys.executable, "-c", script, str(lock), str(go)], stdout=subprocess.PIPE, text=True)
+        for _ in range(8)
+    ]
+    time.sleep(0.8)  # let every interpreter start and spin on `go`
+    go.write_text("1")
+    results = []
+    for proc in procs:
+        results.append(proc.stdout.readline().strip())  # type: ignore[union-attr]
+    for proc in procs:
+        proc.kill()
+        proc.wait()
+    assert results.count("WIN") == 1, results  # before: a half-written (empty) lock was taken for stale
+
+
+def test_stale_lock_is_taken_over_and_never_seen_empty(tmp_path: Path) -> None:
+    from rbit import lockfile
+    from rbit.service import pid_alive
+
+    lock = tmp_path / "l.lock"
+    lock.write_text("999999999", encoding="utf-8")  # a dead PID
+    assert lockfile.acquire(lock, pid_alive) == (True, None)
+    assert lock.read_text(encoding="utf-8") == str(os.getpid())
+    assert not list(tmp_path.glob("*.tmp"))  # the temp file never lingers
+    assert lockfile.acquire(lock, pid_alive) == (True, None)  # re-entrant for the same process
+
+
+def test_lock_held_by_a_live_process_is_refused(tmp_path: Path) -> None:
+    from rbit import lockfile
+
+    lock = tmp_path / "l.lock"
+    sleeper = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"])
+    try:
+        lock.write_text(str(sleeper.pid), encoding="utf-8")
+        assert lockfile.acquire(lock, lambda pid: True) == (False, sleeper.pid)
+        assert lockfile.acquire(lock, lambda pid: True, max_age=-1.0) == (True, None)  # older than max_age: stale
+    finally:
+        sleeper.kill()
+        sleeper.wait()
+
+
+# --- scheduler robustness -------------------------------------------------------
+
+
+def test_scheduler_rejects_absurd_horizons_and_survives_junk(tmp_path: Path) -> None:
+    from rbit.scheduler import Scheduler
+
+    sched = Scheduler(tmp_path)
+    assert sched.add("p", "every 99999999999d")[0] is None  # used to be accepted and then crash describe()
+    assert sched.add("p", "9999-12-31T00:00:00")[0] is None
+    assert sched.add("p", "0001-01-01T00:00:00")[0] is None
+    entry, _ = sched.add("p", "every 5m", name="ok")
+    assert entry is not None
+    sched.save([*sched.load(), {"id": "x", "name": "junk", "schedule": "?", "next_run": "soon"}, {"id": "y", "next_run": 1e30}])
+    assert len(sched.describe()) == 3  # every entry is listed, none crashes
+    assert [e["id"] for e in sched.due(now=time.time() + 3600)] == [entry["id"]]  # junk next_run is skipped
+
+
+def test_cron_that_never_matches_is_fast_and_dst_does_not_shift_daily(tmp_path: Path) -> None:
+    from rbit.scheduler import Scheduler
+
+    started = time.monotonic()
+    assert Scheduler.next_run("99 * * * *") is None
+    assert Scheduler.next_run("0 0 31 2 *") is None  # Feb 31st
+    assert time.monotonic() - started < 0.5  # was ~1.5 s per call (527k minute steps)
+    base = time.mktime((2026, 1, 15, 12, 0, 0, 0, 0, -1))
+    nxt = Scheduler.next_run("30 9 * * *", after=base)
+    assert nxt is not None and time.localtime(nxt)[3:5] == (9, 30)
+    daily = Scheduler.next_run("daily 09:00", after=base)
+    assert daily is not None and time.localtime(daily)[3:5] == (9, 0)
+
+
+def test_concurrent_schedule_adds_do_not_lose_updates(tmp_path: Path) -> None:
+    import threading
+
+    from rbit.scheduler import Scheduler
+
+    errors: list[BaseException] = []
+
+    def add(i: int) -> None:
+        try:
+            entry, err = Scheduler(tmp_path).add(f"prompt {i}", "every 30m", name=f"n{i}")
+            assert entry is not None, err
+        except BaseException as exc:  # noqa: BLE001 - reported below
+            errors.append(exc)
+
+    threads = [threading.Thread(target=add, args=(i,)) for i in range(20)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    assert not errors, errors  # before: FileNotFoundError from the shared temp name
+    assert len(Scheduler(tmp_path).load()) == 20  # before: lost updates
+
+
+# --- storage ------------------------------------------------------------------
+
+
+def test_checkpoint_id_cannot_escape_the_checkpoints_folder(tmp_path: Path) -> None:
+    storage = StorageManager(tmp_path)
+    storage.ensure_dirs()
+    outside = storage.sessions_dir / "victim.json"
+    outside.write_text(json.dumps({"id": "victim", "label": "not a checkpoint", "files": {"a": "b"}}), encoding="utf-8")
+    assert storage.load_checkpoint_files("../sessions/victim") is None
+    meta = storage.save_checkpoint("real", {"a.txt": "x"})
+    assert storage.load_checkpoint_files(meta.id) is not None
+
+
+def test_manual_checkpoint_named_like_auto_is_not_pruned_with_the_auto_ones(tmp_path: Path) -> None:
+    storage = StorageManager(tmp_path)
+    kept = storage.save_checkpoint("automation setup", {"a": "1"})
+    assert not kept.id.startswith("auto-")
+    assert storage.save_checkpoint("auto: before edit", {"a": "1"}).id.startswith("auto-")
+    assert storage.save_checkpoint("auto", {"a": "1"}).id.startswith("auto-")
+
+
+def test_corrupt_session_is_warned_about_once_not_on_every_poll(tmp_path: Path, caplog: pytest.LogCaptureFixture) -> None:
+    storage = StorageManager(tmp_path)
+    storage.ensure_dirs()
+    (storage.sessions_dir / "bad.json").write_text("{not json", encoding="utf-8")
+    with caplog.at_level("WARNING", logger="rbit.storage"):
+        for _ in range(5):
+            storage.list_sessions(include_archived=True)
+    assert sum("bad.json" in r.getMessage() for r in caplog.records) <= 1
+    assert storage.corrupt_sessions == ["bad.json"]  # (but every call still reports it)
+
+
+def test_session_encryption_requested_but_unavailable_warns(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    from rbit import storage as storage_mod
+
+    monkeypatch.delenv("RBIT_PASSPHRASE", raising=False)
+    monkeypatch.setattr(storage_mod, "_WARNED_PLAINTEXT", set())
+    storage = StorageManager(tmp_path)
+    storage.save_config({**storage.load_config(), "encrypt_sessions": True})
+    with caplog.at_level("WARNING", logger="rbit.storage"):
+        storage.save_session(Session())
+    assert any("plain text" in r.getMessage() for r in caplog.records)

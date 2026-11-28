@@ -34,6 +34,8 @@ class ServiceState:
     @property
     def url(self) -> str:
         host = "127.0.0.1" if self.host in ("0.0.0.0", "::") else self.host
+        if ":" in host and not host.startswith("["):
+            host = f"[{host}]"  # an IPv6 literal needs brackets in a URL
         return f"http://{host}:{self.port}"
 
     def to_dict(self) -> dict[str, Any]:
@@ -62,6 +64,16 @@ class ServiceState:
 
 class ServiceStartError(RuntimeError):
     """The background service died or never became healthy."""
+
+
+def _port_open(host: str, port: int) -> bool:
+    """True when something accepts TCP connections on `host:port` (a busy server still does)."""
+    target = "127.0.0.1" if host in ("0.0.0.0", "", "::") else host
+    try:
+        with socket.create_connection((target, port), timeout=0.5):
+            return True
+    except OSError:
+        return False
 
 
 def _alive(pid: int) -> bool:
@@ -113,9 +125,11 @@ def _no_proxy_opener() -> urllib.request.OpenerDirector:
 
 
 def _free_port(start: int = 8333, host: str = "127.0.0.1") -> int:
+    family = socket.AF_INET6 if ":" in host else socket.AF_INET
     for port in range(start, start + 50):
-        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
-            sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        with socket.socket(family, socket.SOCK_STREAM) as sock:
+            if os.name != "nt":  # on Windows SO_REUSEADDR lets bind succeed on a port that is in use
+                sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
             try:
                 sock.bind((host, port))
             except OSError:
@@ -227,7 +241,9 @@ class ServiceManager:
         active = self.running()
         if active is not None:
             return active
-        chosen = port or _free_port(host=host if host != "0.0.0.0" else "127.0.0.1")
+        if port and _port_open(host, port):
+            raise ServiceStartError(f"port {port} is already in use; pick another with --port")
+        chosen = port or _free_port(host=host if host not in ("0.0.0.0", "::") else "127.0.0.1")
         log_path = self.state_path.parent / "service.log"
         log_path.parent.mkdir(parents=True, exist_ok=True)
         log_file = open(log_path, "a", encoding="utf-8")  # noqa: SIM115 - handed to the child
@@ -271,7 +287,8 @@ class ServiceManager:
         )
         self.write(state)
         for _ in range(50):
-            if _health(state.url, timeout=0.4):
+            # Our child answering with OUR token: any other app on the port answers /health too.
+            if process.poll() is None and _authenticated(state.url, token, timeout=0.6):
                 return state
             if process.poll() is not None:
                 break
@@ -290,30 +307,41 @@ class ServiceManager:
         raise ServiceStartError(f"service failed to start ({reason}); see log: {log_path}")
 
     def stop(self) -> bool:
+        """Stops the background server; True when one was running and is now gone.
+
+        A live process that cannot be proven to be our server (PIDs get reused, `/proc` does not
+        exist on macOS/Windows, a busy server may miss the 1.5 s health check) is left alone and the
+        state file is kept, so the service is not forgotten while it keeps running.
+        """
         state = self.read()
         if state is None:
             return False
         was_running = _alive(state.pid)
-        # Never kill a PID we cannot prove is our server (PIDs get reused).
-        if was_running and not (_authenticated(state.url, state.token) or _cmdline_mentions_rbit(state.pid)):
-            was_running = False
-            killable = False
-        else:
-            killable = was_running
-        if killable:
+        verified = was_running and (_authenticated(state.url, state.token) or _cmdline_mentions_rbit(state.pid))
+        if was_running and not verified:
+            if _port_open(state.host, state.port):
+                return False  # something still listens where our server was: unverified, so neither signal nor forget it
+            was_running = False  # a reused PID and nothing on our port: the record is stale, the process is not ours
+        if was_running:
             try:
                 if os.name == "nt":
-                    subprocess.run(
-                        ["taskkill", "/PID", str(state.pid), "/T", "/F"], capture_output=True, check=False
-                    )
+                    subprocess.run(["taskkill", "/PID", str(state.pid), "/T", "/F"], capture_output=True, check=False)
                 else:
                     os.kill(state.pid, signal.SIGTERM)
-                    for _ in range(20):
+                    for _ in range(30):  # up to 3 s for a clean exit
                         if not _alive(state.pid):
                             break
                         time.sleep(0.1)
+                    if _alive(state.pid):
+                        os.kill(state.pid, signal.SIGKILL)  # it ignored SIGTERM: do not report success
+                        for _ in range(20):
+                            if not _alive(state.pid):
+                                break
+                            time.sleep(0.1)
             except OSError:
                 pass
+            if _alive(state.pid):
+                return False  # could not stop it: keep the record
         settings = self.get_settings()
         self.clear()
         if settings:

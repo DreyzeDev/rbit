@@ -2,14 +2,19 @@
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import re
+import threading
 import time
-from datetime import datetime, timedelta, timezone
+import uuid
+from collections.abc import Iterator
+from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
 
+from . import lockfile
 from .models import short_id
 
 
@@ -27,29 +32,11 @@ def acquire_lock(lock_path: Path, *, max_age: float = LOCK_MAX_AGE) -> bool:
     """
     from .service import pid_alive
 
-    lock_path.parent.mkdir(parents=True, exist_ok=True)
-    for _ in range(2):
-        try:
-            fd = os.open(str(lock_path), os.O_CREAT | os.O_EXCL | os.O_WRONLY)
-        except FileExistsError:
-            try:
-                pid = int(lock_path.read_text(encoding="utf-8").strip() or 0)
-                age = time.time() - lock_path.stat().st_mtime
-            except (OSError, ValueError):
-                pid, age = 0, max_age + 1
-            if pid > 0 and pid != os.getpid() and pid_alive(pid) and age < max_age:
-                return False
-            try:
-                lock_path.unlink()
-            except OSError:
-                return False
-            continue
-        try:
-            os.write(fd, str(os.getpid()).encode())
-        finally:
-            os.close(fd)
-        return True
-    return False
+    try:
+        acquired, _other = lockfile.acquire(lock_path, pid_alive, max_age=max_age)
+    except OSError:
+        return False
+    return acquired
 
 
 #: Limits for what a schedule may hold (the HTTP API is reachable by paired clients).
@@ -63,18 +50,49 @@ class Scheduler:
         self.workspace = workspace.resolve()
         self.path = self.workspace / ".rbit" / "schedules.json"
 
+    _thread_lock = threading.RLock()  # the HTTP server handles requests on threads
+
     def load(self) -> list[dict[str, Any]]:
         try:
             data = json.loads(self.path.read_text(encoding="utf-8"))
         except (OSError, ValueError):
             return []
-        return data if isinstance(data, list) else []
+        if not isinstance(data, list):
+            return []
+        return [entry for entry in data if isinstance(entry, dict)]  # a hand-edited junk entry must not break listing
 
     def save(self, entries: list[dict[str, Any]]) -> None:
         self.path.parent.mkdir(parents=True, exist_ok=True)
-        tmp = self.path.with_name(f"{self.path.name}.{os.getpid()}.tmp")
-        tmp.write_text(json.dumps(entries, ensure_ascii=False, indent=2), encoding="utf-8")
-        os.replace(tmp, self.path)  # atomic: readers never see a half-written file
+        tmp = self.path.with_name(f"{self.path.name}.{os.getpid()}.{uuid.uuid4().hex[:8]}.tmp")  # unique per call
+        try:
+            tmp.write_text(json.dumps(entries, ensure_ascii=False, indent=2), encoding="utf-8")
+            os.replace(tmp, self.path)  # atomic: readers never see a half-written file
+        finally:
+            tmp.unlink(missing_ok=True)
+
+    @contextlib.contextmanager
+    def _locked(self) -> Iterator[None]:
+        """Serialises read-modify-write cycles between threads and between processes (the
+        `run-due` runner's `mark_run` against an `add` from the HTTP server)."""
+        from .service import pid_alive
+
+        lock = self.path.with_name(f"{self.path.name}.lock")
+        with self._thread_lock:
+            held = False
+            for _ in range(100):  # up to ~10 s
+                try:
+                    held, _other = lockfile.acquire(lock, pid_alive, max_age=30.0)
+                except OSError:
+                    break  # cannot lock (read-only dir...): proceed unlocked, the writes will fail loudly anyway
+                if held:
+                    break
+                time.sleep(0.1)
+            try:
+                yield
+            finally:
+                if held:
+                    with contextlib.suppress(OSError):
+                        lock.unlink()
 
     @staticmethod
     def next_run(spec: str, *, after: float | None = None) -> float | None:
@@ -87,24 +105,38 @@ class Scheduler:
             if amount < 1:
                 return None
             unit = {"s": 1, "m": 60, "h": 3600, "d": 86400}[match.group(2)]
-            return base + amount * unit
+            return Scheduler._within_horizon(base + amount * unit, base)
         match = re.fullmatch(r"daily\s+(\d{1,2}):(\d{2})", value)
         if match:
             if int(match.group(1)) > 23 or int(match.group(2)) > 59:
                 return None
-            now = datetime.fromtimestamp(base, tz=timezone.utc).astimezone()
+            # naive local wall-clock time: adding a day keeps "09:00" at 09:00 across a DST change
+            now = datetime.fromtimestamp(base)
             target = now.replace(hour=int(match.group(1)), minute=int(match.group(2)), second=0, microsecond=0)
             if target.timestamp() <= base:
                 target += timedelta(days=1)
             return target.timestamp()
         try:
-            return datetime.fromisoformat(spec.strip()).timestamp()
-        except ValueError:
+            return Scheduler._within_horizon(datetime.fromisoformat(spec.strip()).timestamp(), base)
+        except (ValueError, OverflowError, OSError):
             pass
         cron = spec.strip().split()
         if len(cron) == 5:
             return Scheduler._next_cron(cron, base)
         return None
+
+    #: A schedule further away than this is a typo (`every 99999999999d`), not a plan.
+    MAX_HORIZON_SECONDS = 10 * 366 * 86400.0
+
+    @staticmethod
+    def _within_horizon(when: float, base: float) -> float | None:
+        if when != when or when - base > Scheduler.MAX_HORIZON_SECONDS:
+            return None
+        try:
+            datetime.fromtimestamp(when)  # must be representable (describe() prints it)
+        except (OverflowError, OSError, ValueError):
+            return None
+        return when
 
     @staticmethod
     def _cron_field(field: str, value: int, *, minimum: int, maximum: int) -> bool:
@@ -137,28 +169,34 @@ class Scheduler:
     @staticmethod
     def _next_cron(fields: list[str], base: float) -> float | None:
         minute, hour, day, month, weekday = fields
-        current = datetime.fromtimestamp(base, tz=timezone.utc).astimezone().replace(second=0, microsecond=0) + timedelta(minutes=1)
+        # naive local wall-clock time: DST changes cannot shift a "09:00" job by an hour
+        current = datetime.fromtimestamp(base).replace(second=0, microsecond=0) + timedelta(minutes=1)
         limit = current + timedelta(days=366)
         day_restricted = day.strip() != "*"
         weekday_restricted = weekday.strip() != "*"
+        field = Scheduler._cron_field
+        for spec_field, low, high in ((minute, 0, 59), (hour, 0, 23), (month, 1, 12)):
+            if not any(field(spec_field, value, minimum=low, maximum=high) for value in range(low, high + 1)):
+                return None  # e.g. minute `99`: no value in range can ever match
         while current < limit:
             cron_wd = (current.weekday() + 1) % 7  # 0 = Sunday
-            day_ok = Scheduler._cron_field(day, current.day, minimum=1, maximum=31)
-            weekday_ok = Scheduler._cron_field(weekday, cron_wd, minimum=0, maximum=7) or (
-                cron_wd == 0 and Scheduler._cron_field(weekday, 7, minimum=0, maximum=7)
+            day_ok = field(day, current.day, minimum=1, maximum=31)
+            weekday_ok = field(weekday, cron_wd, minimum=0, maximum=7) or (
+                cron_wd == 0 and field(weekday, 7, minimum=0, maximum=7)
             )
             if day_restricted and weekday_restricted:
                 date_ok = day_ok or weekday_ok  # classic cron: either field may match
             else:
                 date_ok = day_ok and weekday_ok
-            if (
-                date_ok
-                and Scheduler._cron_field(minute, current.minute, minimum=0, maximum=59)
-                and Scheduler._cron_field(hour, current.hour, minimum=0, maximum=23)
-                and Scheduler._cron_field(month, current.month, minimum=1, maximum=12)
-            ):
+            if not (date_ok and field(month, current.month, minimum=1, maximum=12)):
+                # not today: jump to the next midnight (a never-matching spec costs ~366 steps, not 527k)
+                current = (current + timedelta(days=1)).replace(hour=0, minute=0)
+            elif not field(hour, current.hour, minimum=0, maximum=23):
+                current = (current + timedelta(hours=1)).replace(minute=0)
+            elif not field(minute, current.minute, minimum=0, maximum=59):
+                current += timedelta(minutes=1)
+            else:
                 return current.timestamp()
-            current += timedelta(minutes=1)
         return None
 
     def add(self, prompt: str, spec: str, *, name: str = "", model: str = "", agent: str = "build", unattended: bool = True) -> tuple[dict[str, Any] | None, str]:
@@ -177,6 +215,12 @@ class Scheduler:
         next_run = self.next_run(spec)
         if next_run is None:
             return None, f"invalid schedule: {spec!r} (use 'every 30m', 'daily 09:30', or ISO datetime)"
+        with self._locked():
+            return self._add_locked(prompt, spec, name, model, agent, unattended, next_run)
+
+    def _add_locked(
+        self, prompt: str, spec: str, name: str, model: str, agent: str, unattended: bool, next_run: float
+    ) -> tuple[dict[str, Any] | None, str]:
         entries = self.load()
         if len(entries) >= MAX_SCHEDULES:
             return None, f"too many schedules (limit {MAX_SCHEDULES}); remove one first"
@@ -198,6 +242,10 @@ class Scheduler:
         return entry, ""
 
     def remove(self, target: str) -> bool:
+        with self._locked():
+            return self._remove_locked(target)
+
+    def _remove_locked(self, target: str) -> bool:
         entries = self.load()
         index = next((i for i, entry in enumerate(entries) if entry.get("id") == target), None)
         if index is None:
@@ -209,13 +257,20 @@ class Scheduler:
 
     def due(self, now: float | None = None) -> list[dict[str, Any]]:
         current = now if now is not None else _now()
-        return [
-            entry
-            for entry in self.load()
-            if entry.get("enabled", True) and float(entry.get("next_run") or 0) <= current
-        ]
+        due = []
+        for entry in self.load():
+            try:
+                if entry.get("enabled", True) and float(entry.get("next_run") or 0) <= current:
+                    due.append(entry)
+            except (TypeError, ValueError):
+                continue  # a hand-edited `next_run` must not stop the other schedules
+        return due
 
     def mark_run(self, entry_id: str, *, next_run: float | None) -> None:
+        with self._locked():
+            self._mark_run_locked(entry_id, next_run)
+
+    def _mark_run_locked(self, entry_id: str, next_run: float | None) -> None:
         entries = self.load()
         for entry in entries:
             if entry.get("id") == entry_id:
@@ -231,7 +286,11 @@ class Scheduler:
         rows = []
         for entry in self.load():
             state = "enabled" if entry.get("enabled", True) else "done"
-            next_run = entry.get("next_run")
-            when = datetime.fromtimestamp(float(next_run), tz=timezone.utc).astimezone().strftime("%Y-%m-%d %H:%M") if next_run else "-"
+            when = "-"
+            try:
+                if entry.get("next_run"):
+                    when = datetime.fromtimestamp(float(entry["next_run"])).strftime("%Y-%m-%d %H:%M")
+            except (TypeError, ValueError, OverflowError, OSError):
+                when = "?"
             rows.append(f"{entry.get('id')}  [{state}]  {entry.get('name')}  ({entry.get('schedule')})  next={when}")
         return rows

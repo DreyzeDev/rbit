@@ -29,6 +29,20 @@ All notable changes to rbit are documented here. The format follows
 
 ### Fixed
 
+- Bug hunt, files reviewed one by one: the persistent `terminal` tool corrupted output (multibyte
+  characters split across reads, a stripped leading space in ` M file`, deleted lines that looked like a
+  Windows banner), left `sleep`/servers running after a timeout or interrupt, let `read`/`cat` swallow
+  its end marker and hang, and grew without bound on `yes`: it now runs commands in their own process
+  group with stdin detached, keeps incremental UTF-8 state, resets on cancellation and caps output;
+  lock files (`rbit/lockfile.py`) can no longer be seen empty and taken over while live (two TUIs / two
+  schedule runners both "won"); schedules are saved under a lock with unique temp files (concurrent
+  adds lost updates or raised), reject absurd horizons (`every 99999999999d` broke listing), skip
+  junk entries, scan cron in ~366 steps instead of 527k and keep `09:00` at 09:00 across DST;
+  `rbit service stop` no longer forgets a live server it cannot verify, escalates to SIGKILL, and
+  `start` checks that *its* child answers with its token (another app on the port passed `/health`);
+  a checkpoint id cannot escape its folder, a manual checkpoint named "automation…" is not pruned as an
+  automatic one, corrupt sessions are warned about once instead of on every poll, and asking for session
+  encryption without a passphrase/`cryptography` now warns instead of silently saving plain text.
 - Bug hunt (fuzzing, review): `write` with a missing/`null` `content` truncated the file or wrote the
   text "None" (and `edit` with a missing `newString` inserted "None"): they are now errors, and a JSON
   object as `content` is serialised as JSON; `apply_patch` stripped trailing whitespace from context
