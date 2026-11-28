@@ -29,6 +29,14 @@ All notable changes to rbit are documented here. The format follows
 
 ### Fixed
 
+- Bug hunt, round 7 (tools): `(rm -rf /)`, `echo $(rm -rf ~)`, backticks and `bash -c '...'` slipped past the
+  destructive-command guard (nested commands are now checked); `read_many_files` ignored `read` deny
+  rules and `lsp rename`/browser screenshots/artifact writes ignored edit rules and Plan/`--readonly`
+  modes; the `git` tool printed secret files (`blame .env`) that `read` refuses; `write` on a UTF-16
+  file dropped its BOM and produced garbage, new files were created `0600` instead of the umask default,
+  and a write to a symlink replaced the link; `webfetch` mangled non-HTML (indentation, `<int>`) and cut
+  at 6000 characters without saying so; `bash_sandbox` blocked `curl https://...` as a "drive path";
+  `image_generate` always failed (HTTP 400) with `gpt-image-1`; ripgrep ignored nested `node_modules`.
 - Bug hunt, round 6 (agent engine): native Ollama chat went to `/v1/api/chat` (404) and a stripped
   `ollama/` id was priced and sized as an unknown 200k model (no compaction, free model charged against
   the cost cap); mid-turn compaction could leave a `tool` result without its call (provider 400) and

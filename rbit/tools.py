@@ -18,7 +18,6 @@ import shutil
 import signal
 import socket
 import subprocess
-import tempfile
 import time
 import uuid
 import xml.etree.ElementTree as ET
@@ -377,6 +376,8 @@ def atomic_write_text(path: Path, content: str) -> None:
             and original_text.count("\n") == original_text.count("\r\n")
         ):
             content = content.replace("\n", "\r\n")
+        if original_text.startswith("\ufeff") and not content.startswith("\ufeff"):
+            content = "\ufeff" + content  # a whole-file rewrite keeps the file's BOM (it is part of UTF-16)
         atomic_write_bytes(path, encode_file_text(content, encoding, path.name), mode_from=path)
         return
     # surrogateescape round-trips the bytes of a file that was read the same way,
@@ -420,9 +421,16 @@ def _merge_mixed_line_endings(original: bytes, data: bytes) -> bytes:
 
 
 def atomic_write_bytes(path: Path, data: bytes, mode_from: Path | None = None) -> None:
-    """Writes raw bytes via a temp file + os.replace, keeping the target's permissions."""
+    """Writes raw bytes via a temp file + os.replace, keeping the target's permissions.
+
+    A new file gets the normal umask-default mode (a temp file from `mkstemp` is 0600, which made every
+    file the agent created unreadable to the web server or another user). A symlink is written
+    THROUGH (the link stays a link and its target changes), not replaced by a regular file."""
+    if path.is_symlink():
+        path = Path(os.path.realpath(path))
     path.parent.mkdir(parents=True, exist_ok=True)
-    fd, tmp_name = tempfile.mkstemp(dir=str(path.parent), prefix=f".{path.name}.", suffix=".tmp")
+    tmp_name = str(path.parent / f".{path.name}.{os.getpid()}.{uuid.uuid4().hex[:8]}.tmp")
+    fd = os.open(tmp_name, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o666)  # (the umask trims it)
     os.close(fd)
     try:
         Path(tmp_name).write_bytes(data)
@@ -520,7 +528,22 @@ def _statement_danger(statement: str) -> str:
     return ""
 
 
-def is_dangerous_command(command: str) -> str:
+_SUBSHELL = re.compile(r"\$\(([^()]*(?:\([^()]*\)[^()]*)*)\)|`([^`]*)`|^\s*\(([^()]*)\)", re.MULTILINE)
+_SHELL_C = re.compile(r"""\b(?:ba|z|da|k)?sh\s+(?:-[a-z]*c[a-z]*)\s+(?:'([^']*)'|"([^"]*)")""", re.IGNORECASE)
+
+
+def _nested_commands(command: str) -> list[str]:
+    """Commands that run INSIDE `command`: `$(...)`, backticks, a `( ... )` subshell and the payload of
+    `sh -c '...'`. Looking only at the outer statement let `(rm -rf /)` or `echo $(rm -rf ~)` through."""
+    found: list[str] = []
+    for match in _SUBSHELL.finditer(command):
+        found.extend(part for part in match.groups() if part)
+    for match in _SHELL_C.finditer(command):
+        found.extend(part for part in match.groups() if part)
+    return found
+
+
+def is_dangerous_command(command: str, _depth: int = 0) -> str:
     """Returns the matched deny-pattern when `command` is catastrophic, else an empty string."""
     for pattern in DANGEROUS_BASH_PATTERNS:
         match = pattern.search(command)
@@ -530,6 +553,11 @@ def is_dangerous_command(command: str) -> str:
         found = _statement_danger(normalize_shell_statement(statement))
         if found:
             return found
+    if _depth < 3:
+        for inner in _nested_commands(command):
+            found = is_dangerous_command(inner, _depth + 1)
+            if found:
+                return found
     return ""
 
 
@@ -1452,6 +1480,19 @@ class ToolExecutor:
                         candidate = candidate.removeprefix("b/")
                         if candidate and candidate != "/dev/null":
                             requests.append((path_action, candidate))
+        elif name in ("read_many_files", "read_many"):
+            paths = args.get("paths") or args.get("files") or []
+            for item in paths if isinstance(paths, list) else [paths]:
+                if isinstance(item, str) and item.strip():
+                    requests.append(("read", item.strip()))  # same read rules as `read`
+        elif name == "lsp" and str(args.get("action") or "").lower() == "rename":
+            raw = args.get("filePath") or args.get("path")
+            if isinstance(raw, str) and raw.strip():
+                requests.append(("edit", raw.strip()))  # a rename rewrites files: edit rules apply
+        elif name == "browser" and str(args.get("action") or "").lower() == "screenshot":
+            raw = args.get("path")
+            if isinstance(raw, str) and raw.strip():
+                requests.append(("edit", raw.strip()))  # it writes a file
         elif name in ("glob", "grep"):
             pattern = str(args.get("pattern") or "").strip()
             if pattern:
@@ -2044,7 +2085,12 @@ class ToolExecutor:
         t0 = time.perf_counter()
         is_mcp = self.mcp is not None and name in getattr(self.mcp, "tool_names", set())
         if self.session_readonly and (
-            is_mcp or name in ("write", "edit", "multi_edit", "apply_patch", "notebook", "terminal", "image_generate") or name == "bash"
+            is_mcp
+            or name in ("write", "edit", "multi_edit", "apply_patch", "notebook", "terminal", "image_generate")
+            or name == "bash"
+            or (name == "lsp" and str(args.get("action") or "").lower() == "rename")
+            or (name == "browser" and str(args.get("action") or "").lower() == "screenshot")
+            or (name == "artifact" and str(args.get("action") or "").lower() in ("create", "write", "delete", "remove"))
         ):
             return ToolResult(
                 ok=False,
@@ -2053,7 +2099,15 @@ class ToolExecutor:
                 duration_ms=int((time.perf_counter() - t0) * 1000),
             )
         notebook_mutation = name == "notebook" and str(args.get("action", "read")).lower() != "read"
-        if agent_mode in ("ask", "plan", "review") and (name in ("write", "edit", "multi_edit", "apply_patch") or notebook_mutation):
+        # tools that write files although they are not "write": a rename, a screenshot, an artifact
+        other_mutation = (
+            (name == "lsp" and str(args.get("action") or "").lower() == "rename")
+            or (name == "browser" and str(args.get("action") or "").lower() == "screenshot")
+            or (name == "artifact" and str(args.get("action") or "").lower() in ("create", "write", "delete", "remove"))
+        )
+        if agent_mode in ("ask", "plan", "review") and (
+            name in ("write", "edit", "multi_edit", "apply_patch") or notebook_mutation or other_mutation
+        ):
             return ToolResult(
                 ok=False,
                 summary=f"{name} blocked in Plan mode",
@@ -2967,7 +3021,7 @@ class ToolExecutor:
         # descend into VCS/tooling directories from IGNORED_DIRS.
         cmd.append("--hidden")
         for ignored in sorted(IGNORED_DIRS):
-            cmd.extend(["--glob", f"!{ignored}/**"])
+            cmd.extend(["--glob", f"!**/{ignored}/**"])  # at any depth, like the fallback matcher
         if files_only:
             cmd.append("-l")
         if context:
@@ -3246,6 +3300,14 @@ class ToolExecutor:
                 target.relative_to(self.workspace)
             except ValueError:
                 return ToolResult(False, f"path outside workspace: {raw_path}", "`path` must stay inside the workspace.")
+            if is_secret_file(target) and not self._secret_reads_allowed():
+                # `blame`/`diff`/`show` print the file's content: the Secret Guard that stops `read` applies too
+                return ToolResult(
+                    False,
+                    f"blocked: secret file {raw_path}",
+                    "Secret Guard: git will not print the contents of credential files (.env, keys, ...). "
+                    "Set `allow_secret_reads` only if you really want the model to see them.",
+                )
             path_args = ["--", self.rel_display(target)]
 
         if action == "bisect":
@@ -3943,7 +4005,9 @@ class ToolExecutor:
             return ToolResult(False, "image_generate: missing API key", "Configure `image.api_key` or the provider key.")
         model = str(image_cfg.get("model") or args.get("model") or "gpt-image-1")
         size = str(args.get("size") or "1024x1024")
-        body = {"model": model, "prompt": prompt, "size": size, "n": 1, "response_format": "b64_json"}
+        body = {"model": model, "prompt": prompt, "size": size, "n": 1}
+        if str(model).lower().startswith("dall-e"):
+            body["response_format"] = "b64_json"  # gpt-image-* always returns base64 and rejects the parameter (400)
         headers = {"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"}
         try:
             if self.http_client is not None:
@@ -4216,9 +4280,17 @@ class ToolExecutor:
 
     @staticmethod
     def _clean_fetched(raw: str) -> str:
-        cleaned = html_to_markdown(raw) if "<" in raw else raw.strip()
+        head = raw.lstrip()[:2000].lower()
+        looks_like_html = head.startswith(("<!doctype html", "<html", "<head", "<body")) or any(
+            tag in head for tag in ("<html", "<body", "<head>", "<div", "<p>", "<h1", "<table", "<article", "<ul>")
+        )
+        # Only HTML is converted: plain text, JSON, Markdown and source code keep their indentation and
+        # their `<...>` (a C++ `list<int>` or a TS generic used to be deleted).
+        cleaned = html_to_markdown(raw) if looks_like_html else raw.strip()
         cleaned = re.sub(r"\n{3,}", "\n\n", cleaned)
-        return cleaned[:6000] or "(empty response)"
+        if len(cleaned) > 6000:
+            return cleaned[:6000] + f"\n\n[… truncated: {len(cleaned) - 6000} more characters not shown]"
+        return cleaned or "(empty response)"
 
     def _allow_private_fetch(self) -> bool:
         config = self.get_config() if self.get_config is not None else {}
@@ -4426,7 +4498,8 @@ class ToolExecutor:
         common absolute-path and ``..`` escapes."""
         if self.get_config is None or not self.get_config().get("bash_sandbox", False):
             return None
-        for match in re.finditer(r"[A-Za-z]:[/\\][^\s\"'|;&]*", command):
+        # a drive path, not the `s:/` inside `https://` or a word ending in a colon
+        for match in re.finditer(r"(?<![A-Za-z0-9])[A-Za-z]:[/\\](?![/\\])[^\s\"'|;&]*", command):
             try:
                 candidate = Path(match.group(0)).resolve()
                 candidate.relative_to(self.workspace)

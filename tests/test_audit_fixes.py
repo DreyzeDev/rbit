@@ -1798,3 +1798,88 @@ def test_commit_message_cleanup_keeps_a_leading_word() -> None:
 
     src = inspect.getsource(agent)
     assert 'removeprefix("text")' not in src  # "textbox: fix" lost its first word
+
+
+# --- tools round 2 ----------------------------------------------------------------------
+
+
+def test_nested_commands_are_checked_by_the_destructive_command_guard() -> None:
+    from rbit.tools import is_dangerous_command
+
+    for command in ("(rm -rf /)", "echo $(rm -rf ~)", "`rm -rf /`", "bash -c 'rm -rf /'", 'sh -c "rm -rf /"'):
+        assert is_dangerous_command(command), command  # all four used to pass; only the bare form was caught
+    for command in ("echo hi", "ls (x)", "grep shutdown log", "bash -c 'echo ok'", "echo $(date)"):
+        assert not is_dangerous_command(command), command
+
+
+@pytest.mark.asyncio
+async def test_write_keeps_a_utf16_bom_and_new_files_are_not_0600(tmp_path: Path) -> None:
+    ex = _executor(tmp_path)
+    target = tmp_path / "u16.txt"
+    target.write_bytes("hello\n".encode("utf-16"))  # little-endian + BOM
+    assert (await ex.execute("write", {"filePath": "u16.txt", "content": "world\n"}, "build")).ok
+    raw = target.read_bytes()
+    assert raw.startswith((b"\xff\xfe", b"\xfe\xff")) and raw.decode("utf-16") == "world\n"  # was BOM-less garbage
+
+    assert (await ex.execute("write", {"filePath": "new.txt", "content": "x"}, "build")).ok
+    if os.name != "nt":
+        umask = os.umask(0)
+        os.umask(umask)
+        assert (tmp_path / "new.txt").stat().st_mode & 0o777 == 0o666 & ~umask  # was 0o600
+
+        real = tmp_path / "real.txt"
+        real.write_text("old\n", encoding="utf-8")
+        (tmp_path / "link.txt").symlink_to(real)
+        assert (await ex.execute("write", {"filePath": "link.txt", "content": "new\n"}, "build")).ok
+        assert (tmp_path / "link.txt").is_symlink() and real.read_text(encoding="utf-8") == "new\n"  # written through
+
+
+@pytest.mark.asyncio
+async def test_tools_that_write_or_read_files_obey_the_permission_rules_and_readonly_modes(tmp_path: Path) -> None:
+    ex = _executor(tmp_path)
+    (tmp_path / "secrets").mkdir()
+    (tmp_path / "secrets" / "key.txt").write_text("TOPSECRET", encoding="utf-8")
+    ex.get_config = lambda: {"permissions": [{"action": "read", "resource": "secrets/*", "effect": "deny"}]}
+    denied = await ex.execute("read_many_files", {"paths": ["secrets/key.txt"]}, "build")
+    assert "TOPSECRET" not in denied.output  # read_many_files used to skip the read rules
+
+    shot = await ex.execute("browser", {"action": "screenshot", "path": "x.png"}, "plan")
+    assert not shot.ok and "Plan mode" in shot.output  # a file write is blocked in Plan mode
+    ro = _executor(tmp_path)
+    ro.session_readonly = True
+    assert not (await ro.execute("lsp", {"action": "rename", "filePath": "a.py", "line": 1, "column": 1, "newName": "b"}, "build")).ok
+
+
+@pytest.mark.asyncio
+async def test_git_tool_will_not_print_secret_files(tmp_path: Path) -> None:
+    subprocess.run(["git", "init", "-q"], cwd=tmp_path, check=True)
+    (tmp_path / ".env").write_text("PASSWORD=hunter2\n", encoding="utf-8")
+    ex = _executor(tmp_path)
+    res = await ex.execute("git", {"action": "blame", "path": ".env"}, "build")
+    assert not res.ok and "hunter2" not in res.output and "Secret Guard" in res.output
+
+
+def test_ripgrep_ignore_globs_apply_at_any_depth() -> None:
+    import inspect
+
+    from rbit import tools
+
+    assert '!**/{ignored}/**' in inspect.getsource(tools.ToolExecutor)  # was anchored to the search root
+
+
+def test_webfetch_cleanup_converts_only_html_and_says_when_it_cuts() -> None:
+    from rbit.tools import ToolExecutor
+
+    code = "def f(x):\n    if a < b:\n        return list<int>(x)\n"
+    assert ToolExecutor._clean_fetched(code).strip() == code.strip()  # indentation and `<int>` survive
+    assert "Title" in ToolExecutor._clean_fetched("<html><body><h1>Title</h1><p>text</p></body></html>")
+    long = ToolExecutor._clean_fetched("x" * 7000)
+    assert "truncated: 1000 more characters" in long  # the model must know it saw only part of it
+
+
+def test_bash_sandbox_does_not_mistake_urls_for_drive_paths(tmp_path: Path) -> None:
+    ex = _executor(tmp_path)
+    ex.get_config = lambda: {"bash_sandbox": True}
+    assert ex._sandbox_violation("curl https://example.com/x") is None  # was 's://example.com/x'
+    assert ex._sandbox_violation("git clone https://github.com/a/b") is None
+    assert ex._sandbox_violation("type C:/Windows/system.ini") is not None
