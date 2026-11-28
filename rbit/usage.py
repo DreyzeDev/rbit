@@ -61,12 +61,24 @@ def _count(value: Any) -> int:
     return int(max(0.0, _num(value)))
 
 
+_TRUE = frozenset({"1", "true", "yes", "y", "on", "t"})
+_FALSE = frozenset({"0", "false", "no", "n", "off", "f", "none", "null", "disabled"})
+
+
 def _flag(value: Any, default: bool) -> bool:
+    """A boolean from JSON: real booleans and numbers as they are, strings by explicit spelling,
+    anything unrecognised (or missing) is `default`."""
     if isinstance(value, bool):
         return value
+    if isinstance(value, (int, float)):
+        return value != 0
     if isinstance(value, str):
-        return value.strip().lower() not in ("false", "0", "no", "off", "")
-    return default if value is None else bool(value)
+        word = value.strip().lower()
+        if word in _TRUE:
+            return True
+        if word in _FALSE:
+            return False
+    return default
 
 
 def normalize_budget_mode(raw: Any, default: str = "warn") -> str:

@@ -130,6 +130,8 @@ class PluginManager:
             except OSError as exc:
                 if target.is_dir():
                     shutil.rmtree(target, ignore_errors=True)  # no half copy to block the retry
+                elif target.exists():
+                    target.unlink(missing_ok=True)
                 return False, f"copy failed: {exc}"
             recording.update({"target": str(target)})
         else:
@@ -148,6 +150,9 @@ class PluginManager:
             if not self._is_git(source) or not path.exists():
                 continue
             current = _run_git(["rev-parse", "HEAD"], cwd=path, timeout=_GIT_QUICK_TIMEOUT).stdout.strip()
+            if not current:
+                updates.append({"target": str(path), "current": "?", "latest": "?", "error": "cannot read the local HEAD"})
+                continue
             probe = _run_git(["ls-remote", "--", source, "HEAD"], timeout=_GIT_QUICK_TIMEOUT)
             if probe.returncode != 0:
                 # unreachable or slow is not "up to date": say so

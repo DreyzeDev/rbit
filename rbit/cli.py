@@ -29,7 +29,7 @@ from . import __version__
 from .agent import AgentEngine, discover_ollama_models
 from .models import _migrate_session_dict
 from .app import RbitApp
-from .gitsafe import safe_git
+from .gitsafe import safe_git, subcommand
 from .models import ChatMessage, Session, ToolCallRecord, get_model_info, short_id
 from .storage import StorageManager
 from .tools import MUTATING_TOOLS, ToolExecutor, detect_test_command
@@ -2007,7 +2007,7 @@ def _run_commit(workspace: Path, apply: bool = False, message: str | None = None
 
     def git(*git_args: str) -> subprocess.CompletedProcess[str]:
         return subprocess.run(
-            safe_git(*git_args, hooks=bool(git_args) and git_args[0] in ("add", "commit")),
+            safe_git(*git_args, hooks=subcommand(*git_args) in ("add", "commit")),
             cwd=str(workspace), capture_output=True, text=True,
         )
 

@@ -8,6 +8,7 @@ import logging
 import os
 import random
 import re
+import signal
 import time
 from datetime import datetime, timezone
 from email.utils import parsedate_to_datetime
@@ -16,7 +17,7 @@ from typing import Any, Awaitable, Callable
 
 import httpx
 
-from .gitsafe import safe_git
+from .gitsafe import safe_git, subcommand
 from .models import (
     ChatMessage,
     ModelInfo,
@@ -2633,8 +2634,11 @@ class AgentEngine:
             text = "".join(reasoning_text)
         return True, text, tcs
 
-    async def _run_git_full(self, *args: str, timeout: float = 15.0) -> tuple[int, str]:
-        hooks = bool(args) and args[0] in ("add", "commit")  # the user's own commit runs their hooks
+    async def _run_git_full(self, *args: str, timeout: float | None = None) -> tuple[int, str]:
+        hooks = subcommand(*args) in ("add", "commit")  # the user's own commit runs their hooks
+        if timeout is None:
+            timeout = 300.0 if hooks else 15.0  # pre-commit linters and test hooks take a while
+        proc: Any = None
         try:
             cfg = self.get_config()
             if sandbox.enabled(cfg):
@@ -2648,13 +2652,34 @@ class AgentEngine:
                     env=sanitized_env(),
                     stdout=asyncio.subprocess.PIPE,
                     stderr=asyncio.subprocess.STDOUT,
+                    start_new_session=os.name != "nt",  # its own group: a timeout can stop the hooks too
                 )
             out, _err = await asyncio.wait_for(proc.communicate(), timeout=timeout)
             return proc.returncode, out.decode("utf-8", errors="replace").strip()
+        except asyncio.TimeoutError:
+            await self._stop_process_tree(proc)
+            return 1, f"git {subcommand(*args)} timed out after {timeout:.0f}s"
         except Exception as exc:
             return 1, f"git unavailable: {exc}"
 
-    async def _run_git(self, *args: str, timeout: float = 15.0) -> str:
+    @staticmethod
+    async def _stop_process_tree(proc: Any) -> None:
+        """Kill `proc` and its children (hooks, linters) and reap it, so nothing keeps editing the tree."""
+        if proc is None:
+            return
+        try:
+            if os.name != "nt" and getattr(proc, "pid", None):
+                os.killpg(proc.pid, signal.SIGKILL)
+            else:
+                proc.kill()
+        except (ProcessLookupError, PermissionError, OSError):
+            pass
+        try:
+            await asyncio.wait_for(proc.wait(), timeout=5.0)
+        except Exception:  # noqa: BLE001 - best effort
+            pass
+
+    async def _run_git(self, *args: str, timeout: float | None = None) -> str:
         code, out = await self._run_git_full(*args, timeout=timeout)
         return out if code == 0 else ""
 
