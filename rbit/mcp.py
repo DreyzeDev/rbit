@@ -131,6 +131,7 @@ class MCPClient:
             return []
         argv = [str(part) for part in raw if part is not None]  # (an empty argument is still an argument)
         if argv and not argv[0]:
+            logger.warning("MCP server %s: the command's executable is empty (an unset variable?)", self.name)
             return []
         if argv:
             resolved = _which(argv[0])

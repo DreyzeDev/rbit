@@ -186,6 +186,8 @@ def load_plugins(app: Any, config: dict[str, Any] | None = None, registry: Plugi
             except Exception:
                 # one buggy plugin must not stop the rest, and must not leave hooks behind that run on
                 # every tool call while it is reported as not loaded
+                # (only hooks are rolled back: a plugin must register tools/commands on `app` atomically,
+                # i.e. as the LAST step of its `setup`)
                 registry._restore(snapshot)
                 logger.warning("local plugin %s failed to load", name, exc_info=True)
                 continue

@@ -1563,3 +1563,45 @@ def test_mcp_command_keeps_empty_arguments() -> None:
     client = MCPClient.__new__(MCPClient)
     client.config = {"command": ["python3", "-c", "x", "", "after"]}
     assert client._command_argv()[3:] == ["", "after"]  # dropping "" shifted every later positional argument
+
+
+def test_lsp_rename_is_all_or_nothing_per_file(tmp_path: Path) -> None:
+    from rbit.lsp import LSPClient, LSPServerDef
+
+    client = LSPClient(LSPServerDef(name="x", command=["x"], extensions=[".py"]), tmp_path)
+    target = tmp_path / "f.py"
+    target.write_text("a = 1\nb = 2\n", encoding="utf-8")
+    good = (target, {"start_line": 0, "start_column": 0, "end_line": 0, "end_column": 1}, "AA")
+    bad = (target, {"start_line": 9, "start_column": 0, "end_line": 9, "end_column": 1}, "ZZ")  # out of range
+    assert client.apply_edits([good, bad]) == 0
+    assert target.read_text(encoding="utf-8") == "a = 1\nb = 2\n"  # not half-renamed
+    assert client.apply_edits([good]) == 1 and target.read_text(encoding="utf-8").startswith("AA = 1")
+    assert not list(tmp_path.glob(".f.py.*"))  # no stray temp files
+
+
+@pytest.mark.asyncio
+async def test_lsp_unchanged_documents_are_not_resent_and_do_not_wait_for_diagnostics(tmp_path: Path) -> None:
+    client = _lsp_client(tmp_path)
+    (tmp_path / "a.py").write_text("x = 1\n", encoding="utf-8")
+    try:
+        for _ in range(3):
+            assert await client.hover(tmp_path / "a.py", 1, 1) == "hover-ok"
+        methods = (tmp_path / "marker.log").read_text(encoding="utf-8").split()
+        assert methods.count("textDocument/didOpen") == 1 and "textDocument/didChange" not in methods
+        started = time.monotonic()
+        assert await client.open_file(tmp_path / "a.py") is True  # nothing new to wait for
+        assert time.monotonic() - started < 2
+    finally:
+        await client.close()
+
+
+@pytest.mark.asyncio
+async def test_parallel_syncs_of_one_file_send_a_single_didopen(tmp_path: Path) -> None:
+    client = _lsp_client(tmp_path)
+    (tmp_path / "a.py").write_text("x = 1\n" * 20000, encoding="utf-8")  # big enough to make the write await
+    try:
+        await asyncio.gather(*(client.hover(tmp_path / "a.py", 1, 1) for _ in range(6)))
+        methods = (tmp_path / "marker.log").read_text(encoding="utf-8").split()
+        assert methods.count("textDocument/didOpen") == 1  # was: one per caller that raced the first
+    finally:
+        await client.close()

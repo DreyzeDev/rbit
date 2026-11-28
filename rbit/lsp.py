@@ -14,6 +14,9 @@ import logging
 import os
 import re
 import shutil
+import sys
+import tempfile
+import time
 from urllib.parse import unquote, urlparse
 from urllib.request import url2pathname
 from dataclasses import dataclass, field
@@ -241,15 +244,14 @@ def lsp_lines(text: str, *, keepends: bool = False) -> list[str]:
 def _uri_key(uri: str) -> str:
     """A comparable form of a `file://` URI: servers percent-encode, lower-case drive letters and
     escape `@`/`+`/non-ASCII differently, so raw strings of the same file often differ."""
-    from urllib.parse import unquote, urlparse
-
     parsed = urlparse(uri)
     if parsed.scheme != "file":
         return uri
     path = unquote(parsed.path)
     if os.name == "nt" and re.match(r"^/[A-Za-z]:", path):
         path = path[1:]
-    return os.path.normcase(path)
+    path = os.path.normcase(path)
+    return path.lower() if sys.platform == "darwin" else path  # default macOS volumes ignore case
 
 
 def _read_lines(path: Path) -> list[str]:
@@ -309,6 +311,9 @@ class LSPClient:
         self._start_lock = asyncio.Lock()  # parallel tool calls must share ONE server and wait for its handshake
         self._ready = False
         self._restarts = 0
+        self._last_start = 0.0
+        self._doc_locks: dict[str, asyncio.Lock] = {}  # per file: one didOpen/didChange at a time
+        self._sent_text: dict[str, str] = {}  # what the server was last told, to skip no-op didChange
 
     @property
     def failed(self) -> str:
@@ -324,6 +329,8 @@ class LSPClient:
             if self.process is not None:
                 if self._ready and self.process.returncode is None:
                     return True
+                if time.monotonic() - self._last_start > 600:
+                    self._restarts = 0  # it ran for a while: occasional crashes far apart are not "keeps exiting"
                 await self._reset_dead()
                 self._restarts += 1
                 if self._restarts > 3:
@@ -335,22 +342,31 @@ class LSPClient:
 
     async def _reset_dead(self) -> None:
         """Forgets a server that exited (or never became ready) so a fresh one can be started."""
-        for task in (self._reader_task, self._stderr_task):
-            if task is not None and not task.done():
-                task.cancel()
+        tasks = [t for t in (self._reader_task, self._stderr_task) if t is not None and not t.done()]
+        for task in tasks:
+            task.cancel()
         process, self.process = self.process, None
         self._ready = False
         self._opened.clear()
+        self._sent_text.clear()
         self._diagnostics.clear()
         for future in self._pending.values():
             if not future.done():
                 future.set_exception(RuntimeError("language server exited"))
+                future.exception()  # mark retrieved: nobody may be waiting
         self._pending.clear()
-        if process is not None and process.returncode is None:
+        if process is not None:
+            if process.returncode is None:
+                try:
+                    process.kill()
+                except ProcessLookupError:
+                    pass
             try:
-                process.kill()
-            except ProcessLookupError:
+                await asyncio.wait_for(process.wait(), timeout=3.0)  # reap it
+            except Exception:  # noqa: BLE001 - best effort
                 pass
+        if tasks:  # the old reader must be gone before a new server's requests are registered
+            await asyncio.gather(*tasks, return_exceptions=True)
 
     async def _spawn_and_initialize(self) -> bool:
         try:
@@ -385,8 +401,14 @@ class LSPClient:
             return False
         if isinstance(result, dict):
             logger.debug("lsp %s initialized: %s", self.definition.name, result.get("serverInfo"))
-        await self._notify("initialized", {})
+        try:
+            await self._notify("initialized", {})
+        except (RuntimeError, OSError) as exc:  # the server died right after answering `initialize`
+            self._failed = f"initialized failed: {exc}"
+            await self.close()
+            return False
         self._ready = True
+        self._last_start = time.monotonic()
         return True
 
     def _initialize_params(self) -> dict[str, Any]:
@@ -539,47 +561,61 @@ class LSPClient:
         return self.definition.language_ids.get(path.suffix.lower(), "plaintext")
 
     async def sync_document(self, path: Path) -> bool:
-        """Sends the file's CURRENT text to the server (`didOpen`, or `didChange` if already open).
+        return await self._sync_document(path) != "failed"
+
+    async def _sync_document(self, path: Path) -> str:
+        """Returns "sent", "unchanged" or "failed".
+
+        Sends the file's CURRENT text to the server (`didOpen`, or `didChange` if already open).
 
         Position queries (hover, definition, references, rename...) need this first: an unopened
         document is an error for some servers, and an edited one would be answered from stale text.
+        Serialised per file (parallel queries must not send two `didOpen`, or two `didChange` with
+        one version) and skipped when the text is what the server already has.
         """
         if not await self.start():
-            return False
+            return "failed"
         try:
             text = path.read_text(encoding="utf-8", errors="replace")
         except OSError:
-            return False
+            return "failed"
         uri = path.resolve().as_uri()
-        try:
-            if uri in self._opened:
-                version = self._opened[uri] + 1
-                await self._notify(
-                    "textDocument/didChange",
-                    {"textDocument": {"uri": uri, "version": version}, "contentChanges": [{"text": text}]},
-                )
-            else:
-                version = 1
-                await self._notify(
-                    "textDocument/didOpen",
-                    {
-                        "textDocument": {
-                            "uri": uri,
-                            "languageId": self.language_id(path),
-                            "version": version,
-                            "text": text,
-                        }
-                    },
-                )
-        except (RuntimeError, OSError):  # the server died (broken pipe): the next start() replaces it
-            return False
-        self._opened[uri] = version  # only once the server has actually been told
-        return True
+        async with self._doc_locks.setdefault(uri, asyncio.Lock()):
+            if uri in self._opened and self._sent_text.get(uri) == text:
+                return "unchanged"  # no re-analysis and no spurious diagnostics round
+            try:
+                if uri in self._opened:
+                    version = self._opened[uri] + 1
+                    await self._notify(
+                        "textDocument/didChange",
+                        {"textDocument": {"uri": uri, "version": version}, "contentChanges": [{"text": text}]},
+                    )
+                else:
+                    version = 1
+                    await self._notify(
+                        "textDocument/didOpen",
+                        {
+                            "textDocument": {
+                                "uri": uri,
+                                "languageId": self.language_id(path),
+                                "version": version,
+                                "text": text,
+                            }
+                        },
+                    )
+            except (RuntimeError, OSError):  # the server died (broken pipe): the next start() replaces it
+                return "failed"
+            self._opened[uri] = version  # only once the server has actually been told
+            self._sent_text[uri] = text
+        return "sent"
 
     async def open_file(self, path: Path) -> bool:
         self._diagnostics_event.clear()
-        if not await self.sync_document(path):
+        state = await self._sync_document(path)
+        if state == "failed":
             return False
+        if state == "unchanged":
+            return True  # nothing was sent, so no new diagnostics will come: the cached ones are current
         try:
             await asyncio.wait_for(self._diagnostics_event.wait(), DIAGNOSTIC_TIMEOUT)
         except asyncio.TimeoutError:
@@ -714,6 +750,17 @@ class LSPClient:
             lines = lsp_lines(text, keepends=True)
             if not lines or lines[-1].endswith(("\n", "\r")):
                 lines.append("")  # LSP may address the (empty) line after the last newline
+            line_count = len(lines)
+
+            def in_range(info: dict[str, int], count: int = line_count) -> bool:
+                try:
+                    first, last = int(info["start_line"]), int(info["end_line"])
+                except (KeyError, TypeError, ValueError):
+                    return False
+                return 0 <= first <= last < count
+
+            if not all(in_range(info) for info, _text in file_edits):
+                continue  # a rename must land entirely or not at all: never a half-renamed file
             indexed = list(enumerate(file_edits))
             # bottom-up so earlier positions stay valid; edits at the same position keep their order
             # (the later one is applied first, so the earlier ends up in front)
@@ -745,17 +792,21 @@ class LSPClient:
                 changed += 1
             if not changed:
                 continue
-            tmp = path.with_name(f".{path.name}.rbit-lsp.tmp")
+            tmp_name = ""
             try:
-                tmp.write_bytes("".join(lines).encode("utf-8"))
+                # a unique temp name (two renames of one file must not share it) next to the target
+                fd, tmp_name = tempfile.mkstemp(prefix=f".{path.name}.", suffix=".rbit-tmp", dir=str(path.parent))
+                with os.fdopen(fd, "wb") as handle:
+                    handle.write("".join(lines).encode("utf-8"))
                 try:
-                    shutil.copymode(path, tmp)
+                    shutil.copystat(path, tmp_name)  # mode and timestamps; (hard links/ACLs are not kept by a replace)
                 except OSError:
                     pass
-                os.replace(tmp, path)
+                os.replace(tmp_name, path)
                 applied += changed
             except OSError:
-                tmp.unlink(missing_ok=True)
+                if tmp_name:
+                    Path(tmp_name).unlink(missing_ok=True)
         return applied
 
     async def hover(self, path: Path, line: int, column: int) -> str:
