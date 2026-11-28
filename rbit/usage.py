@@ -56,6 +56,19 @@ def _num(value: Any, default: float = 0.0) -> float:
     return result
 
 
+def _count(value: Any) -> int:
+    """A non-negative integer; junk, inf, nan and negatives become 0 (the record is kept)."""
+    return int(max(0.0, _num(value)))
+
+
+def _flag(value: Any, default: bool) -> bool:
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, str):
+        return value.strip().lower() not in ("false", "0", "no", "off", "")
+    return default if value is None else bool(value)
+
+
 def normalize_budget_mode(raw: Any, default: str = "warn") -> str:
     if isinstance(raw, str):
         key = raw.strip().lower()
@@ -112,13 +125,13 @@ class UsageRecord:
             provider=str(data.get("provider") or ""),
             session=str(data.get("session") or ""),
             project=str(data.get("project") or ""),
-            input_tokens=int(data.get("input_tokens") or 0),
-            output_tokens=int(data.get("output_tokens") or 0),
-            reasoning_tokens=int(data.get("reasoning_tokens") or 0),
-            cached_tokens=int(data.get("cached_tokens") or 0),
-            cost_usd=float(data.get("cost_usd") or 0.0),
-            priced=bool(data.get("priced", True)),
-            duration_ms=int(data.get("duration_ms") or 0),
+            input_tokens=_count(data.get("input_tokens")),
+            output_tokens=_count(data.get("output_tokens")),
+            reasoning_tokens=_count(data.get("reasoning_tokens")),
+            cached_tokens=_count(data.get("cached_tokens")),
+            cost_usd=max(0.0, _num(data.get("cost_usd"))),  # inf/nan/negative would wreck the budget
+            priced=_flag(data.get("priced"), True),
+            duration_ms=_count(data.get("duration_ms")),
             kind=str(data.get("kind") or "chat"),
         )
 

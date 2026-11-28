@@ -2007,7 +2007,8 @@ def _run_commit(workspace: Path, apply: bool = False, message: str | None = None
 
     def git(*git_args: str) -> subprocess.CompletedProcess[str]:
         return subprocess.run(
-            safe_git(*git_args), cwd=str(workspace), capture_output=True, text=True
+            safe_git(*git_args, hooks=bool(git_args) and git_args[0] in ("add", "commit")),
+            cwd=str(workspace), capture_output=True, text=True,
         )
 
     status = git("status", "--short").stdout.strip()
@@ -3382,7 +3383,8 @@ def _run_package_plugin(args: argparse.Namespace) -> int:
             console.print("No updates available.")
             return 0
         for item in updates:
-            console.print(markup_escape(f"{item['target']}: {item.get('current') or '?'} -> {item.get('latest') or '?'}"))
+            note = f"  ({item['error']})" if item.get("error") else ""
+            console.print(markup_escape(f"{item['target']}: {item.get('current') or '?'} -> {item.get('latest') or '?'}{note}"))
         return 0
     if cmd == "update":
         result = manager.update(args.target)

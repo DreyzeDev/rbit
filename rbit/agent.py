@@ -16,6 +16,7 @@ from typing import Any, Awaitable, Callable
 
 import httpx
 
+from .gitsafe import safe_git
 from .models import (
     ChatMessage,
     ModelInfo,
@@ -2633,16 +2634,16 @@ class AgentEngine:
         return True, text, tcs
 
     async def _run_git_full(self, *args: str, timeout: float = 15.0) -> tuple[int, str]:
+        hooks = bool(args) and args[0] in ("add", "commit")  # the user's own commit runs their hooks
         try:
             cfg = self.get_config()
             if sandbox.enabled(cfg):
                 proc = await sandbox.spawn(
-                    ["git", *args], sandbox.policy_for(cfg, self.workspace), stderr="stdout"
+                    safe_git(*args, hooks=hooks), sandbox.policy_for(cfg, self.workspace), stderr="stdout"
                 )
             else:
                 proc = await asyncio.create_subprocess_exec(
-                    "git",
-                    *args,
+                    *safe_git(*args, hooks=hooks),
                     cwd=str(self.workspace),
                     env=sanitized_env(),
                     stdout=asyncio.subprocess.PIPE,

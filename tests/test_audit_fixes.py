@@ -597,3 +597,88 @@ def test_safe_git_flags_do_not_break_diff(tmp_path: Path) -> None:
     (tmp_path / "f").write_text("b\n", encoding="utf-8")
     proc = subprocess.run(safe_git("diff"), cwd=tmp_path, capture_output=True, text=True, env=env)
     assert proc.returncode == 0 and "+b" in proc.stdout
+
+
+# --- review round 1 ----------------------------------------------------------
+
+
+def test_safe_git_disables_hooks_unless_the_user_commits() -> None:
+    from rbit.gitsafe import safe_git
+
+    assert "core.hooksPath=/dev/null" in " ".join(safe_git("checkout", "pr-1"))  # a hostile post-checkout must not run
+    assert "core.hooksPath=/dev/null" in " ".join(safe_git("bisect", "good", "x"))
+    assert "core.hooksPath=/dev/null" not in " ".join(safe_git("commit", "-m", "x", hooks=True))  # the user's own hooks run
+
+
+def test_safe_git_finds_the_subcommand_behind_global_options() -> None:
+    from rbit.gitsafe import safe_git
+
+    cmd = safe_git("-C", "sub", "-c", "k=v", "--no-pager", "diff", "HEAD")
+    assert cmd[cmd.index("diff") + 1 : cmd.index("diff") + 3] == ["--no-ext-diff", "--no-textconv"]
+    assert safe_git("blame", "--", "f")[-4:] == ["blame", "--no-textconv", "--", "f"]
+    assert "--no-ext-diff" not in safe_git("blame", "f")  # blame does not know it
+    # an operand that merely looks like the flag does not count as the flag
+    cmd = safe_git("diff", "--", "--no-ext-diff")
+    assert cmd.index("--no-ext-diff") < cmd.index("--")
+
+
+def test_commit_hook_still_runs_through_the_safe_flags(tmp_path: Path) -> None:
+    from rbit.gitsafe import safe_git
+
+    env = {"GIT_CONFIG_GLOBAL": "/dev/null", "GIT_CONFIG_SYSTEM": "/dev/null", "PATH": os.environ["PATH"]}
+    subprocess.run(["git", "init", "-q"], cwd=tmp_path, check=True, env=env)
+    hook = tmp_path / ".git" / "hooks" / "pre-commit"
+    hook.write_text("#!/bin/sh\necho ran > hook-ran\n", encoding="utf-8")
+    hook.chmod(0o755)
+    (tmp_path / "f").write_text("a\n", encoding="utf-8")
+    subprocess.run(safe_git("add", "f", hooks=True), cwd=tmp_path, check=True, env=env)
+    subprocess.run(
+        safe_git("-c", "user.email=t@e", "-c", "user.name=t", "commit", "-qm", "i", hooks=True),
+        cwd=tmp_path, check=True, env=env,
+    )
+    assert (tmp_path / "hook-ran").exists()
+
+
+def test_failed_plugin_clone_leaves_nothing_behind(tmp_path: Path) -> None:
+    from rbit.plugin_manager import PluginManager
+
+    manager = PluginManager(tmp_path)
+    ok, _msg = manager.add(str(tmp_path / "nowhere" / "repo.git"))
+    assert not ok
+    assert not any(manager.packages.glob("*"))  # no half-cloned directory to block a retry
+
+
+def test_usage_record_ignores_non_finite_and_negative_cost() -> None:
+    from rbit.usage import UsageRecord
+
+    for bad in (1e999, "nan", -5, [], "abc"):
+        assert UsageRecord.from_dict({"cost_usd": bad}).cost_usd == 0.0
+    assert UsageRecord.from_dict({"cost_usd": "0.25"}).cost_usd == 0.25
+
+
+def test_usage_record_is_tolerant_field_by_field() -> None:
+    from rbit.usage import UsageRecord
+
+    rec = UsageRecord.from_dict({"cost_usd": 3.2, "input_tokens": "nan", "output_tokens": -7, "duration_ms": "abc", "priced": "false"})
+    assert rec.cost_usd == 3.2  # the spend still counts although a token field is junk
+    assert (rec.input_tokens, rec.output_tokens, rec.duration_ms) == (0, 0, 0)
+    assert rec.priced is False
+    assert UsageRecord.from_dict({"input_tokens": "12"}).input_tokens == 12
+
+
+def test_plugin_update_check_reports_an_unreachable_remote(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from rbit import plugin_manager
+    from rbit.plugin_manager import PluginManager
+
+    manager = PluginManager(tmp_path)
+    target = manager.packages / "p"
+    target.mkdir(parents=True)
+    manager._write_registry([{"source": "https://github.com/x/p.git", "target": str(target), "commit": "abc"}])
+
+    def fake_git(args: list[str], cwd: Path | None = None, timeout: float = 0) -> subprocess.CompletedProcess[str]:
+        code = 1 if args[0] == "ls-remote" else 0
+        return subprocess.CompletedProcess(args, code, "deadbeef\n" if code == 0 else "", "")
+
+    monkeypatch.setattr(plugin_manager, "_run_git", fake_git)
+    result = manager.check()
+    assert result and result[0]["error"] == "remote unreachable"  # not "all up to date"

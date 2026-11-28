@@ -18,10 +18,13 @@ from typing import Any
 
 #: Network git calls must not wait for a password prompt, run `ext::` helpers, or hang forever.
 _GIT_ENV = {"GIT_TERMINAL_PROMPT": "0"}
-_GIT_TIMEOUT = 180.0
+_GIT_TIMEOUT = 180.0  # clone / pull of a large repository
+_GIT_QUICK_TIMEOUT = 20.0  # rev-parse / ls-remote: an unreachable remote must not stall a check
 
 
-def _run_git(args: list[str], cwd: Path | None = None) -> subprocess.CompletedProcess[str]:
+def _run_git(
+    args: list[str], cwd: Path | None = None, timeout: float = _GIT_TIMEOUT
+) -> subprocess.CompletedProcess[str]:
     try:
         return subprocess.run(
             ["git", "-c", "protocol.ext.allow=never", *args],
@@ -29,7 +32,7 @@ def _run_git(args: list[str], cwd: Path | None = None) -> subprocess.CompletedPr
             capture_output=True,
             text=True,
             check=False,
-            timeout=_GIT_TIMEOUT,
+            timeout=timeout,
             env={**os.environ, **_GIT_ENV},
         )
     except (OSError, subprocess.SubprocessError) as exc:  # includes a timeout
@@ -110,18 +113,24 @@ class PluginManager:
                 return False, f"target exists: {target}"
             proc = _run_git(["clone", "--depth", "1", "--", source, str(target)])
             if proc.returncode != 0:
+                shutil.rmtree(target, ignore_errors=True)  # a killed clone must not block the retry
                 return False, (proc.stderr or proc.stdout).strip()[:400]
-            commit = _run_git(["rev-parse", "HEAD"], cwd=target).stdout.strip()
+            commit = _run_git(["rev-parse", "HEAD"], cwd=target, timeout=_GIT_QUICK_TIMEOUT).stdout.strip()
             recording.update({"target": str(target), "commit": commit})
         elif Path(source).expanduser().exists():
             origin = Path(source).expanduser().resolve()
             target = self.packages / origin.name
             if target.exists():
                 return False, f"target exists: {target}"
-            if origin.is_dir():
-                shutil.copytree(origin, target)
-            else:
-                shutil.copy2(origin, target)
+            try:
+                if origin.is_dir():
+                    shutil.copytree(origin, target)
+                else:
+                    shutil.copy2(origin, target)
+            except OSError as exc:
+                if target.is_dir():
+                    shutil.rmtree(target, ignore_errors=True)  # no half copy to block the retry
+                return False, f"copy failed: {exc}"
             recording.update({"target": str(target)})
         else:
             recording.update({"target": source, "kind": "package"})
@@ -138,8 +147,13 @@ class PluginManager:
             path = Path(str(entry.get("target") or ""))
             if not self._is_git(source) or not path.exists():
                 continue
-            current = _run_git(["rev-parse", "HEAD"], cwd=path).stdout.strip()
-            remote = _run_git(["ls-remote", "--", source, "HEAD"]).stdout.split()
+            current = _run_git(["rev-parse", "HEAD"], cwd=path, timeout=_GIT_QUICK_TIMEOUT).stdout.strip()
+            probe = _run_git(["ls-remote", "--", source, "HEAD"], timeout=_GIT_QUICK_TIMEOUT)
+            if probe.returncode != 0:
+                # unreachable or slow is not "up to date": say so
+                updates.append({"target": str(path), "current": current[:8], "latest": "?", "error": "remote unreachable"})
+                continue
+            remote = probe.stdout.split()
             latest = remote[0] if remote else ""
             if latest and current and latest != current:
                 updates.append({"target": str(path), "current": current[:8], "latest": latest[:8]})
@@ -157,8 +171,9 @@ class PluginManager:
                 continue
             proc = _run_git(["pull", "--ff-only"], cwd=path)
             if proc.returncode == 0:
-                commit = _run_git(["rev-parse", "HEAD"], cwd=path).stdout.strip()
-                entry["commit"] = commit
+                commit = _run_git(["rev-parse", "HEAD"], cwd=path, timeout=_GIT_QUICK_TIMEOUT).stdout.strip()
+                if commit:  # never overwrite a recorded commit with an empty one
+                    entry["commit"] = commit
                 messages.append(f"updated {path} -> {commit[:8]}")
             else:
                 messages.append(f"update failed for {path}: {(proc.stderr or proc.stdout).strip()[:200]}")
