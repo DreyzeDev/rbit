@@ -2142,3 +2142,27 @@ async def test_auxiliary_calls_never_send_an_env_key_to_a_foreign_host(
     assert engine.storage.resolve_api_key(cfg) == "sk-envkey-1234567890"  # the guard is what blocks it
     cfg_ok = {"api_base": "https://api.openai.com/v1", "api_key": "sk-envkey-1234567890"}
     assert engine._usable_key(cfg_ok) == "sk-envkey-1234567890"  # its own provider may get it
+
+
+def test_synthesized_files_escape_the_prompt_and_stay_valid(tmp_path: Path) -> None:
+    import ast
+
+    from rbit.agent import AgentEngine
+
+    engine = AgentEngine.__new__(AgentEngine)
+    nasty = 'a calculator that prints """hello""" \\ and <script>alert(1)</script>'
+    source = engine._synthesize_file_content("calc.py", nasty)
+    ast.parse(source)
+    ast.parse(engine._synthesize_file_content("it's.py", "plain module"))
+    page = engine._synthesize_file_content("x.html", nasty)
+    assert "<script>" not in page and "&lt;script&gt;" in page
+    assert "'**' in expr" in engine._synthesize_file_content("calc.py", "калькулятор")
+
+
+def test_error_and_cost_stops_keep_the_earlier_narrative_after_the_notice() -> None:
+    from rbit.agent import AgentEngine, _reply_was_cut_short
+
+    text = AgentEngine._with_earlier_steps("Ошибка API (503): boom", ["I edited a.py."])
+    assert text.startswith("Ошибка API (503)") and "I edited a.py." in text
+    assert AgentEngine._is_failover_error(text) and _reply_was_cut_short(text)
+    assert AgentEngine._with_earlier_steps("Ошибка API (503)", []) == "Ошибка API (503)"

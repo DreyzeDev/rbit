@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import html
 import json
 import logging
 import os
@@ -567,6 +568,13 @@ class AgentEngine:
         )
         return f'<file path="{rel}">\n{res.output}\n</file>'
 
+    @staticmethod
+    def _with_earlier_steps(notice: str, step_texts: list[str]) -> str:
+        """The notice first (failover and cut-short detection look at the start of a reply), then what the
+        model said in earlier steps, which must not vanish from the saved turn."""
+        earlier = "\n\n".join(t for t in step_texts if t and t.strip())
+        return f"{notice}\n\n---\n_Ранее в этом ходе:_\n\n{earlier}" if earlier else notice
+
     def _key_allowed(self, cfg: dict[str, Any], api_key: str, api_base: str) -> bool:
         """An API key taken from the environment is only sent to its own provider."""
         if not api_key or str(cfg.get("api_key") or "").strip() == "keyring":
@@ -942,6 +950,11 @@ class AgentEngine:
                 if on_status is not None:
                     await on_status(f"роутинг: {routed}")
                 model_id = routed
+                model_id, routed_variant = self._split_model_variant(model_id)
+                if model_id.startswith("opencode-go/"):
+                    model_id = model_id.split("/", 1)[1]
+                if routed_variant:
+                    self._active_variant = routed_variant
         self.executor.begin_turn()
         self._turn_in = 0
         self._turn_out = 0
@@ -1594,7 +1607,7 @@ class AgentEngine:
                     usage=self._step_usage,
                 )
                 if not ok:
-                    return content
+                    return self._with_earlier_steps(content, step_texts)
 
                 self._account_step(api_messages, content, tool_calls)
                 if _step == 0 and content and tool_calls and on_status is not None:
@@ -1658,9 +1671,10 @@ class AgentEngine:
                     sum(count_tokens(str(m.get("content") or "")) for m in api_messages) / 1000.0
                 ) * cost_per_1k
                 if max_cost is not None and spent_usd >= max_cost:
-                    return (
+                    return self._with_earlier_steps(
                         f"Достигнут лимит стоимости (${max_cost:.2f}, оценка ${spent_usd:.2f}). "
-                        "Увеличьте `max_cost_usd` в конфиге, чтобы продолжить."
+                        "Увеличьте `max_cost_usd` в конфиге, чтобы продолжить.",
+                        step_texts,
                     )
 
             notice = f"**[Max steps]** Достигнут лимит шагов вызова инструментов ({max_steps})."
@@ -2426,6 +2440,8 @@ class AgentEngine:
                     for entry in ordered_tcs:
                         entry["length_truncated"] = True
                 text = "".join(full_text)
+                if finish_reason == "length" and not ordered_tcs and text.strip():
+                    text += "\n\n[⚠ ответ оборван: достигнут лимит max_tokens]"
                 if not text and not ordered_tcs:
                     text = "".join(reasoning_text)
                 if (
@@ -2548,6 +2564,8 @@ class AgentEngine:
             choice = choices[0].get("message") or {}
             content = choice.get("content") or ""
             tool_calls = choice.get("tool_calls") or []
+            if choices[0].get("finish_reason") == "length" and not tool_calls and str(content).strip():
+                content = f"{content}\n\n[⚠ ответ оборван: достигнут лимит max_tokens]"
             self._step_usage = data.get("usage") if isinstance(data.get("usage"), dict) else None
             for tc in tool_calls:
                 if isinstance(tc, dict) and not tc.get("id"):
@@ -3254,9 +3272,10 @@ class AgentEngine:
                     )
 
         duration = int((time.perf_counter() - t0) * 1000)
+        failed = text.startswith(("Subagent network error", "Subagent API error", "Subagent malformed"))
         return ToolResult(
-            True,
-            f"{definition.name} · {len(text)} chars",
+            not failed,
+            f"{definition.name} · {'failed' if failed else f'{len(text)} chars'}",
             f"Subagent {definition.name} result for: {goal}\n\n{text}",
             duration_ms=duration,
         )
@@ -3907,6 +3926,11 @@ class AgentEngine:
     def _synthesize_file_content(self, filename: str, prompt: str) -> str:
         ext = Path(filename).suffix.lower()
         lower = prompt.lower()
+        one_line = " ".join(prompt.split())
+        py_safe = one_line.replace("\\", "/").replace('"', "'")  # cannot close a docstring or end in a backslash
+        html_safe = html.escape(one_line)
+        file_safe = html.escape(filename)
+        py_safe_name = filename.replace("\\", "/").replace('"', "'")
         if ext == ".py":
             if "калькулятор" in lower or "calc" in lower:
                 return (
@@ -3915,6 +3939,8 @@ class AgentEngine:
                     "    allowed = set('0123456789+-*/(). %')\n"
                     "    if not set(expr).issubset(allowed):\n"
                     "        raise ValueError('Недопустимые символы в выражении')\n"
+                    "    if '**' in expr or len(expr) > 200:\n"
+                    "        raise ValueError('Выражение слишком сложное')\n"
                     "    return float(eval(expr, {'__builtins__': {}}, {}))\n\n\n"
                     "def main() -> None:\n"
                     "    print('rbit Calculator (введите q для выхода)')\n"
@@ -3932,11 +3958,11 @@ class AgentEngine:
                     "    main()\n"
                 )
             return (
-                f'"""Модуль {filename} — сгенерирован агентом rbit.\n'
-                f'Запрос: {prompt}\n"""\n\n'
+                f'"""Модуль {py_safe_name} — сгенерирован агентом rbit.\n'
+                f'Запрос: {py_safe}\n"""\n\n'
                 "from __future__ import annotations\n\n\n"
                 "def main() -> None:\n"
-                f"    print('Запущен модуль {filename}!')\n\n\n"
+                f"    print({'Запущен модуль ' + filename + '!'!r})\n\n\n"
                 "if __name__ == '__main__':\n"
                 "    main()\n"
             )
@@ -3944,16 +3970,16 @@ class AgentEngine:
             return (
                 '<!doctype html>\n<html lang="ru">\n<head>\n'
                 '  <meta charset="utf-8" />\n'
-                f"  <title>{filename}</title>\n"
+                f"  <title>{file_safe}</title>\n"
                 "  <style>body{background:#0a0a0a;color:#eeeeee;font-family:monospace;padding:2rem;}"
                 "h1{color:#fab283;}</style>\n"
                 "</head>\n<body>\n"
-                f"  <h1>rbit — {filename}</h1>\n"
-                f"  <p>{prompt}</p>\n"
+                f"  <h1>rbit — {file_safe}</h1>\n"
+                f"  <p>{html_safe}</p>\n"
                 "</body>\n</html>\n"
             )
         if ext == ".md":
             return f"# {Path(filename).stem}\n\nСгенерировано в **rbit**.\n\n- Запрос: {prompt}\n"
         if ext == ".json":
             return json.dumps({"name": Path(filename).stem, "generated_by": "rbit", "prompt": prompt}, ensure_ascii=False, indent=2) + "\n"
-        return f"// {filename} — generated by rbit\n// {prompt}\n"
+        return f"// {' '.join(filename.split())} — generated by rbit\n// {one_line}\n"
