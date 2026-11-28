@@ -1020,3 +1020,119 @@ def test_session_encryption_requested_but_unavailable_warns(
     with caplog.at_level("WARNING", logger="rbit.storage"):
         storage.save_session(Session())
     assert any("plain text" in r.getMessage() for r in caplog.records)
+
+
+# --- review round 7 -------------------------------------------------------------
+
+
+def test_scheduler_rejects_giant_numbers_and_never_returns_the_past_in_a_dst_fall_back(monkeypatch: pytest.MonkeyPatch) -> None:
+    from rbit.scheduler import Scheduler
+
+    assert Scheduler.next_run("every " + "9" * 400 + "d") is None  # was OverflowError
+    assert Scheduler.next_run("every " + "9" * 5000 + "d") is None  # was ValueError
+    monkeypatch.setenv("TZ", "America/New_York")
+    if not hasattr(time, "tzset"):
+        pytest.skip("no tzset")
+    time.tzset()
+    try:
+        base = time.mktime((2026, 11, 1, 1, 10, 0, 0, 0, 1)) + 3600  # the repeated 01:10 (second pass)
+        nxt = Scheduler.next_run("*/5 * * * *", after=base)
+        assert nxt is not None and nxt > base  # was base - 3300 s: due() would fire it on every poll
+    finally:
+        monkeypatch.delenv("TZ")
+        time.tzset()
+
+
+def test_stale_lock_takeover_has_one_winner_even_with_slow_contenders(tmp_path: Path) -> None:
+    lock = tmp_path / "x.lock"
+    lock.write_text("999999999", encoding="utf-8")  # stale
+    script = (
+        "import sys, time\n"
+        "from pathlib import Path\n"
+        "from rbit import lockfile\n"
+        "from rbit.service import pid_alive\n"
+        "go = Path(sys.argv[2])\n"
+        "while not go.exists(): time.sleep(0.001)\n"
+        "ok, other = lockfile.acquire(Path(sys.argv[1]), pid_alive)\n"
+        "print('WIN' if ok else 'LOSE')\n"
+        "sys.stdout.flush()\n"
+        "time.sleep(2.5)\n"
+    )
+    go = tmp_path / "go"
+    procs = [subprocess.Popen([sys.executable, "-c", script, str(lock), str(go)], stdout=subprocess.PIPE, text=True) for _ in range(8)]
+    time.sleep(0.8)
+    go.write_text("1")
+    results = [proc.stdout.readline().strip() for proc in procs]  # type: ignore[union-attr]
+    for proc in procs:
+        proc.kill()
+        proc.wait()
+    assert results.count("WIN") == 1, results
+    assert not list(tmp_path.glob("*.takeover")) and not list(tmp_path.glob("*.tmp"))  # nothing left behind
+
+
+def test_schedule_store_busy_is_an_error_not_a_silent_unlocked_write(tmp_path: Path) -> None:
+    from rbit.scheduler import Scheduler
+
+    sched = Scheduler(tmp_path)
+    holder = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
+    try:
+        lock = sched.path.with_name(f"{sched.path.name}.lock")
+        lock.parent.mkdir(parents=True, exist_ok=True)
+        lock.write_text(str(holder.pid), encoding="utf-8")
+        import rbit.scheduler as scheduler_mod
+
+        real_sleep = scheduler_mod.time.sleep
+        scheduler_mod.time.sleep = lambda _s: None  # type: ignore[assignment]
+        try:
+            with pytest.raises(TimeoutError, match="busy"):
+                sched.add("p", "every 5m")
+        finally:
+            scheduler_mod.time.sleep = real_sleep  # type: ignore[assignment]
+        assert lock.read_text(encoding="utf-8") == str(holder.pid)  # the holder's lock is untouched
+    finally:
+        holder.kill()
+        holder.wait()
+
+
+@posix_only
+@pytest.mark.asyncio
+async def test_terminal_cancel_during_write_also_resets(tmp_path: Path) -> None:
+    import asyncio
+
+    from rbit.terminal import PersistentShell
+
+    shell = PersistentShell(tmp_path, timeout=20.0)
+    try:
+        await shell.run("true")
+        task = asyncio.create_task(shell.run("sleep 30"))
+        await asyncio.sleep(0)  # cancel as early as possible: possibly inside write/drain
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        assert await shell.run("echo clean") == "clean"
+    finally:
+        await shell.close()
+
+
+def test_service_restart_refuses_when_the_old_port_holder_is_unverified(tmp_path: Path) -> None:
+    import socket
+
+    from rbit.service import ServiceManager, ServiceStartError, ServiceState
+
+    manager = ServiceManager(state_path=tmp_path / "service.json")
+    listener = socket.socket()
+    listener.bind(("127.0.0.1", 0))
+    listener.listen(5)
+    proc = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
+    try:
+        manager.write(
+            ServiceState(pid=proc.pid, port=listener.getsockname()[1], host="127.0.0.1", workspace=str(tmp_path),
+                         started_at=time.time(), log="", token="t")
+        )
+        with pytest.raises(ServiceStartError, match="could not be verified"):
+            manager.restart(tmp_path)  # was: silently started a second server
+        assert manager.stop_unverified is True
+    finally:
+        proc.kill()
+        proc.wait()
+        listener.close()

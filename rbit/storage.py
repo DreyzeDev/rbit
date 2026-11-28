@@ -38,6 +38,8 @@ def _warn_plaintext_once(reason: str) -> None:
     if reason not in _WARNED_PLAINTEXT:
         _WARNED_PLAINTEXT.add(reason)
         log.warning("saving sessions in plain text: %s", reason)
+
+
 _SAFE_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]*$")
 _DEFAULT_BASE = "https://openrouter.ai/api/v1"
 
@@ -632,6 +634,8 @@ class StorageManager:
                 self.corrupt_sessions.append(p.name)
                 marker = (str(p), mtime(p))
                 if marker not in _WARNED_SESSIONS:  # polled every few seconds: say it once per file version
+                    if len(_WARNED_SESSIONS) > 500:
+                        _WARNED_SESSIONS.clear()  # bounded: a rewritten corrupt file would add an entry per version
                     _WARNED_SESSIONS.add(marker)
                     log.warning("skipping unreadable session %s: %s", p.name, exc)
                 continue

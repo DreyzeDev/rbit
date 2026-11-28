@@ -82,24 +82,28 @@ class Scheduler:
             for _ in range(100):  # up to ~10 s
                 try:
                     held, _other = lockfile.acquire(lock, pid_alive, max_age=30.0)
-                except OSError:
-                    break  # cannot lock (read-only dir...): proceed unlocked, the writes will fail loudly anyway
+                except OSError as exc:  # cannot lock at all (read-only directory...)
+                    raise TimeoutError(f"cannot lock the schedule store: {exc}") from exc
                 if held:
                     break
                 time.sleep(0.1)
+            if not held:
+                raise TimeoutError(f"the schedule store is busy (lock {lock.name}); try again")
             try:
                 yield
             finally:
-                if held:
-                    with contextlib.suppress(OSError):
+                try:  # never remove a lock another process has meanwhile taken over as stale
+                    if int(lock.read_text(encoding="utf-8").strip() or 0) == os.getpid():
                         lock.unlink()
+                except (OSError, ValueError):
+                    pass
 
     @staticmethod
     def next_run(spec: str, *, after: float | None = None) -> float | None:
         """Parses `every 30m`, `daily HH:MM`, or an ISO datetime into epoch seconds."""
         base = after if after is not None else _now()
         value = spec.strip().lower()
-        match = re.fullmatch(r"every\s+(\d+)\s*([smhd])", value)
+        match = re.fullmatch(r"every\s+(\d{1,9})\s*([smhd])", value)
         if match:
             amount = int(match.group(1))
             if amount < 1:
@@ -196,7 +200,11 @@ class Scheduler:
             elif not field(minute, current.minute, minimum=0, maximum=59):
                 current += timedelta(minutes=1)
             else:
-                return current.timestamp()
+                candidate = current.timestamp()
+                if candidate > base:
+                    return candidate
+                # the repeated hour of a DST fall-back resolves to its first pass: never return the past
+                current += timedelta(minutes=1)
         return None
 
     def add(self, prompt: str, spec: str, *, name: str = "", model: str = "", agent: str = "build", unattended: bool = True) -> tuple[dict[str, Any] | None, str]:

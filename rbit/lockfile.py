@@ -8,6 +8,7 @@ not exist or already holds its owner's PID.
 
 from __future__ import annotations
 
+import contextlib
 import os
 import time
 import uuid
@@ -34,26 +35,14 @@ def acquire(
     pid = os.getpid()
     lock.parent.mkdir(parents=True, exist_ok=True)
     tmp = lock.with_name(f"{lock.name}.{pid}.{uuid.uuid4().hex[:8]}.tmp")
-    fd = os.open(str(tmp), os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
-    with os.fdopen(fd, "w", encoding="utf-8") as handle:
-        handle.write(str(pid))
+    guard = lock.with_name(f"{lock.name}.takeover")
     try:
+        fd = os.open(str(tmp), os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            handle.write(str(pid))
         for _ in range(attempts):
-            try:
-                os.link(tmp, lock)  # atomic: fails if the lock exists
+            if _try_link(tmp, lock, pid):
                 return True, None
-            except FileExistsError:
-                pass
-            except OSError:
-                # no hard links here (some network/FAT file systems): create-exclusive instead
-                try:
-                    fd = os.open(str(lock), os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
-                except FileExistsError:
-                    pass
-                else:
-                    with os.fdopen(fd, "w", encoding="utf-8") as handle:
-                        handle.write(str(pid))
-                    return True, None
             other = _read_pid(lock)
             try:
                 age = time.time() - lock.stat().st_mtime
@@ -66,15 +55,56 @@ def acquire(
             if other == 0 and age < 2.0:
                 time.sleep(0.1)  # somebody is mid-creation (no hard links): give them a moment
                 continue
-            # stale: remove it, but only if it is still the same stale lock (not one just taken over)
-            if _read_pid(lock) == other:
-                try:
-                    lock.unlink()
-                except OSError:
-                    time.sleep(0.05)
+            # Stale. Only ONE contender at a time may check-then-remove it (a second, slower one would
+            # otherwise delete the lock the first has just taken): serialise that step with a guard.
+            if not _take_guard(guard):
+                time.sleep(0.05)
+                continue
+            try:
+                if _read_pid(lock) == other:  # still the same stale lock, not one just taken over
+                    with contextlib.suppress(OSError):
+                        lock.unlink()
+                    if _try_link(tmp, lock, pid):
+                        return True, None
+            finally:
+                with contextlib.suppress(OSError):
+                    guard.unlink()
         return False, None
     finally:
-        try:
+        with contextlib.suppress(OSError):
             tmp.unlink()
+
+
+def _try_link(tmp: Path, lock: Path, pid: int) -> bool:
+    """Puts `tmp` (already holding our PID) at `lock` atomically; False if the lock exists."""
+    try:
+        os.link(tmp, lock)  # atomic: fails if the lock exists
+        return True
+    except FileExistsError:
+        return False
+    except OSError:
+        pass
+    # no hard links here (some network/FAT file systems): create-exclusive instead
+    try:
+        fd = os.open(str(lock), os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+    except FileExistsError:
+        return False
+    with os.fdopen(fd, "w", encoding="utf-8") as handle:
+        handle.write(str(pid))
+    return True
+
+
+def _take_guard(guard: Path) -> bool:
+    """A short-lived mutex for the stale-lock takeover; a guard left by a crashed process expires."""
+    try:
+        os.close(os.open(str(guard), os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600))
+        return True
+    except FileExistsError:
+        try:
+            if time.time() - guard.stat().st_mtime > 5.0:
+                guard.unlink()
         except OSError:
             pass
+        return False
+    except OSError:
+        return True  # cannot create guards here: proceed (best effort)

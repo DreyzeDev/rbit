@@ -3216,10 +3216,20 @@ def _run_service(args: argparse.Namespace) -> int:
         return 0
     if cmd == "stop":
         stopped = manager.stop()
+        if getattr(manager, "stop_unverified", False):
+            console.print(
+                "[yellow]something still listens on the service's port, but it could not be verified as the "
+                "rbit service, so it was left alone (and the record kept). Check `rbit service status`.[/]"
+            )
+            return 1
         console.print("service stopped" if stopped else "service is not running")
         return 0
     if cmd == "restart":
-        state = manager.restart(workspace, host=host, port=port)
+        try:
+            state = manager.restart(workspace, host=host, port=port)
+        except ServiceStartError as exc:
+            console.print(f"[red]{markup_escape(str(exc))}[/]")
+            return 1
         console.print(f"[#7fd88f]service restarted[/] pid={state.pid} url={state.url}")
         return 0
     if cmd == "status":

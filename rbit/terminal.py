@@ -161,16 +161,16 @@ class PersistentShell:
                 # gets EOF instead of swallowing the marker line and hanging until the timeout.
                 line = "{ " + command.rstrip() + "\n} </dev/null\n"
             marker_cmd = f"echo {marker}\n"
-            try:
-                self.process.stdin.write((line + marker_cmd).encode("utf-8", errors="replace"))
-                await self.process.stdin.drain()
-            except (BrokenPipeError, ConnectionResetError) as exc:
-                raise TerminalError(f"terminal closed: {exc}") from exc
             deadline = asyncio.get_running_loop().time() + self.timeout
             chunks: list[str] = []
             kept = 0
             dropped = 0
             try:
+                try:
+                    self.process.stdin.write((line + marker_cmd).encode("utf-8", errors="replace"))
+                    await self.process.stdin.drain()
+                except (BrokenPipeError, ConnectionResetError) as exc:
+                    raise TerminalError(f"terminal closed: {exc}") from exc
                 while True:
                     remaining = deadline - asyncio.get_running_loop().time()
                     if remaining <= 0:
@@ -235,5 +235,4 @@ class PersistentShell:
                     await process.wait()
                 except ProcessLookupError:
                     pass
-        else:
-            self._kill_group(process)  # the shell is gone, a background job may not be
+
