@@ -323,6 +323,18 @@ def _recorded(path: Path, permission: str, sid_text: str) -> bool:
 _SCAN_LIMIT = 400_000
 
 
+def _is_junction(entry: "os.DirEntry[str]") -> bool:
+    """A directory junction (3.12+ has DirEntry.is_junction; older Pythons need the reparse attribute)."""
+    probe = getattr(entry, "is_junction", None)
+    if probe is not None:
+        return bool(probe())
+    try:
+        attrs = getattr(os.stat(entry.path, follow_symlinks=False), "st_file_attributes", 0)
+    except OSError:
+        return False
+    return bool(attrs & 0x400)  # FILE_ATTRIBUTE_REPARSE_POINT
+
+
 def _multi_linked_files(root: Path) -> tuple[list[Path], bool]:
     """Files under `root` that have more than one hard link, and whether the scan was complete.
 
@@ -342,7 +354,7 @@ def _multi_linked_files(root: Path) -> tuple[list[Path], bool]:
                     if seen > _SCAN_LIMIT:
                         return found, False
                     try:
-                        if entry.is_symlink() or getattr(entry, "is_junction", lambda: False)():
+                        if entry.is_symlink() or _is_junction(entry):
                             continue
                         if entry.is_dir(follow_symlinks=False):
                             stack.append(Path(entry.path))

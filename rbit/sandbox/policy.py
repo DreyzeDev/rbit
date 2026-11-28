@@ -92,11 +92,16 @@ class Policy:
         return self.cwd or self.workspace
 
 
+_FALLBACK_TMP: dict[str, Path] = {}
+
+
 def private_tmp(workspace: Path) -> Path:
     """A per-workspace scratch directory outside the workspace (mode 0700), created on demand."""
     digest = hashlib.sha256(str(Path(workspace).resolve()).encode("utf-8", "replace")).hexdigest()[:12]
     uid = os.getuid() if hasattr(os, "getuid") else "u"
     path = Path(tempfile.gettempdir()) / f"rbit-sandbox-{uid}" / digest
+    if digest in _FALLBACK_TMP and _FALLBACK_TMP[digest].is_dir():
+        return _FALLBACK_TMP[digest]
     try:
         path.parent.mkdir(mode=0o700, exist_ok=True)
         if os.name != "nt":
@@ -110,6 +115,7 @@ def private_tmp(workspace: Path) -> Path:
             os.chmod(path, 0o700)
     except OSError:
         path = Path(tempfile.mkdtemp(prefix="rbit-sandbox-"))
+        _FALLBACK_TMP[digest] = path  # one stable fallback per workspace, not a new directory per call
     return path
 
 

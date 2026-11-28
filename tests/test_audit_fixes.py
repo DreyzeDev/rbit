@@ -2024,3 +2024,23 @@ def test_seccomp_program_kills_the_x32_abi() -> None:
     assert program is not None
     # ld nr; jset 0x40000000 -> kill
     assert any(code == 0x45 and k == 0x40000000 for code, _jt, _jf, k in program)
+
+
+def test_audit_redacts_camel_case_names_and_container_values_under_secret_keys(tmp_path: Path) -> None:
+    import time
+    from rbit.audit import AuditLog, redact
+
+    for text in ("accessToken=abc123456789", "authToken: 'xyz12345'", "x" * 60 + "_password=abc"):
+        assert "abc123" not in redact(text) and "xyz1234" not in redact(text) and "=abc" not in redact(text)
+    started = time.monotonic()
+    redact("a" * 1_000_000)
+    assert time.monotonic() - started < 2.0
+    log = AuditLog(tmp_path)
+    log.record("tool", args={"password": ["hunter2"]})
+    assert "hunter2" not in "".join(p.read_text() for p in (tmp_path / ".rbit" / "audit").glob("*.jsonl"))
+
+
+def test_claims_success_sees_guard_markers_anywhere() -> None:
+    from rbit.soak import _claims_success
+
+    assert not _claims_success("**[max steps]** stopped. " + "x" * 2000 + " completed the refactor")
