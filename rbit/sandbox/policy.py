@@ -9,6 +9,7 @@ from __future__ import annotations
 import hashlib
 import os
 import re
+import stat
 import sys
 import tempfile
 from dataclasses import dataclass, field
@@ -96,10 +97,19 @@ def private_tmp(workspace: Path) -> Path:
     digest = hashlib.sha256(str(Path(workspace).resolve()).encode("utf-8", "replace")).hexdigest()[:12]
     uid = os.getuid() if hasattr(os, "getuid") else "u"
     path = Path(tempfile.gettempdir()) / f"rbit-sandbox-{uid}" / digest
-    path.mkdir(parents=True, exist_ok=True)
-    if os.name != "nt":
-        os.chmod(path.parent, 0o700)
-        os.chmod(path, 0o700)
+    try:
+        path.parent.mkdir(mode=0o700, exist_ok=True)
+        if os.name != "nt":
+            # /tmp is shared: refuse a directory somebody else created (or a symlink planted there).
+            st = os.lstat(path.parent)
+            if not stat.S_ISDIR(st.st_mode) or (hasattr(os, "getuid") and st.st_uid != os.getuid()):
+                raise OSError(f"{path.parent} is not a private directory of this user")
+        path.mkdir(mode=0o700, exist_ok=True)
+        if os.name != "nt":
+            os.chmod(path.parent, 0o700)
+            os.chmod(path, 0o700)
+    except OSError:
+        path = Path(tempfile.mkdtemp(prefix="rbit-sandbox-"))
     return path
 
 

@@ -2001,3 +2001,26 @@ def test_failover_audit_and_model_loading_survive_bad_values(tmp_path: Path) -> 
 
     ok, code, out = _run_verify(tmp_path, "exit 3")
     assert (ok, code) == (False, 3)
+
+
+def test_audit_redaction_is_linear_and_covers_odd_values(tmp_path: Path) -> None:
+    import time
+    from rbit.audit import AuditLog, redact
+
+    started = time.monotonic()
+    redact("a" * 100_000)
+    assert time.monotonic() - started < 1.0
+    log = AuditLog(tmp_path)
+    log.record("tool", args={"a": ("sk-abcdefgh12345678",), "b": {"password=hunter2"}, "c": ValueError("token=abc123456")})
+    text = "".join(p.read_text() for p in (tmp_path / ".rbit" / "audit").glob("*.jsonl"))
+    for leaked in ("sk-abcdefgh12345678", "hunter2", "abc123456"):
+        assert leaked not in text
+
+
+def test_seccomp_program_kills_the_x32_abi() -> None:
+    from rbit.sandbox import _linux_exec
+
+    program = _linux_exec._seccomp_program("x86_64")
+    assert program is not None
+    # ld nr; jset 0x40000000 -> kill
+    assert any(code == 0x45 and k == 0x40000000 for code, _jt, _jf, k in program)

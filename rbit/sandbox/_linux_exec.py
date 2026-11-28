@@ -452,6 +452,7 @@ def _seccomp_program(machine: str) -> list[tuple[int, int, int, int]] | None:
     emit(ret, 0, 0, SECCOMP_RET_KILL_PROCESS)  # a foreign-ABI call (x32/compat) is never legitimate
     label("arch_ok")
     emit(ld, 0, 0, 0)  # syscall number
+    emit(jset, "abi_kill", 0, 0x40000000)  # x32 calls share the x86_64 arch value but carry this bit
     for nr in sorted(_DENIED_SYSCALLS[machine].values()):
         emit(jeq, "eperm", 0, nr)
     emit(jeq, "clone_test", 0, _CLONE_NR[machine])
@@ -467,6 +468,8 @@ def _seccomp_program(machine: str) -> list[tuple[int, int, int, int]] | None:
         emit(jeq, "eperm", 0, family)
     label("allow")
     emit(ret, 0, 0, SECCOMP_RET_ALLOW)
+    label("abi_kill")
+    emit(ret, 0, 0, SECCOMP_RET_KILL_PROCESS)
     label("eperm")
     emit(ret, 0, 0, SECCOMP_RET_ERRNO | _EPERM)
     label("enosys")

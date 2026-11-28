@@ -342,7 +342,7 @@ def _multi_linked_files(root: Path) -> tuple[list[Path], bool]:
                     if seen > _SCAN_LIMIT:
                         return found, False
                     try:
-                        if entry.is_symlink() or entry.is_junction():
+                        if entry.is_symlink() or getattr(entry, "is_junction", lambda: False)():
                             continue
                         if entry.is_dir(follow_symlinks=False):
                             stack.append(Path(entry.path))

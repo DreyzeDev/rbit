@@ -265,6 +265,7 @@ def _run_formatter(path: Path, definition: FormatterDef, workspace: Path, config
     env.update(definition.environment)
     t0 = time.monotonic()
     try:
+        sandbox.ensure(config)  # strict mode: inside the sandbox or not at all
         if sandbox.enabled(config):
             # A project formatter is project-chosen code: workspace only, no network, no secrets.
             policy = sandbox.policy_for(config, workspace, env_values=dict(definition.environment))

@@ -29,6 +29,13 @@ All notable changes to rbit are documented here. The format follows
 
 ### Fixed
 
+- Bug hunt, round 11 (review of round 10 + sandbox): the audit redaction regex was quadratic (a 40 KB
+  blob froze a turn for ~35 s) and tuple/set/Path/exception values bypassed redaction; soak redaction
+  used a narrow pattern and ran after slicing (now the audit patterns, before slicing) and judges the
+  closing statement for success claims; the seccomp filter let x32-ABI syscalls (`0x40000000|nr`)
+  through its denylist; Windows sandbox called `DirEntry.is_junction` (3.12+) on 3.10/3.11; project
+  formatters ran unconfined under `shell_sandbox: strict` without a backend; `private_tmp` trusted a
+  pre-created `/tmp/rbit-sandbox-<uid>` (owner/symlink check, falls back to `mkdtemp`).
 - Bug hunt, round 10 (models/router/soak/audit): model failover appended a stale loop variable instead of
   the tier models (crash or duplicates, tiers never reached); the audit log missed `OPENAI_API_KEY=…`,
   quoted JSON secrets and secret-named dict keys, and could raise on `Path`/set values; soak: a hanging

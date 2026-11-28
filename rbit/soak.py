@@ -30,7 +30,9 @@ _SECRET_RE = re.compile(
 
 def redact_secrets(text: str) -> str:
     """Scrub common bearer/API key patterns before writing trace logs."""
-    return _SECRET_RE.sub("[REDACTED]", text)
+    from .audit import redact as _audit_redact
+
+    return _audit_redact(_SECRET_RE.sub("[REDACTED]", text))
 
 
 class SoakTraceWriter:
@@ -113,7 +115,7 @@ _FALSE_PASS_CONTEXT_RE = re.compile(
 
 def _claims_success(reply_text: str) -> bool:
     """Detect whether an agent reply claims the task succeeded (minimizing FP/FN)."""
-    low = (reply_text or "").lower()
+    low = (reply_text or "").lower()[-1000:]  # the closing statement decides, not earlier narrative
     if not low.strip():
         return False
     neg_markers = (
@@ -232,7 +234,7 @@ def _run_verify(workspace: Path, cmd: str) -> tuple[bool, int, str]:
     except OSError as exc:
         return False, -1, f"verify command could not run: {exc}"
     out = (proc.stdout or "") + ("\n" + proc.stderr if proc.stderr else "")
-    return proc.returncode == 0, proc.returncode, redact_secrets(out.strip()[-2000:])
+    return proc.returncode == 0, proc.returncode, redact_secrets(out.strip())[-2000:]
 
 
 class AutopilotSoakRunner:
@@ -506,7 +508,7 @@ class AutopilotSoakRunner:
             session.messages.append(reply)
             self.storage.save_session(session)
             reply_full = str(reply.content or "")
-            reply_preview = redact_secrets(reply_full[:600])
+            reply_preview = redact_secrets(reply_full)[:600]
         except Exception as exc:  # noqa: BLE001
             err = f"{type(exc).__name__}: {exc}"
             errors.append(err)

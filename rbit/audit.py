@@ -25,7 +25,7 @@ _SECRET_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
     (re.compile(r"\b(gh[pousr])_[A-Za-z0-9]{16,}"), r"\1_***REDACTED***"),
     (re.compile(r"\b(xox[baprs])-[A-Za-z0-9-]{10,}"), r"\1-***REDACTED***"),
     (
-        re.compile(r"(?i)([A-Za-z0-9_.-]*(?:api[_-]?key|token|secret|password|passwd|pwd)[A-Za-z0-9_-]*)([\"']?\s*[:=]\s*)(\"[^\"]*\"|'[^']*'|\S+)"),
+        re.compile(r"(?i)\b([A-Za-z0-9_.-]{0,40}?(?:api[_-]?key|secret|password|passwd|pwd|(?<![a-z])token)[A-Za-z0-9_-]{0,20})([\"']?\s*[:=]\s*)(\"[^\"]*\"|'[^']*'|\S+)"),
         r"\1\2***REDACTED***",
     ),
 )
@@ -38,7 +38,7 @@ def redact(text: str) -> str:
     """Removes credential-shaped substrings from free-form text."""
     if not text:
         return text
-    result = text
+    result = text[:200_000]  # redaction must stay linear on a huge blob; fields are clipped anyway
     for pattern, replacement in _SECRET_PATTERNS:
         result = pattern.sub(replacement, result)
     return result
@@ -63,9 +63,11 @@ def _clip(value: Any, limit: int = MAX_FIELD_CHARS, *, redacting: bool = False) 
             else:
                 out[str(k)] = _clip(v, limit, redacting=redacting)
         return out
-    if isinstance(value, list):
+    if isinstance(value, (list, tuple, set, frozenset)):
         return [_clip(v, limit, redacting=redacting) for v in value]
-    return value
+    if value is None or isinstance(value, (bool, int, float)):
+        return value
+    return _clip(str(value), limit, redacting=redacting)  # Path, bytes, exceptions…: redact their text too
 
 
 class AuditLog:
