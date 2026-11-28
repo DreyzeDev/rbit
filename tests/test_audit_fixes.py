@@ -1728,3 +1728,73 @@ def test_trust_prompt_shows_the_whole_value_and_makes_invisible_characters_visib
     assert "TRUNCATED" in describe("hooks", {"x": "a" * (MAX_SHOWN_CHARS + 10)})  # never silently
     string_command = describe("mcp", {"srv": {"command": "npx -y pkg"}})
     assert "npx -y pkg" in string_command  # was "n p x   - y ..."
+
+
+# --- agent engine ----------------------------------------------------------------------
+
+
+def test_ollama_native_url_drops_the_openai_v1_suffix() -> None:
+    from rbit.agent import AgentEngine
+
+    assert AgentEngine._ollama_url("http://localhost:11434/v1/chat/completions") == "http://localhost:11434/api/chat"
+    assert AgentEngine._ollama_url("http://localhost:11434/v1") == "http://localhost:11434/api/chat"  # was /v1/api/chat
+    assert AgentEngine._ollama_url("http://localhost:11434") == "http://localhost:11434/api/chat"
+
+
+def test_stripped_ollama_id_still_finds_the_discovered_model() -> None:
+    from rbit.models import ModelInfo, get_model_info
+
+    local = ModelInfo(id="ollama/qwen2.5-coder:7b", name="q", provider="Ollama", context_window=32_768, cost_per_1k=0.0)
+    info = get_model_info("qwen2.5-coder:7b", [local])  # the request path strips "ollama/"
+    assert info.context_window == 32_768 and info.cost_per_1k == 0.0  # was a priced 200k "Custom" model
+
+
+def test_autopilot_failure_replies_are_recognised() -> None:
+    from rbit.agent import _reply_was_cut_short
+
+    for text in (
+        "Ошибка API (429): `slow`", "**Budget guard:** limit", "Done so far.\n\n[Loop guard] Stopped after 4 identical",
+        "**[Max steps]** Достигнут лимит шагов", "Не удалось подключиться к `x`", "partial\n\n[⚠ ответ оборван: X]",
+    ):
+        assert _reply_was_cut_short(text), text  # these were saved as "completed"
+    assert not _reply_was_cut_short("All done: the tests pass.")
+
+
+def test_design_skill_triggers_on_words_not_substrings() -> None:
+    from rbit.agent import _needs_design_direction
+
+    assert not _needs_design_direction("fix the build failure in the parser")  # 'ui' in 'build', 'app' in 'apply'
+    assert not _needs_design_direction("apply the pagination approach and happen to guide the suite")
+    assert _needs_design_direction("make a landing page")
+    assert _needs_design_direction("сделай страницу")  # Russian stems still match
+    assert not _needs_design_direction("make a landing page with #ff0000 accents")  # a hex colour is direction
+
+
+def test_provider_model_listing_survives_odd_pricing_shapes() -> None:
+    import httpx
+
+    from rbit.agent import AgentEngine
+
+    payload = {"data": [
+        {"id": "a", "pricing": "free"},
+        {"id": "b", "cost": {"text": {"input": 3.0, "output": 6.0}}},
+        {"id": "c", "pricing": {"prompt": "-1", "completion": "-1"}},
+        {"id": "d", "pricing": {"prompt": "0.000001", "completion": "0.000003"}},
+    ]}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, json=payload)
+
+    engine = AgentEngine.__new__(AgentEngine)
+    engine.http_client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+    ok, _msg, models = asyncio.run(engine.fetch_provider_models("http://x/v1", "k"))
+    assert ok and {m.id: m.cost_per_1k for m in models} == {"a": 0.0, "b": 0.0045, "c": 0.0, "d": 0.002}
+
+
+def test_commit_message_cleanup_keeps_a_leading_word() -> None:
+    import inspect
+
+    from rbit import agent
+
+    src = inspect.getsource(agent)
+    assert 'removeprefix("text")' not in src  # "textbox: fix" lost its first word

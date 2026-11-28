@@ -29,6 +29,16 @@ All notable changes to rbit are documented here. The format follows
 
 ### Fixed
 
+- Bug hunt, round 6 (agent engine): native Ollama chat went to `/v1/api/chat` (404) and a stripped
+  `ollama/` id was priced and sized as an unknown 200k model (no compaction, free model charged against
+  the cost cap); mid-turn compaction could leave a `tool` result without its call (provider 400) and
+  `/compact`-style predictive compaction opened the history with an assistant message (Anthropic and
+  Gemini 400); autopilot recorded guard/limit/provider-error replies as "completed" and never resumed
+  an "incomplete" run; failover/fallback decided from a stale "did it write?" flag (any non-read-only
+  tool now counts, recomputed per decision) and could overwrite real edits with the built-in agent;
+  subagent tool calls without provider ids got mismatched ids; the design skill fired on substrings
+  (`build`, `apply`); odd provider price shapes crashed model discovery and negative prices lowered
+  budgets; a commit-message cleanup ate a leading "text".
 - Bug hunt, round 5 (install/policy/trust/migrate/envscrub): `RBIT_PASSPHRASE` (decrypts saved
   sessions) and `ANTHROPIC_AUTH_TOKEN`/`GH_TOKEN`/`*_API_KEY`/`*_AUTH_TOKEN`/`*_PASSPHRASE` were passed
   to every child process; `"prompt_injection_guard": false` kept the guard on; the MCP risk

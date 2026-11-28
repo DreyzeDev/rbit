@@ -338,6 +338,12 @@ def get_model_info(model_id: str, extra_models: list[ModelInfo] | None = None) -
         for m in extra_models:
             if m.id == model_id:
                 return m
+    if extra_models and "/" not in model_id:
+        # the request path strips the `ollama/` prefix: a stripped id still means the discovered local
+        # model (32k window, free), not an unknown "Custom" one with a 200k window and a price
+        for m in extra_models:
+            if m.id == f"ollama/{model_id}":
+                return m
     if model_id.startswith("ollama/"):
         clean = model_id.split("/", 1)[1]
         return ModelInfo(id=model_id, name=f"{clean} (Local)", provider="Ollama", context_window=32_768, cost_per_1k=0.0)

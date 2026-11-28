@@ -229,13 +229,34 @@ DESIGN_SPECIFIC_WORDS = (
     "futuristic", "elegant", "playful", "corporate", "стил", "цвет", "шрифт", "палитр",
     "тёмн", "темн", "светл", "минимал", "бренд", "тема", "как у",
 )
+# (the "#" entry is matched as a hex colour by `_HEX_COLOR`, not as a substring)
+
+
+_WORD = re.compile(r"[a-zа-яё0-9#-]+", re.IGNORECASE)
+_HEX_COLOR = re.compile(r"#[0-9a-f]{3,8}\b", re.IGNORECASE)
+
+
+def _mentions(text: str, words: tuple[str, ...]) -> bool:
+    """Whole-word match for Latin words (`ui` is not in `build`, `app` is not in `apply`), prefix match
+    for Russian stems (`страниц` covers `страницу`), plus multi-word phrases."""
+    lowered = (text or "").lower()
+    tokens = _WORD.findall(lowered)
+    for word in words:
+        if " " in word:
+            if word in lowered:
+                return True
+        elif word.isascii():
+            if any(token == word or token == word + "s" for token in tokens):
+                return True
+        elif any(token.startswith(word) for token in tokens):
+            return True
+    return False
 
 
 def _needs_design_direction(text: str) -> bool:
-    lowered = (text or "").lower()
-    if not any(word in lowered for word in DESIGN_INTENT_WORDS):
+    if not _mentions(text, DESIGN_INTENT_WORDS):
         return False
-    return not any(word in lowered for word in DESIGN_SPECIFIC_WORDS)
+    return not (_mentions(text, DESIGN_SPECIFIC_WORDS) or _HEX_COLOR.search(text or ""))
 
 
 def _api_error_text(status: int, body: str) -> str:
@@ -250,6 +271,29 @@ def _api_error_text(status: int, body: str) -> str:
         hint = "Проверьте параметры запроса и модель в `/models`."
     return f"Ошибка API ({status}): `{body[:300]}`\n\n{hint}"
 
+
+#: Texts the engine itself puts at the START of a reply that did not finish the work.
+_CUT_SHORT_PREFIXES = (
+    "**[Loop guard]**", "**[Budget guard]**", "**Budget guard:**", "**[Fallback]**", "**[Provider error]**",
+    "**[Error]**", "**[Max steps]**", "Ошибка API", "Не удалось подключиться", "Ошибка обработки ответа",
+    "Достигнут лимит", "Gemini turn stopped", "Anthropic turn stopped",
+)
+#: ... and notes appended AFTER the model's own text.
+_CUT_SHORT_MARKERS = ("[Loop guard]", "[Max steps]", "[⚠ ответ оборван", "[⚠ поток прерван")
+
+
+def _reply_was_cut_short(content: str) -> bool:
+    """True when the turn ended on a guard, a limit or a provider error rather than on an answer:
+    autopilot must then stay resumable ("incomplete"), not be recorded as "completed"."""
+    text = (content or "").lstrip()
+    return text.startswith(_CUT_SHORT_PREFIXES) or any(marker in text for marker in _CUT_SHORT_MARKERS)
+
+
+#: Tools that cannot change the workspace (their results may be replayed by another model).
+READONLY_TOOLS_FOR_REPLAY = frozenset(
+    {"read", "glob", "grep", "webfetch", "websearch", "symbols", "diagnostics", "lint", "list_changes",
+     "todowrite", "skill", "risk_review", "read_many_files", "question"}
+)
 
 ToolStartHook = Callable[[ToolCallRecord], Awaitable[None]]
 ToolEndHook = Callable[[ToolCallRecord], Awaitable[None]]
@@ -647,24 +691,29 @@ class AgentEngine:
                     context_window = int(raw_context or 200_000)
                 except (TypeError, ValueError):
                     context_window = 200_000
-                pricing = entry.get("pricing") or {}
+                pricing = entry.get("pricing")
+                pricing = pricing if isinstance(pricing, dict) else {}  # a provider may send "free" or a number
                 try:
-                    prompt_p = float(pricing.get("prompt") or 0)
-                    completion_p = float(pricing.get("completion") or 0)
+                    prompt_p = max(0.0, float(pricing.get("prompt") or 0))  # (OpenRouter's router models say "-1")
+                    completion_p = max(0.0, float(pricing.get("completion") or 0))
                     if prompt_p or completion_p:
                         # Per-token prices from OpenRouter-style listings -> per-1k blended.
                         cost_per_1k = round((prompt_p + completion_p) / 2 * 1000, 6)
-                except (TypeError, ValueError):
+                except (TypeError, ValueError, AttributeError):
                     cost_per_1k = 0.0
                 text_cost = (entry.get("cost") or {}).get("text") if isinstance(entry.get("cost"), dict) else None
                 if not cost_per_1k and isinstance(text_cost, dict):
                     try:
-                        # opencode-style catalog: USD per 1M tokens.
-                        in_p = float((text_cost.get("input") or {}).get("price") or 0)
-                        out_p = float((text_cost.get("output") or {}).get("price") or 0)
+                        # opencode-style catalog: USD per 1M tokens (`input` is `{"price": x}` or a bare number).
+                        def _price(value: Any) -> float:
+                            raw = value.get("price") if isinstance(value, dict) else value
+                            return max(0.0, float(raw or 0))
+
+                        in_p = _price(text_cost.get("input"))
+                        out_p = _price(text_cost.get("output"))
                         if in_p or out_p:
                             cost_per_1k = round((in_p + out_p) / 2 / 1000, 6)
-                    except (TypeError, ValueError):
+                    except (TypeError, ValueError, AttributeError):
                         cost_per_1k = 0.0
             models.append(
                 ModelInfo(
@@ -846,7 +895,7 @@ class AgentEngine:
         self._autopilot_resume_note = ""
         if agent_mode == "autopilot" and getattr(session, "id", None):
             prior_ap = self.storage.load_autopilot_state(session.id)
-            if prior_ap and prior_ap.get("status") in ("running", "paused"):
+            if prior_ap and prior_ap.get("status") in ("running", "paused", "incomplete"):
                 todos_txt = ", ".join(
                     f"[{t.get('status', 'pending')}] {t.get('content', '')}"
                     for t in (prior_ap.get("todos") or [])[:12]
@@ -1037,20 +1086,28 @@ class AgentEngine:
                 )
             raise
 
-        mutated_tools = {"write", "edit", "multi_edit", "apply_patch"}
-        already_wrote = any(
-            rec.name in mutated_tools or (rec.name == "bash" and rec.status != "denied")
-            for rec in tool_records
-        )
+        def _changed_the_workspace() -> bool:
+            """Recomputed at every decision: a failover attempt may have run tools of its own, and ANY
+            tool that is not read-only (git, terminal, a subagent with write access, an MCP tool) may
+            have mutated the workspace, not only write/edit/bash."""
+            return any(
+                rec.status != "denied" and rec.name not in READONLY_TOOLS_FOR_REPLAY for rec in tool_records
+            )
+
+        already_wrote = _changed_the_workspace()
         if use_remote and not already_wrote and self._is_failover_error(content):
             for fb_model in failover_candidates(model_id, cfg):
                 await on_status(f"Failover: {model_id} → {fb_model}...")
                 fb_content = await _dispatch_remote(fb_model)
+                if _changed_the_workspace():
+                    content = fb_content  # that attempt acted: do not try another model on top of it
+                    break
                 if not self._is_failover_error(fb_content) and not self._is_model_unavailable(fb_content):
                     model_id = fb_model
                     content = fb_content
                     break
 
+        already_wrote = _changed_the_workspace()
         if use_remote and self._is_model_unavailable(content):
             api_error = content.strip().splitlines()[0][:240] if content.strip() else ""
             is_401 = content.startswith("Ошибка API (401")
@@ -1104,9 +1161,7 @@ class AgentEngine:
                 isinstance(td, dict) and td.get("status") in ("pending", "in_progress")
                 for td in todo_dicts
             )
-            blocked_reply = content.lstrip().startswith(
-                ("**[Loop guard]**", "**[Budget guard]**", "**[Fallback]**", "**[Provider error]**", "**[Error]**")
-            )
+            blocked_reply = _reply_was_cut_short(content)
             ap_status = "incomplete" if (has_open_todos or blocked_reply) else "completed"
             self.storage.save_autopilot_state(
                 session.id,
@@ -1382,10 +1437,15 @@ class AgentEngine:
                     threshold = int(cfg_limits.get("auto_compact_at", 85))
                     cur_tokens = sum(self._message_tokens(m) for m in api_messages) + self._tool_schema_tokens()
                     if window and cur_tokens / window * 100 >= threshold:
-                        cut = max(2, len(api_messages) - 4)
-                        while cut < len(api_messages) - 1 and api_messages[cut].get("role") == "tool":
-                            cut += 1
-                        middle = api_messages[2:cut]
+                        # head: the system prompt and the user's message; if the history was trimmed so that
+                        # it starts with an assistant tool call, nothing but the system prompt is kept
+                        head_end = 2 if len(api_messages) > 1 and api_messages[1].get("role") == "user" else 1
+                        cut = max(head_end, len(api_messages) - 4)
+                        # The tail must not start with a `tool` result whose assistant `tool_calls` were
+                        # folded into the summary (providers answer 400): back up to the call's owner.
+                        while cut > head_end and api_messages[cut].get("role") == "tool":
+                            cut -= 1
+                        middle = api_messages[head_end:cut]
                         if len(middle) >= 2:
                             if on_status is not None:
                                 await on_status(f"Предиктивная компакция шага ({cur_tokens}/{window} токенов)...")
@@ -1400,9 +1460,11 @@ class AgentEngine:
                                 + ("\n".join(bullets) if bullets else "- (earlier tool calls)")
                             )
                             api_messages[:] = [
-                                api_messages[0],
-                                api_messages[1],
-                                {"role": "assistant", "content": summary_note},
+                                *api_messages[:head_end],
+                                # after a real user message the summary is the assistant's; with no user
+                                # message in front it must itself be a user turn (a conversation cannot
+                                # open with an assistant one)
+                                {"role": "assistant" if head_end == 2 else "user", "content": summary_note},
                                 *api_messages[cut:],
                             ]
                 self._step_usage = None
@@ -2442,7 +2504,12 @@ class AgentEngine:
 
     @staticmethod
     def _ollama_url(url: str) -> str:
-        return url.split("/chat/completions")[0].rstrip("/") + "/api/chat"
+        """The native chat endpoint: the OpenAI-compatible base is `<host>:11434/v1`, but Ollama serves
+        `/api/chat` at the host root (`/v1/api/chat` is a 404)."""
+        base = url.split("/chat/completions")[0].rstrip("/")
+        if base.endswith("/v1"):
+            base = base[: -len("/v1")]
+        return base + "/api/chat"
 
     @staticmethod
     def _split_content_parts(content: Any) -> tuple[str, list[str]]:
@@ -2905,13 +2972,14 @@ class AgentEngine:
                 if not tool_calls:
                     finished = True
                     break
+                self._ensure_call_ids(tool_calls)  # the assistant message and its tool results must share one id
                 messages.append(
                     {"role": "assistant", "content": last_content, "tool_calls": tool_calls}
                 )
                 for tc in tool_calls:
                     fn = tc.get("function") or {}
                     fn_name = fn.get("name", "")
-                    tc_id = tc.get("id") or f"call_{short_id()}"
+                    tc_id = tc["id"]
                     if fn_name not in allowed:
                         messages.append(
                             {
@@ -3421,7 +3489,9 @@ class AgentEngine:
         summary_text = await self.summarize_session(older, model_id)
         summary_msg = ChatMessage(
             id=short_id(),
-            role="assistant",
+            # A user turn: the history that follows starts with the assistant's last reply, and a
+            # conversation may not open with an assistant message (Anthropic and Gemini answer 400).
+            role="user",
             content=f"**[Compacted]** {len(older)} message(s) → handoff summary\n\n{summary_text}",
             agent=agent_mode,
             model=model_id,
@@ -3558,7 +3628,13 @@ class AgentEngine:
                         resp = await client.post(f"{base}/chat/completions", headers=headers, json=payload)
                 if resp.status_code < 400:
                     text = (resp.json()["choices"][0]["message"].get("content") or "").strip()
-                    text = text.removeprefix("```").removeprefix("text").removesuffix("```").strip()
+                    if text.startswith("```"):  # a fenced reply: drop the fence and its language tag (`text`)
+                        text = text.removeprefix("```")
+                        first, _, rest = text.partition("\n")
+                        if first.strip().isalpha() and first.strip().lower() in {"text", "txt", "markdown", "md", ""}:
+                            text = rest
+                        text = text.removesuffix("```")
+                    text = text.strip()  # ("textbox: fix" keeps its first word)
                     if text:
                         return text
             except Exception:
