@@ -2166,3 +2166,11 @@ def test_error_and_cost_stops_keep_the_earlier_narrative_after_the_notice() -> N
     assert text.startswith("Ошибка API (503)") and "I edited a.py." in text
     assert AgentEngine._is_failover_error(text) and _reply_was_cut_short(text)
     assert AgentEngine._with_earlier_steps("Ошибка API (503)", []) == "Ошибка API (503)"
+
+
+def test_native_notice_survives_blank_lines_in_the_provider_body() -> None:
+    from rbit.agent import AgentEngine
+
+    text = "Looked at a.py.\n\nGemini API error (429): {\n\n  \"error\": \"quota\"\n\n}"
+    assert AgentEngine._is_failover_error(text)
+    assert not AgentEngine._is_failover_error("Plain answer.\n\nNothing wrong.")
