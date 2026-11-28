@@ -34,7 +34,8 @@ def _parse_frontmatter(text: str) -> tuple[dict[str, str], str]:
                 meta[last_key] = (meta[last_key] + " " + line.strip()).strip()
             continue
         if ":" not in line:
-            last_key = ""  # a comment / list item ends the value an indented line could continue
+            if line.strip():
+                last_key = ""  # a comment / list item ends the value an indented line could continue
             continue
         key, value = line.split(":", 1)
         value = value.strip()

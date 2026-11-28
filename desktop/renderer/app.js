@@ -89,7 +89,7 @@ function inline(text) {
 
 function md(text) {
   const codeBlocks = [];
-  const source = esc(text).replace(/```([a-zA-Z0-9_+-]*)[^\n]*\n([\s\S]*?)(?:```|$)/g, (_m, lang, code) => {
+  const source = esc(String(text).replace(/\u0000/g, "")).replace(/```([a-zA-Z0-9_+-]*)[^\n]*\n([\s\S]*?)(?:```|$)/g, (_m, lang, code) => {
     const id = codeBlocks.length;
     codeBlocks.push(
       `<div class="code-wrap"><div class="code-head"><span>${lang || "code"}</span>` +
@@ -330,6 +330,14 @@ function showBanner(text, retry = false) {
   const span = document.createElement("span");
   span.textContent = text;
   bannerEl.appendChild(span);
+  if (!retry) {
+    // Non-backend notices (a failed delete, a 401) must be dismissable: nothing else clears them.
+    const close = document.createElement("button");
+    close.type = "button";
+    close.textContent = "Dismiss";
+    close.onclick = hideBanner;
+    bannerEl.appendChild(close);
+  }
   if (retry) {
     const btn = document.createElement("button");
     btn.type = "button";
@@ -348,7 +356,7 @@ function hideBanner() {
   bannerEl.textContent = "";
 }
 function setBackend(ok) {
-  if (ok === backendOk && (ok ? !(bannerIsBackend && !bannerEl.hidden) : !bannerEl.hidden)) return;
+  if (ok === backendOk && (ok ? !(bannerIsBackend && !bannerEl.hidden) : bannerIsBackend && !bannerEl.hidden)) return;
   backendOk = ok;
   if (ok) {
     if (bannerIsBackend) hideBanner();

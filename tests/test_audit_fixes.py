@@ -2086,3 +2086,25 @@ def test_skill_frontmatter_continuation_resets_and_unreadable_entries(tmp_path: 
 
     meta, _ = _parse_frontmatter("---\ndescription: A\n# note\n  stray: x\nmode: build\n---\nB")
     assert meta["description"] == "A" and meta["mode"] == "build"
+
+
+def test_skill_block_scalar_keeps_paragraphs_and_unreadable_entries_are_skipped(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from rbit import skills
+    from rbit.skills import _parse_frontmatter
+
+    meta, _ = _parse_frontmatter("---\ndescription: >\n  First\n\n  Second\n---\nB")
+    assert meta["description"] == "First Second"
+    (tmp_path / "a.md").write_text("---\ndescription: d\n---\nbody", encoding="utf-8")
+    real = Path.is_file
+
+    def flaky(self: Path) -> bool:
+        if self.name == "a.md":
+            raise PermissionError("denied")
+        return real(self)
+
+    monkeypatch.setattr(Path, "is_file", flaky)
+    found: dict[str, dict[str, str]] = {}
+    skills._collect(tmp_path, found)  # must not raise
+    assert found == {}

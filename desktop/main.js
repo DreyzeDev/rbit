@@ -211,13 +211,19 @@ app.whenReady().then(async () => {
   startBackend();
   backendReady = await waitBackend();
   createWindow();
+  let reopening = false;
   app.on("activate", async () => {
-    if (BrowserWindow.getAllWindows().length === 0) {
+    if (reopening || BrowserWindow.getAllWindows().length > 0) return;
+    reopening = true; // two quick dock clicks must open one window
+    try {
       if (!backend) {
-        startBackend(); // it may have crashed while no window was open
+        PORT = await choosePort(PREFERRED_PORT); // the old port may have been taken meanwhile
+        startBackend(); // it crashed while no window was open
         backendReady = await waitBackend();
       }
-      createWindow();
+      if (BrowserWindow.getAllWindows().length === 0) createWindow();
+    } finally {
+      reopening = false;
     }
   });
 });
