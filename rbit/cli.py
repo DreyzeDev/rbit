@@ -339,7 +339,7 @@ async def _run_headless(args: argparse.Namespace) -> int:
 
     async def on_tool_start(rec: ToolCallRecord) -> None:
         if trace_writer is not None:
-            trace_writer.emit("tool_start", tool=rec.name, arguments=redact_secrets(json.dumps(rec.arguments, ensure_ascii=False, default=str)))
+            trace_writer.emit("tool_start", tool=rec.name, arguments=_redacted_args(rec.arguments))
         if jsonl_mode:
             _jsonl({"event": "tool_start", "name": rec.name, "arguments": rec.arguments})
         elif not json_mode:
@@ -425,6 +425,7 @@ async def _run_headless(args: argparse.Namespace) -> int:
                     console.print(f"[#808080]  ~ test_gate: {markup_escape(test_cmd)}[/]")
                 gate_res = await executor.execute("bash", {"command": test_cmd, "timeout": 300}, agent_mode)
                 if not gate_res.ok:
+                    gate_failed = True
                     tail = "\n".join(gate_res.output.splitlines()[-25:])
                     fix_msg = ChatMessage(
                         id=short_id(),
@@ -437,8 +438,9 @@ async def _run_headless(args: argparse.Namespace) -> int:
                     )
                     session.messages.append(fix_msg)
                     storage.save_session(session)
+                    first_reply = reply
+                    fix_ran = False
                     try:
-                        first_reply = reply
                         reply = await engine.run_turn(
                             session=session,
                             user_msg=fix_msg,
@@ -451,19 +453,30 @@ async def _run_headless(args: argparse.Namespace) -> int:
                         )
                         session.messages.append(reply)
                         storage.save_session(session)
-                        # Report the whole run, not just the fix round.
-                        reply.tool_calls = list(first_reply.tool_calls) + list(reply.tool_calls)
-                        reply.content = (first_reply.content or "") + "\n\n" + (reply.content or "")
-                        try:
-                            reply.tokens = int(first_reply.tokens or 0) + int(reply.tokens or 0)
-                            reply.duration_s = float(first_reply.duration_s or 0) + float(reply.duration_s or 0)
-                        except (TypeError, ValueError):
-                            pass
-                        recheck = await executor.execute("bash", {"command": test_cmd, "timeout": 300}, agent_mode)
-                        gate_failed = not recheck.ok
+                        fix_ran = True
                     except Exception as exc:  # noqa: BLE001 - keep initial reply if fix round fails
                         if not json_mode and not jsonl_mode:
                             console.print(f"[yellow]Test gate auto-fix failed:[/] {markup_escape(str(exc))}")
+                    if fix_ran:
+                        # Report the whole run, not just the fix round — on a copy, so the stored
+                        # session message is not rewritten.
+                        import dataclasses
+                        merged = dataclasses.replace(
+                            reply,
+                            tool_calls=list(first_reply.tool_calls) + list(reply.tool_calls),
+                            content=(first_reply.content or "") + "\n\n" + (reply.content or ""),
+                        )
+                        try:
+                            merged.tokens = int(first_reply.tokens or 0) + int(reply.tokens or 0)
+                            merged.duration_s = float(first_reply.duration_s or 0) + float(reply.duration_s or 0)
+                        except (TypeError, ValueError):
+                            pass
+                        reply = merged
+                        try:
+                            recheck = await executor.execute("bash", {"command": test_cmd, "timeout": 300}, agent_mode)
+                            gate_failed = not recheck.ok
+                        except Exception:  # noqa: BLE001 - unverified counts as failed
+                            gate_failed = True
 
     if gate_failed and not json_mode and not jsonl_mode:
         console.print("[yellow]Test gate: tests still fail after the auto-fix round.[/]")
@@ -616,6 +629,13 @@ def _default_windows_scripts_dir(executable: str | Path | None = None) -> Path:
     return parent / "Scripts"
 
 
+def _redacted_args(arguments: Any) -> Any:
+    try:
+        return json.loads(redact_secrets(json.dumps(arguments, ensure_ascii=False, default=str)))
+    except (TypeError, ValueError):
+        return redact_secrets(str(arguments))
+
+
 def install_windows_cmd_shim(scripts_dir: Path | None = None, *, remove_exe: bool = True) -> Path:
     """Create a `.cmd` launcher for Windows Application Control environments."""
     target_dir = scripts_dir or _default_windows_scripts_dir()
@@ -623,7 +643,13 @@ def install_windows_cmd_shim(scripts_dir: Path | None = None, *, remove_exe: boo
     cmd_path = target_dir / "rbit.cmd"
     # cmd.exe reads batch files in the OEM/ANSI code page, so a non-ASCII user name needs "mbcs".
     codec = "mbcs" if sys.platform == "win32" else "utf-8"
-    cmd_path.write_text(f'@echo off\r\n"{sys.executable}" -m rbit %*\r\n', encoding=codec, newline="")
+    body = f'@echo off\r\n"{sys.executable}" -m rbit %*\r\n'
+    try:
+        if body.encode(codec, errors="strict").decode(codec) != body:
+            raise UnicodeError("lossy")
+    except UnicodeError as exc:
+        raise OSError(f"the interpreter path {sys.executable!r} cannot be written to a .cmd file") from exc
+    cmd_path.write_text(body, encoding=codec, newline="")
     if remove_exe:
         exe_path = target_dir / "rbit.exe"
         if exe_path.exists():
@@ -687,8 +713,11 @@ async def _run_doctor(workspace: Path, *, fix_shim: bool = False) -> int:
     if sys.platform == "win32":
         scripts_dir = _default_windows_scripts_dir()
         if fix_shim:
-            shim = install_windows_cmd_shim(scripts_dir, remove_exe=True)
-            tbl.add_row("Windows Launcher", "FIXED", f"Created {shim} (App Control safe)")
+            try:
+                shim = install_windows_cmd_shim(scripts_dir, remove_exe=True)
+                tbl.add_row("Windows Launcher", "FIXED", f"Created {markup_escape(str(shim))} (App Control safe)")
+            except OSError as exc:
+                tbl.add_row("Windows Launcher", "FAIL", markup_escape(str(exc)))
         else:
             has_exe = (scripts_dir / "rbit.exe").exists()
             has_cmd = (scripts_dir / "rbit.cmd").exists()
@@ -5327,6 +5356,7 @@ def _run_serve(
                         "messages": sum(len(session.messages) for session in stored),
                         "tokens": sum(session.total_tokens for session in stored),
                         "cost_usd_today": round(sum(r.cost_usd for r in day_rows), 6),
+                        "cost_usd": round(sum(r.cost_usd for r in day_rows), 6),  # deprecated alias
                         "tool_calls": sum(
                             len(message.tool_calls) for session in stored for message in session.messages
                         ),

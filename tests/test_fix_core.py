@@ -1221,6 +1221,77 @@ async def test_headless_run_triggers_test_gate_fix_round(
     assert calls["n"] == 2
 
 
+
+@pytest.mark.asyncio
+async def test_headless_gate_exits_nonzero_when_fix_round_errors_and_keeps_stored_reply(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import argparse
+    from rbit.agent import AgentEngine
+    from rbit.cli import _run_headless
+    from rbit.models import ChatMessage, ToolCallRecord
+
+    (tmp_path / "pyproject.toml").write_text("[project]\n", encoding="utf-8")
+    (tmp_path / "calc.py").write_text("def add(a, b):\n    return a - b\n", encoding="utf-8")
+    (tmp_path / "test_calc.py").write_text(
+        "from calc import add\n\ndef test_add():\n    assert add(2, 2) == 4\n",
+        encoding="utf-8",
+    )
+
+    calls = {"n": 0}
+
+    async def fake_run_turn(self, session, user_msg, agent_mode, model_id, **kwargs):
+        calls["n"] += 1
+        if calls["n"] == 1:
+            return ChatMessage(
+                id="a1",
+                role="assistant",
+                content="edited calc.py",
+                agent=agent_mode,
+                model=model_id,
+                tool_calls=[
+                    ToolCallRecord(
+                        id="t1",
+                        name="edit",
+                        arguments={"filePath": "calc.py"},
+                        status="success",
+                    )
+                ],
+            )
+        raise RuntimeError("provider down")
+        return ChatMessage(
+            id="a2",
+            role="assistant",
+            content="fixed calc.py",
+            agent=agent_mode,
+            model=model_id,
+        )
+
+    monkeypatch.setattr(AgentEngine, "run_turn", fake_run_turn)
+    args = argparse.Namespace(
+        dir=str(tmp_path),
+        prompt="fix add",
+        stdin=False,
+        model=None,
+        agent="build",
+        session=None,
+        continue_last=False,
+        json=True,
+        output_format="text",
+        allow_outside=False,
+        readonly=False,
+        thinking=False,
+        effort=None,
+        fork=None,
+        title=None,
+        archived=False,
+    )
+    rc = await _run_headless(args)
+    # The fake fix round leaves calc.py broken, so the re-run gate fails and the exit code says so.
+    assert rc == 1
+    assert calls["n"] == 2
+
+
 def test_router_role_mapping_and_failover_candidates() -> None:
     from rbit.router import failover_candidates, route
 

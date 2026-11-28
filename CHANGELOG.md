@@ -35,7 +35,7 @@ All notable changes to rbit are documented here. The format follows
   re-runs the gate and exits 1); `--trace-log` wrote nested tool arguments unredacted; `soak --resume`
   without `--log-dir` started over (picks the latest checkpointed run); `doctor --fix-shim` crashed on a
   non-ASCII Windows user name; `sandbox policy` printed a traceback for refused workspaces; `/v1/usage`
-  `cost_usd` is today's only and is now named `cost_usd_today`.
+  `cost_usd` is today's only and is now also named `cost_usd_today` (old key kept as an alias). Review follow-ups: the gate exit code survives a failing fix round or re-check, and the stored message is no longer rewritten with merged tool calls.
 - Bug hunt, round 8 (TUI): the debounced session save at exit never ran (a thread worker started from
   `on_unmount` is cancelled first), losing the last ~1.2 s of edits; expanding a tool card or the
   reasoning line did not change its height, so the new lines stayed clipped; prompt history (F3) and

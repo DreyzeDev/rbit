@@ -3,8 +3,8 @@
 from __future__ import annotations
 
 import asyncio
-import logging
 import difflib
+import logging
 import os
 import platform
 import re
@@ -496,6 +496,7 @@ OptionList > .option-list--option-highlighted {
     margin-right: 1;
 }
 """
+
 
 
 logger = logging.getLogger("rbit.app")
@@ -3514,5 +3515,7 @@ class RbitApp(App[None]):
                     self._maybe_auto_compact(model_id)
             else:
                 self._maybe_auto_compact(model_id)
+            if len(session.messages) > 2 or not self.config_data.get("auto_title", True):
+                self._provisional_titles.pop(session.id, None)  # the stop-gap can no longer be replaced
             if self.config_data.get("auto_memory", True) and not getattr(self, "_auto_fix_round", False):
                 self._run_coro(self._auto_memory(session))
