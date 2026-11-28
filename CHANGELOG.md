@@ -29,6 +29,7 @@ All notable changes to rbit are documented here. The format follows
 
 ### Fixed
 
+- Bug hunt, round 12 (desktop + skills): a replaced backend's late `exit` event clobbered the new backend's state (orphaned process on quit); closing the last window on macOS killed the backend while the app lived on (dock reopen showed a dead app); a second launch still started a backend; double click / double Esc answered an approval twice and dequeued the next unseen; Stop did nothing when the abort request failed; the last NDJSON event without a trailing newline was dropped; Markdown emphasis rewrote code spans and link URLs; a "did not start" banner stayed after the backend came up; skill frontmatter treated `description: >` as the text, indented lines as keys, and one unreadable skill folder aborted loading.
 - Soak: a reply cut short by an engine guard/limit/provider error (any of the agent's own markers, anywhere in the text) is never counted as a success claim; the audit log keeps usage breakdown dicts under `*tokens` keys.
 - Bug hunt, round 11 (review of round 10 + sandbox): the audit redaction regex was quadratic (a 40 KB
   blob froze a turn for ~35 s) and tuple/set/Path/exception values bypassed redaction; soak redaction

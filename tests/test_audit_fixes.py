@@ -2069,3 +2069,13 @@ def test_plural_token_keys_only_exempt_numbers_and_error_replies_are_not_success
     assert "[1, 2]" in text and "eyJrealsecret" not in text and "abc123realsecret" not in text
     assert not _claims_success("**Budget guard:** spend reached. Done: partial fix")
     assert not _claims_success("**[Error]** provider failed\n\nDone")
+
+
+def test_skill_frontmatter_handles_block_scalars_and_loose_delimiters(tmp_path: Path) -> None:
+    from rbit.skills import _parse_frontmatter
+
+    meta, body = _parse_frontmatter("---\nname: x\ndescription: >\n  wraps over\n  two lines: see https://a.b\nmode: build\n---\nBody")
+    assert meta["description"] == "wraps over two lines: see https://a.b" and meta["mode"] == "build" and body == "Body"
+    meta, body = _parse_frontmatter("----\nname: x\n---\nBody")
+    assert meta == {} and body.startswith("----")
+    assert _parse_frontmatter("﻿---\nname: y\n---\nB")[0]["name"] == "y"

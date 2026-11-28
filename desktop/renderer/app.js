@@ -68,17 +68,19 @@ function esc(s) {
 
 // ---- Markdown (small, safe subset: everything is escaped first) ----
 function inline(text) {
+  // Code spans and link targets are parked first: emphasis rules must not rewrite them.
+  const parked = [];
+  const park = (html) => `\u0001${parked.push(html) - 1}\u0001`;
   let out = text;
-  out = out.replace(/`([^`\n]+)`/g, "<code>$1</code>");
+  out = out.replace(/`([^`\n]+)`/g, (_m, code) => park(`<code>${code}</code>`));
+  out = out.replace(/\[([^\]\n]+)\]\((https?:\/\/[^\s)]+)\)/g, (_m, label, url) =>
+    park(`<a href="${url}" target="_blank" rel="noopener noreferrer">${label}</a>`)
+  );
   out = out.replace(/\*\*([^*\n]+)\*\*/g, "<b>$1</b>");
   out = out.replace(/(^|[^*\w])\*([^*\s][^*\n]*?)\*(?![*\w])/g, "$1<i>$2</i>");
   out = out.replace(/(^|[^\w_])_([^_\s][^_\n]*?)_(?![\w_])/g, "$1<i>$2</i>");
-  // Only http(s) links; the text is already escaped, so it cannot carry markup.
-  out = out.replace(
-    /\[([^\]\n]+)\]\((https?:\/\/[^\s)]+)\)/g,
-    '<a href="$2" target="_blank" rel="noopener noreferrer">$1</a>'
-  );
-  return out;
+  // (Only http(s) links are parked above; the text is already escaped, so it cannot carry markup.)
+  return out.replace(/\u0001(\d+)\u0001/g, (_m, i) => parked[Number(i)]);
 }
 
 function md(text) {
@@ -340,7 +342,7 @@ function hideBanner() {
   bannerEl.textContent = "";
 }
 function setBackend(ok) {
-  if (ok === backendOk && (ok || !bannerEl.hidden)) return;
+  if (ok === backendOk && (ok ? bannerEl.hidden : !bannerEl.hidden)) return;
   backendOk = ok;
   if (ok) {
     hideBanner();
@@ -501,6 +503,7 @@ $("btn-workspace").onclick = async () => {
   setHome();
   updateWorkspaceCrumbs();
   if (!nextCfg.ready) showBanner("The backend did not start in the selected folder.", true);
+  else hideBanner();
   await refreshSessions();
   await refreshMetadata();
 };
@@ -511,9 +514,12 @@ async function abortTurn() {
     if (sessionId) {
       await api(`/v1/sessions/${encodeURIComponent(sessionId)}/abort`, { method: "POST" });
     }
-    turnAbort?.abort(); // also covers a turn whose session id has not arrived yet
     addNote("Turn aborted.", "notice");
-  } catch {}
+  } catch {
+    addNote("Could not reach the backend to stop the turn; detaching from it.", "notice error");
+  } finally {
+    turnAbort?.abort(); // always detach, and it also covers a turn whose session id has not arrived yet
+  }
 }
 stopBtn.onclick = abortTurn;
 
@@ -561,7 +567,8 @@ function nextApproval() {
 
 async function answerApproval(action) {
   const ev = approvalActive;
-  if (!ev) return;
+  if (!ev || ev.answered) return; // a double click / double Esc must not answer (and dequeue) twice
+  ev.answered = true;
   clearTimeout(approvalTimer);
   try {
     await api("/v1/approvals", {
@@ -618,8 +625,8 @@ async function send() {
     let buf = "";
     while (true) {
       const { done, value } = await reader.read();
-      if (done) break;
-      buf += decoder.decode(value, { stream: true });
+      // At EOF flush the decoder and terminate the last line: a final event without "\n" must not be lost.
+      buf += done ? decoder.decode() + "\n" : decoder.decode(value, { stream: true });
       let idx;
       while ((idx = buf.indexOf("\n")) >= 0) {
         const line = buf.slice(0, idx).trim();
@@ -675,6 +682,7 @@ async function send() {
             break;
         }
       }
+      if (done) break;
     }
   } catch (err) {
     if (err && err.name !== "AbortError" && String(err.message) !== "unauthorized") {

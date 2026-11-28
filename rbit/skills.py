@@ -16,10 +16,9 @@ MAX_SKILL_CHARS = 60_000
 
 def _parse_frontmatter(text: str) -> tuple[dict[str, str], str]:
     meta: dict[str, str] = {}
-    if not text.startswith("---"):
-        return meta, text
+    text = text.lstrip("\ufeff")
     lines = text.splitlines()
-    if len(lines) < 2:
+    if len(lines) < 2 or lines[0].strip() != "---":  # exactly `---`, not `----` or `---foo`
         return meta, text
     end = None
     for index in range(1, len(lines)):
@@ -28,11 +27,20 @@ def _parse_frontmatter(text: str) -> tuple[dict[str, str], str]:
             break
     if end is None:
         return meta, text
+    last_key = ""
     for line in lines[1:end]:
+        if line[:1] in (" ", "\t"):  # indented: a continuation of the previous value, never a new key
+            if last_key and line.strip():
+                meta[last_key] = (meta[last_key] + " " + line.strip()).strip()
+            continue
         if ":" not in line:
             continue
         key, value = line.split(":", 1)
-        meta[key.strip().lower()] = value.strip().strip("\"'")
+        value = value.strip()
+        last_key = key.strip().lower()
+        if value in (">", "|", ">-", "|-", ">+", "|+"):  # YAML block scalar: the text follows, indented
+            value = ""
+        meta[last_key] = value.strip("\"'")
     body = "\n".join(lines[end + 1 :]).strip("\n")
     return meta, body
 
@@ -62,15 +70,22 @@ def _collect(directory: Path, skills: dict[str, dict[str, str]], *, override: bo
     if not directory.is_dir():
         return
     seen: set[str] = set()
-    for entry in sorted(directory.iterdir()):
+    try:
+        entries = sorted(directory.iterdir())
+    except OSError:
+        return
+    for entry in entries:
         skill: dict[str, str] | None = None
         if entry.is_file() and entry.suffix.lower() == ".md":
             skill = _read_skill(entry)
         elif entry.is_dir():
-            nested = next(
-                (c for c in sorted(entry.iterdir()) if c.is_file() and c.name.lower() == "skill.md"),
-                None,
-            )
+            try:
+                nested = next(
+                    (c for c in sorted(entry.iterdir()) if c.is_file() and c.name.lower() == "skill.md"),
+                    None,
+                )
+            except OSError:
+                continue
             if nested is not None:
                 skill = _read_skill(nested)
         if skill is None:

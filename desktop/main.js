@@ -18,7 +18,8 @@ let backend = null;
 let backendReady = false;
 
 // Only the process that holds the lock may run; a second launch just focuses the first.
-if (!app.requestSingleInstanceLock()) {
+const GOT_LOCK = app.requestSingleInstanceLock();
+if (!GOT_LOCK) {
   app.quit();
 }
 
@@ -86,21 +87,26 @@ function startBackend() {
   const boot =
     "import sys, runpy; sys.path[:] = [p for p in sys.path if p not in ('', '.')]; " +
     "runpy.run_module('rbit.cli', run_name='__main__', alter_sys=True)";
-  backend = spawn(py, ["-c", boot, "serve", "--port", String(PORT), "-d", WORKSPACE], {
+  const child = spawn(py, ["-c", boot, "serve", "--port", String(PORT), "-d", WORKSPACE], {
     cwd: WORKSPACE,
     // RBIT_APPROVALS=1: every shell command asks the user first (the renderer shows the dialog).
     env: { ...process.env, PYTHONUNBUFFERED: "1", RBIT_SERVER_TOKEN: TOKEN, RBIT_APPROVALS: "1", RBIT_SHELL_SANDBOX: process.env.RBIT_SHELL_SANDBOX || "auto" },
     stdio: ["ignore", "pipe", "pipe"],
   });
-  backend.stderr.on("data", (d) => console.error("[rbit]", String(d)));
-  backend.on("error", (err) => {
+  backend = child;
+  child.stderr.on("data", (d) => console.error("[rbit]", String(d)));
+  // Handlers act only for the process that is still current: a replaced backend exiting late must
+  // not clobber the new one.
+  child.on("error", (err) => {
     console.error("[rbit] failed to start backend:", err.message);
-    backendReady = false;
+    if (backend === child) backendReady = false;
   });
-  backend.on("exit", (code, signal) => {
+  child.on("exit", (code, signal) => {
     console.error(`[rbit] backend exited (code=${code}, signal=${signal})`);
-    backend = null;
-    backendReady = false;
+    if (backend === child) {
+      backend = null;
+      backendReady = false;
+    }
   });
 }
 
@@ -200,6 +206,7 @@ app.on("second-instance", () => {
 });
 
 app.whenReady().then(async () => {
+  if (!GOT_LOCK) return;
   PORT = await choosePort(PREFERRED_PORT);
   startBackend();
   backendReady = await waitBackend();
@@ -210,8 +217,10 @@ app.whenReady().then(async () => {
 });
 
 app.on("window-all-closed", () => {
-  killBackend();
-  // macOS convention: keep the app alive until the user quits explicitly.
-  if (process.platform !== "darwin") app.quit();
+  // macOS convention: keep the app (and its backend) alive until the user quits explicitly.
+  if (process.platform !== "darwin") {
+    killBackend();
+    app.quit();
+  }
 });
 app.on("before-quit", killBackend);

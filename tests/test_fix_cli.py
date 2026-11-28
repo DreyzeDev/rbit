@@ -523,7 +523,7 @@ DESKTOP_BOOT = (
 
 def test_desktop_main_starts_the_backend_with_the_sys_path_bootstrap() -> None:
     main = (REPO_ROOT / "desktop" / "main.js").read_text(encoding="utf-8")
-    spawn_call = main[main.index("backend = spawn(") : main.index("backend.stderr.on")]
+    spawn_call = main[main.index("const child = spawn(") : main.index("child.stderr.on")]
     assert '"-m"' not in spawn_call  # `python -m` puts the workspace first on sys.path
     assert '"-c", boot, "serve"' in spawn_call
     assert "sys.path[:] = [p for p in sys.path if p not in ('', '.')]" in main
