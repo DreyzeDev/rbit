@@ -38,11 +38,21 @@ _PLURAL_TOKENS = re.compile(r"(?i)tokens")
 _HARD_SECRET = re.compile(r"(?i)api[_-]?key|secret|password|passwd|pwd")
 
 
-def _is_secret_key(name: str) -> bool:
-    """A field name that holds a credential. `tokens` (plural: usage counts, `max_tokens`) is not one."""
+def _is_numeric(value: Any) -> bool:
+    if isinstance(value, bool):
+        return False
+    if isinstance(value, (int, float)):
+        return True
+    return isinstance(value, (list, tuple)) and all(_is_numeric(v) for v in value)
+
+
+def _is_secret_key(name: str, value: Any = None) -> bool:
+    """A field name that holds a credential. Numbers under a plural `*tokens` key are usage counts."""
     if not _SECRET_KEY.search(name):
         return False
-    return bool(_HARD_SECRET.search(name)) or not _PLURAL_TOKENS.search(name)
+    if _HARD_SECRET.search(name):
+        return True
+    return not (_PLURAL_TOKENS.search(name) and _is_numeric(value))
 
 
 def redact(text: str) -> str:
@@ -69,7 +79,7 @@ def _clip(value: Any, limit: int = MAX_FIELD_CHARS, *, redacting: bool = False) 
     if isinstance(value, dict):
         out: dict[str, Any] = {}
         for k, v in value.items():
-            if redacting and v is not None and v != "" and _is_secret_key(str(k)):
+            if redacting and v is not None and v != "" and not isinstance(v, bool) and _is_secret_key(str(k), v):
                 out[str(k)] = "***REDACTED***"
             else:
                 out[str(k)] = _clip(v, limit, redacting=redacting)

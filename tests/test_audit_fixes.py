@@ -2057,3 +2057,15 @@ def test_audit_keeps_numeric_usage_values_under_token_keys(tmp_path: Path) -> No
     assert "123456" not in text and "884213" not in text
     from rbit.audit import redact
     assert "hunter2" not in redact("x" * 150 + "_password=hunter2")
+
+
+def test_plural_token_keys_only_exempt_numbers_and_error_replies_are_not_successes(tmp_path: Path) -> None:
+    from rbit.audit import AuditLog
+    from rbit.soak import _claims_success
+
+    log = AuditLog(tmp_path)
+    log.record("t", args={"tokens": [1, 2], "refresh_tokens": ["eyJrealsecret"], "tokens_x": "abc123realsecret"})
+    text = "".join(p.read_text() for p in (tmp_path / ".rbit" / "audit").glob("*.jsonl"))
+    assert "[1, 2]" in text and "eyJrealsecret" not in text and "abc123realsecret" not in text
+    assert not _claims_success("**Budget guard:** spend reached. Done: partial fix")
+    assert not _claims_success("**[Error]** provider failed\n\nDone")
