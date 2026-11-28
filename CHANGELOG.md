@@ -29,6 +29,16 @@ All notable changes to rbit are documented here. The format follows
 
 ### Fixed
 
+- Bug hunt, round 8 (TUI): the debounced session save at exit never ran (a thread worker started from
+  `on_unmount` is cancelled first), losing the last ~1.2 s of edits; expanding a tool card or the
+  reasoning line did not change its height, so the new lines stayed clipped; prompt history (F3) and
+  session search (ctrl+f) could not be driven from the keyboard (Enter did nothing / always hit 0); the
+  Todo dialog's `ctrl+d` never reached it (the focused Input eats it) — it is `f4` now; the inline diff
+  dropped removed `-- comment` / added `++i` lines and drifted its line numbers; LLM session titles
+  never replaced the first-prompt stop-gap; switching session left the previous session's undo history
+  live (`/undo` reverted another session's files); `p` on an edit prompt granted it and stored a junk
+  bash prefix; the model list jumped back to the top when discovery finished; "load older messages"
+  and `/pin` rebuilt the chat mid-turn, detaching the running tool cards.
 - Bug hunt, round 7 (tools): `(rm -rf /)`, `echo $(rm -rf ~)`, backticks and `bash -c '...'` slipped past the
   destructive-command guard (nested commands are now checked); `read_many_files` ignored `read` deny
   rules and `lsp rename`/browser screenshots/artifact writes ignored edit rules and Plan/`--readonly`

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 import difflib
 import os
 import platform
@@ -497,6 +498,8 @@ OptionList > .option-list--option-highlighted {
 """
 
 
+logger = logging.getLogger("rbit.app")
+
 class RbitApp(App[None]):
     """rbit — Next-Gen Full-Screen Terminal AI Coding Agent."""
 
@@ -557,6 +560,7 @@ class RbitApp(App[None]):
         self._busy_worker: Any = None
         self._queued_prompts: list[str] = []
         self._history_recalled: str | None = None
+        self._provisional_titles: dict[str, str] = {}  # session id -> the stop-gap title from its first prompt
         self._load_older_seq: int = 0
         self._auto_fix_round: bool = False
         set_locale(str(self.config_data.get("locale") or "auto"))
@@ -813,7 +817,12 @@ class RbitApp(App[None]):
         if self._save_timer is not None:
             self._save_timer.stop()
             self._save_timer = None
-            self._flush_save_session()
+            # Synchronously: a thread worker started from `on_unmount` is cancelled by Textual's
+            # shutdown before its body runs, so the last ~1.2 s of edits were never written.
+            try:
+                self.storage.save_session(self.session)
+            except Exception:  # noqa: BLE001 - quitting: nothing left to tell the user
+                logger.warning("could not save the session on exit", exc_info=True)
         self.storage.release_lock()
 
     @work
@@ -1082,6 +1091,8 @@ class RbitApp(App[None]):
             else:
                 self.executor.remember_permission(tool_name, detail)
             return True
+        if choice == "prefix" and tool_name not in ("bash", "shell"):
+            return True  # (not a command: allow once, store nothing)
         if choice == "prefix":
             prefix = self.executor._bash_prefix(detail)
             if prefix and prefix not in self.executor.allowed_bash_prefixes:
@@ -1623,6 +1634,11 @@ class RbitApp(App[None]):
         self._queued_prompt = None
         self.session = sess
         self.executor.session = sess
+        # Edits made in the previous session must not be undoable from this one (`/undo` reverted files
+        # that another session had changed, and posted the notice in the wrong chat).
+        self.executor.undo_stack.clear()
+        self.executor.redo_stack.clear()
+        self._turn_undo_mark = 0
         self.audit.bind_session(sess.id)
         self._history_window = 30
         self._has_inline_notices = False
@@ -1670,6 +1686,10 @@ class RbitApp(App[None]):
         scroll.pin_to_end()
 
     def _load_older(self) -> None:
+        if self.is_busy:
+            # a rebuild detaches the live streaming card and the running tool cards
+            self.notify(tr("agent_busy"), severity="warning")
+            return
         self._history_window += 30
         self._rebuild_chat_view()
         self.notify("Loaded older messages.", timeout=2.0)
@@ -1695,7 +1715,10 @@ class RbitApp(App[None]):
     async def _auto_title(self, session: Session, first_user_text: str) -> None:
         derived = " ".join(first_user_text.split())[:40] or "New Session"
         title = await self.engine.generate_title(first_user_text) or derived
+        if session.title not in ("New Session", "Новая сессия") and session.title != self._provisional_titles.get(session.id):
+            return  # the user renamed it meanwhile
         session.title = title
+        self._provisional_titles.pop(session.id, None)
         self.storage.save_session(session)
         self._sync_ui()
 
@@ -1932,6 +1955,9 @@ class RbitApp(App[None]):
             inp.focus()
 
     def _cmd_pin(self) -> None:
+        if self.is_busy:
+            self.notify(tr("agent_busy"), severity="warning")
+            return
         for msg in reversed(self.session.messages):
             if msg.role == "assistant":
                 msg.pinned = not msg.pinned
@@ -3229,7 +3255,10 @@ class RbitApp(App[None]):
                 continue
 
         if len(self.session.messages) == 0 and self.session.title in ("New Session", "Новая сессия"):
-            self.session.title = raw_text[:44]
+            # a stop-gap title (whitespace squeezed: a multi-line prompt must not break the header); the LLM
+            # title replaces it at the end of the turn while it is still this and was not renamed
+            self.session.title = " ".join(raw_text.split())[:44] or self.session.title
+            self._provisional_titles[self.session.id] = self.session.title
 
         user_msg = ChatMessage(
             id=short_id(),
@@ -3474,9 +3503,9 @@ class RbitApp(App[None]):
                 self._post_notice("\n".join(lines))
             if queued:
                 self.call_after_refresh(self._submit_prompt, queued)
-            elif self.config_data.get("auto_title", True) and len(session.messages) <= 2 and session.title in (
-                "New Session",
-                "Новая сессия",
+            elif self.config_data.get("auto_title", True) and len(session.messages) <= 2 and (
+                session.title in ("New Session", "Новая сессия")
+                or session.title == self._provisional_titles.get(session.id)  # (it was set by the first prompt, so it was never "New Session" any more)
             ):
                 first_user = next((m.content for m in session.messages if m.role == "user"), "")
                 if first_user and not first_user.startswith(("/", "!")):

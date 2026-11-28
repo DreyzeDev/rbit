@@ -180,6 +180,21 @@ class PromptHistoryModal(ModalScreen[str | None]):
             self._query = event.value
             self._refresh_list()
 
+    @on(Input.Submitted, "#history-filter")
+    def _on_history_enter(self) -> None:
+        """Enter in the filter picks the highlighted prompt (the footer says so)."""
+        ol = self.query_one("#history-list", OptionList)
+        if ol.highlighted is not None:
+            full = self._prompts.get(ol.get_option_at_index(ol.highlighted).id or "")
+            if full is not None:
+                self.dismiss(full)
+
+    def key_down(self) -> None:
+        self.query_one("#history-list", OptionList).action_cursor_down()
+
+    def key_up(self) -> None:
+        self.query_one("#history-list", OptionList).action_cursor_up()
+
     def on_option_list_option_selected(self, event: OptionList.OptionSelected) -> None:
         full = self._prompts.get(event.option_id or "")
         if full is not None:
@@ -391,7 +406,22 @@ class ModelSelectorModal(ModalScreen[str | None]):
                 query = self.query_one("#model-search", Input).value
             except Exception:
                 pass
+            # keep the user's place: `_populate` rebuilds the list and used to snap the highlight back to
+            # the first row, so Enter right after the discovery picked the wrong model
+            keep_id = ""
+            try:
+                olist = self.query_one("#model-list", OptionList)
+                if olist.highlighted is not None:
+                    keep_id = olist.get_option_at_index(olist.highlighted).id or ""
+            except Exception:  # noqa: BLE001 - nothing highlighted yet
+                pass
             self._populate(query)
+            if keep_id:
+                try:
+                    olist = self.query_one("#model-list", OptionList)
+                    olist.highlighted = olist.get_option_index(keep_id)
+                except Exception:  # noqa: BLE001 - the option is gone (filtered out)
+                    pass
 
     def compose(self) -> ComposeResult:
         with Vertical(classes="oc-modal"):
@@ -714,7 +744,9 @@ class TodoManagerModal(ModalScreen[list[TodoItem] | None]):
 
     BINDINGS = [
         Binding("escape", "save_and_close", "Done"),
-        Binding("ctrl+d", "delete_task", "Delete"),
+        # (ctrl+d alone never fired: the focused new-task Input binds it to "delete right", and a
+        # focused widget's bindings win over the screen's)
+        Binding("f4,ctrl+d", "delete_task", "Delete"),
         Binding("ctrl+p", "cycle_prio", "Priority"),
     ]
 
@@ -729,7 +761,7 @@ class TodoManagerModal(ModalScreen[list[TodoItem] | None]):
             yield Static(_modal_header("Todos"), classes="oc-modal-header")
             yield Input(placeholder="Add new task and press Enter...", id="todo-new-input", classes="oc-modal-search")
             yield OptionList(id="todo-modal-list", classes="oc-modal-list")
-            yield Label("enter toggle · ctrl+p priority · ctrl+d delete · esc save", classes="oc-modal-foot")
+            yield Label("enter toggle · ctrl+p priority · f4 delete · esc save", classes="oc-modal-foot")
 
     def on_mount(self) -> None:
         self._refresh_list()
@@ -893,6 +925,12 @@ class SearchResultsModal(ModalScreen[str | None]):
     def _on_query(self, event: Input.Changed) -> None:
         self._run_search(event.value)
 
+    def key_down(self) -> None:
+        self.query_one("#search-session-list", OptionList).action_cursor_down()
+
+    def key_up(self) -> None:
+        self.query_one("#search-session-list", OptionList).action_cursor_up()
+
     @on(Input.Submitted, "#search-session-input")
     def _on_submit(self) -> None:
         olist = self.query_one("#search-session-list", OptionList)
@@ -972,7 +1010,9 @@ class PermissionModal(ModalScreen[str]):
             self.dismiss("always")
 
     def action_allow_prefix(self) -> None:
-        if self._armed:
+        # "always allow this command's prefix" only makes sense for a shell command: on an edit/write
+        # prompt `p` used to grant the action AND store a junk bash prefix such as "src/a.py (+3"
+        if self._armed and self.command.strip():
             self.dismiss("prefix")
 
     def action_deny(self) -> None:

@@ -1883,3 +1883,97 @@ def test_bash_sandbox_does_not_mistake_urls_for_drive_paths(tmp_path: Path) -> N
     assert ex._sandbox_violation("curl https://example.com/x") is None  # was 's://example.com/x'
     assert ex._sandbox_violation("git clone https://github.com/a/b") is None
     assert ex._sandbox_violation("type C:/Windows/system.ini") is not None
+
+
+# --- TUI round 2 ----------------------------------------------------------------------------
+
+
+def test_inline_diff_keeps_lines_that_start_with_double_dashes() -> None:
+    from rbit.widgets import _render_unified_diff
+
+    diff = "--- a/q.sql\n+++ b/q.sql\n@@ -1,3 +1,3 @@\n keep\n--- TODO\n+++ done\n tail\n\\ No newline at end of file\n"
+    text = _render_unified_diff(diff).plain
+    assert "- -- TODO" in text and "+ ++ done" in text  # a removed `-- TODO` and an added `++ done` are real lines
+    assert "No newline" not in text and text.count("keep") == 1 and "   2 " in text.split("\n")[1]  # (numbering did not drift)
+
+
+@pytest.mark.asyncio
+async def test_history_and_search_modals_work_from_the_keyboard(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+
+    from rbit.modals import PromptHistoryModal, SearchResultsModal
+    from rbit.app import RbitApp
+    from rbit.models import ChatMessage, short_id
+
+    monkeypatch.setenv("HOME", str(tmp_path))
+    app = RbitApp(workspace=tmp_path)
+    chosen: list[object] = []
+    async with app.run_test(size=(100, 30)) as pilot:
+        await pilot.pause()
+        app.push_screen(PromptHistoryModal(["first prompt", "second prompt", "third prompt"]), chosen.append)
+        await pilot.pause()
+        await pilot.press("down", "enter")  # F3, then the second entry, with the keyboard only
+        await pilot.pause()
+        assert chosen == ["second prompt"]  # Enter used to do nothing
+
+        app.session.messages = [ChatMessage(id=short_id(), role="user", content=f"needle {i}") for i in range(3)]
+        app.push_screen(SearchResultsModal(app.session, "needle"), chosen.append)
+        await pilot.pause()
+        await pilot.press("down", "enter")
+        await pilot.pause()
+        assert len(chosen) == 2 and chosen[1] == app.session.messages[1].id  # the second hit, not always the first
+
+
+@pytest.mark.asyncio
+async def test_todo_delete_works_with_the_input_focused_and_prefix_is_for_commands(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from rbit.app import RbitApp
+    from rbit.models import TodoItem
+    from rbit.modals import PermissionModal
+
+    monkeypatch.setenv("HOME", str(tmp_path))
+    app = RbitApp(workspace=tmp_path)
+    async with app.run_test(size=(100, 30)) as pilot:
+        await pilot.pause()
+        app.session.todos = [TodoItem(id="t1", content="one"), TodoItem(id="t2", content="two")]
+        await pilot.press("ctrl+o")
+        await pilot.pause()
+        await pilot.press("down", "f4")  # ctrl+d is eaten by the focused Input ("delete right")
+        await pilot.pause()
+        modal = app.screen
+        assert len(modal.todos) == 1  # type: ignore[attr-defined]
+        await pilot.press("escape")
+        await pilot.pause()
+
+        results: list[str] = []
+        app.push_screen(PermissionModal("edit", "src/a.py (+3 -1)", command=""), results.append)
+        await pilot.pause()
+        await asyncio.sleep(0.8)  # the arming delay
+        await pilot.press("p")  # a file edit has no command prefix: 'p' must do nothing
+        await pilot.pause()
+        assert results == []
+        await pilot.press("y")
+        await pilot.pause()
+        assert results == ["once"]
+
+
+@pytest.mark.asyncio
+async def test_switching_sessions_clears_undo_and_the_last_edits_are_saved_on_exit(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from rbit.app import RbitApp
+    from rbit.models import Session as Sess
+
+    monkeypatch.setenv("HOME", str(tmp_path))
+    app = RbitApp(workspace=tmp_path)
+    async with app.run_test(size=(100, 30)) as pilot:
+        await pilot.pause()
+        (tmp_path / "foo.py").write_text("a\n", encoding="utf-8")
+        await app.executor.execute("write", {"filePath": "foo.py", "content": "b\n"}, "build")
+        assert app.executor.undo_stack
+        app._load_session_into_ui(Sess())
+        assert not app.executor.undo_stack and not app.executor.redo_stack  # /undo cannot touch the old session's files
+        app.session.title = "edited just before quitting"
+        app.storage.save_session(app.session)
+        app.session.todos = []
+        app.session.title = "edited just before quitting 2"
+        app._save_timer = app.set_timer(60, lambda: None)  # a debounced save still pending at exit
+        session_id = app.session.id
+    saved = StorageManager(tmp_path).find_session(session_id)
+    assert saved is not None and saved.title == "edited just before quitting 2"  # the pending save ran synchronously

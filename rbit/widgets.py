@@ -269,7 +269,7 @@ class ThinkingIndicator(Static):
     def set_reasoning(self, text: str) -> None:
         self._reasoning = text
         if self._expanded:
-            self.refresh()
+            self.refresh(layout=True)
 
     @property
     def has_reasoning(self) -> bool:
@@ -285,13 +285,13 @@ class ThinkingIndicator(Static):
         self._active = False
         self._elapsed = time.monotonic() - self._started
         self._expanded = False
-        self.refresh()
+        self.refresh(layout=True)
 
     def toggle(self) -> None:
         if not self.has_reasoning:
             return
         self._expanded = not self._expanded
-        self.refresh()
+        self.refresh(layout=True)  # its height changes with it: a plain repaint left the new lines clipped
 
     def on_click(self, _event: events.Click) -> None:
         self.toggle()
@@ -463,10 +463,14 @@ def _render_unified_diff(diff_text: str) -> Text:
     shown = 0
     add_style = "#d4f7dc on #13261a"
     del_style = "#f7ccd0 on #2b1418"
+    in_hunk = False
     for raw in lines:
-        if raw.startswith("---") or raw.startswith("+++"):
-            continue
+        if not in_hunk and (raw.startswith("---") or raw.startswith("+++")):
+            continue  # the file header; inside a hunk a removed `-- comment` also starts with "---"
+        if raw.startswith("\\"):
+            continue  # "\ No newline at end of file" is a marker, not a context line
         if raw.startswith("@@"):
+            in_hunk = True
             try:
                 seg = raw.split("@@")[1].strip().split()
                 old_ln = abs(int(seg[0].split(",")[0]))
@@ -520,7 +524,7 @@ def _append_counts(target: Text, summary: str, base_style: str = "#808080") -> N
 class ToolCallCard(Static):
     """Inline tool call renderer (→ Read, ✱ Glob/Grep, ↗ WebFetch, ← Write/Edit/MultiEdit + diff, $ Bash, # Todos)."""
 
-    expanded: reactive[bool] = reactive(False)
+    expanded: reactive[bool] = reactive(False, layout=True)  # (height: auto: expanding must re-layout)
 
     class StopRequested(Message):
         """Posted when the user asks to stop a background bash process from its card."""
