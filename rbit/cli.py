@@ -457,6 +457,9 @@ async def _run_headless(args: argparse.Namespace) -> int:
                     except Exception as exc:  # noqa: BLE001 - keep initial reply if fix round fails
                         if not json_mode and not jsonl_mode:
                             console.print(f"[yellow]Test gate auto-fix failed:[/] {markup_escape(str(exc))}")
+                        if session.messages and session.messages[-1] is fix_msg:
+                            session.messages.pop()  # no reply to it: keep roles alternating
+                            storage.save_session(session)
                     if fix_ran:
                         # Report the whole run, not just the fix round — on a copy, so the stored
                         # session message is not rewritten.
@@ -494,7 +497,7 @@ async def _run_headless(args: argparse.Namespace) -> int:
         _jsonl(
             {
                 "event": "done",
-                "ok": True,
+                "ok": not gate_failed,
                 "session_id": session.id,
                 "duration_s": reply.duration_s,
                 "tokens": reply.tokens,
@@ -510,6 +513,8 @@ async def _run_headless(args: argparse.Namespace) -> int:
             "content": reply.content,
             "tool_calls": [tc.to_dict() for tc in reply.tool_calls],
         }
+        if gate_failed:
+            out["test_gate_failed"] = True
         if reasoning_parts:
             out["reasoning"] = "".join(reasoning_parts)
         sys.stdout.write(json.dumps(out, ensure_ascii=False, indent=2) + "\n")

@@ -50,6 +50,11 @@ class SoakTraceWriter:
         for k, v in fields.items():
             if isinstance(v, str):
                 payload[k] = redact_secrets(v)
+            elif isinstance(v, (dict, list)):
+                try:  # nested values (tool arguments) can hold secrets too
+                    payload[k] = json.loads(redact_secrets(json.dumps(v, ensure_ascii=False, default=str)))
+                except (TypeError, ValueError):
+                    payload[k] = redact_secrets(str(v))
             else:
                 payload[k] = v
         line = json.dumps(payload, ensure_ascii=False, default=str)
