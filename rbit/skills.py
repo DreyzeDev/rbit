@@ -28,9 +28,10 @@ def _parse_frontmatter(text: str) -> tuple[dict[str, str], str]:
     if end is None:
         return meta, text
     last_key = ""
+    block_keys: set[str] = set()  # keys whose value is a YAML block scalar (`>` / `|`)
     for line in lines[1:end]:
         if line[:1] in (" ", "\t"):  # indented: a continuation of the previous value, never a new key
-            if last_key and line.strip():
+            if last_key and line.strip() and last_key in block_keys and not line.strip().startswith("- "):
                 meta[last_key] = (meta[last_key] + " " + line.strip()).strip()
             continue
         if ":" not in line:
@@ -42,6 +43,7 @@ def _parse_frontmatter(text: str) -> tuple[dict[str, str], str]:
         last_key = key.strip().lower()
         if value in (">", "|", ">-", "|-", ">+", "|+"):  # YAML block scalar: the text follows, indented
             value = ""
+            block_keys.add(last_key)
         meta[last_key] = value.strip("\"'")
     body = "\n".join(lines[end + 1 :]).strip("\n")
     return meta, body

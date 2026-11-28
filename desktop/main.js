@@ -99,7 +99,10 @@ function startBackend() {
   // not clobber the new one.
   child.on("error", (err) => {
     console.error("[rbit] failed to start backend:", err.message);
-    if (backend === child) backendReady = false;
+    if (backend === child) {
+      backend = null; // no `exit` follows a failed spawn
+      backendReady = false;
+    }
   });
   child.on("exit", (code, signal) => {
     console.error(`[rbit] backend exited (code=${code}, signal=${signal})`);
@@ -217,11 +220,17 @@ app.whenReady().then(async () => {
     reopening = true; // two quick dock clicks must open one window
     try {
       if (!backend) {
-        PORT = await choosePort(PREFERRED_PORT); // the old port may have been taken meanwhile
-        startBackend(); // it crashed while no window was open
-        backendReady = await waitBackend();
+        try {
+          PORT = await choosePort(PREFERRED_PORT); // the old port may have been taken meanwhile
+          if (quitting) return;
+          startBackend(); // it crashed while no window was open
+          backendReady = await waitBackend();
+        } catch (err) {
+          console.error("[rbit] could not restart the backend:", err && err.message);
+          backendReady = false;
+        }
       }
-      if (BrowserWindow.getAllWindows().length === 0) createWindow();
+      if (!quitting && BrowserWindow.getAllWindows().length === 0) createWindow();
     } finally {
       reopening = false;
     }
@@ -235,4 +244,8 @@ app.on("window-all-closed", () => {
     app.quit();
   }
 });
-app.on("before-quit", killBackend);
+let quitting = false;
+app.on("before-quit", () => {
+  quitting = true;
+  killBackend();
+});
