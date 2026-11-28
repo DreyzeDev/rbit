@@ -4121,6 +4121,11 @@ def _run_migrate(workspace: Path, dry_run: bool) -> int:
 
     console = Console()
     result = migrate_config(workspace, dry_run=dry_run)
+    for note in result.notes:
+        console.print(f"  [#808080]note: {markup_escape(note)}[/]")
+    if result.error:
+        console.print(f"[red]{markup_escape(result.error)}[/]")
+        return 1
     if not result.changes:
         console.print(result.summary())
         return 0

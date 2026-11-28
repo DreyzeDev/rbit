@@ -17,6 +17,7 @@ import shutil
 import stat
 import subprocess
 import tempfile
+import uuid
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
@@ -141,6 +142,26 @@ def _ignore_links_and_git(directory: str, names: list[str]) -> list[str]:
     return [n for n in names if n == ".git" or _is_link_like(Path(directory) / n)]
 
 
+def _swap_dir(stage: Path, target: Path) -> None:
+    """Puts the fully built `stage` in place of `target`: the old copy is moved aside first and
+    restored if the swap fails, so a failed install never leaves the user with nothing. (Deleting
+    `target` before copying destroyed the install when the source was the installed copy itself, or
+    when the copy failed half-way.)"""
+    old = target.with_name(f".{target.name}.rbit-old-{uuid.uuid4().hex[:8]}")
+    moved = False
+    try:
+        if target.exists():
+            os.replace(target, old)
+            moved = True
+        os.replace(stage, target)
+    except OSError:
+        if moved and not target.exists():
+            os.replace(old, target)  # put the previous version back
+        raise
+    if moved:
+        _rmtree(old)
+
+
 def _name_from_source(source: str) -> str:
     tail = re.split(r"[/:\\]", source.rstrip("/\\"))[-1]
     return re.sub(r"\.git$", "", tail)
@@ -223,7 +244,8 @@ def install_skill(
         target_dir = skills_dir / skill_name
         if target_dir.resolve().parent != skills_dir.resolve():
             raise InstallError(f"invalid skill name `{skill_name}`")
-        if target_dir.exists():
+        replaced = target_dir.exists()
+        if replaced:
             existing = target_dir / "SKILL.md"
             changed = existing.is_file() and _digest(existing) != _digest(entry)
             if changed and not force:
@@ -231,22 +253,26 @@ def install_skill(
                     f"skill `{skill_name}` already exists and differs from the source; "
                     "re-run with force to replace it"
                 )
-            replaced = True
-            _rmtree(target_dir)
-        else:
-            replaced = False
-        target_dir.mkdir(parents=True, exist_ok=True)
-        # Copy the skill file plus any sibling references, but nothing executable.
-        shutil.copy2(entry, target_dir / "SKILL.md")
-        for sibling in entry.parent.iterdir():
-            if sibling == entry or sibling == target_dir:
-                continue
-            if _is_link_like(sibling):
-                continue
-            if sibling.is_dir() and (sibling.name in {"assets", "references", "templates"}):
-                shutil.copytree(
-                    sibling, target_dir / sibling.name, dirs_exist_ok=True, ignore=_ignore_links_and_git
-                )
+        # Build the new copy NEXT TO the target first, then swap it in.
+        stage = skills_dir / f".{skill_name}.rbit-stage-{uuid.uuid4().hex[:8]}"
+        try:
+            stage.mkdir(parents=True)
+            # Copy the skill file plus any sibling references, but nothing executable.
+            shutil.copy2(entry, stage / "SKILL.md")
+            for sibling in entry.parent.iterdir():
+                if sibling == entry or sibling == target_dir or sibling == stage:
+                    continue
+                if _is_link_like(sibling):
+                    continue
+                if sibling.is_dir() and (sibling.name in {"assets", "references", "templates"}):
+                    shutil.copytree(
+                        sibling, stage / sibling.name, dirs_exist_ok=True, ignore=_ignore_links_and_git
+                    )
+            _swap_dir(stage, target_dir)
+        except (OSError, shutil.Error) as exc:
+            if stage.exists():
+                _rmtree(stage)
+            raise InstallError(f"installing skill `{skill_name}` failed: {exc}") from exc
         write_origin(skills_dir, skill_name, source, "skill", _digest(target_dir / "SKILL.md"))
     return InstallResult(skill_name, target_dir, source, "skill", replaced)
 
@@ -327,9 +353,14 @@ def install_plugin(
             raise InstallError(
                 f"plugin `{name}` is already installed; re-run with force to replace it"
             )
-        if replaced:
-            _rmtree(target_dir)
-        shutil.copytree(root, target_dir, dirs_exist_ok=True, ignore=_ignore_links_and_git)
+        stage = plugins_dir / f".{name}.rbit-stage-{uuid.uuid4().hex[:8]}"
+        try:
+            shutil.copytree(root, stage, ignore=_ignore_links_and_git)  # (a replace keeps the old one until this is whole)
+            _swap_dir(stage, target_dir)
+        except (OSError, shutil.Error) as exc:
+            if stage.exists():
+                _rmtree(stage)
+            raise InstallError(f"installing plugin `{name}` failed: {exc}") from exc
         write_origin(plugins_dir, name, source, "plugin", _plugin_manifest_digest(target_dir))
     if approve:
         _set_plugin_enabled(workspace, name, True)

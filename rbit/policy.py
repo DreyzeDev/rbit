@@ -18,6 +18,7 @@ Three related decisions live here because they all answer the same question —
 from __future__ import annotations
 
 import asyncio
+import inspect
 import math
 import re
 from dataclasses import dataclass, field
@@ -97,11 +98,12 @@ class HookPolicy:
         }
 
 
-def _clip_context(context: dict[str, Any], limit: int) -> dict[str, Any]:
-    """Keeps a hook's output bounded without touching keys the engine needs."""
+def _clip_context(context: dict[str, Any], limit: int, only: Any = None) -> dict[str, Any]:
+    """Keeps a hook's output bounded. `only` limits the clipping to the keys the hook returned: the
+    values it did not touch (a long tool output, file content, the prompt) must reach the engine whole."""
     clipped: dict[str, Any] = {}
     for key, value in context.items():
-        if isinstance(value, str) and len(value) > limit:
+        if isinstance(value, str) and len(value) > limit and (only is None or key in only):
             clipped[key] = value[:limit] + f"… [truncated by hook policy at {limit}]"
         else:
             clipped[key] = value
@@ -123,13 +125,18 @@ async def run_hook_safely(
 
     policy.note_call(name)
     try:
-        result = callback(context)
-        if hasattr(result, "__await__"):
-            result = await asyncio.wait_for(result, timeout=policy.timeout)
+        if inspect.iscoroutinefunction(callback):
+            result = await asyncio.wait_for(callback(context), timeout=policy.timeout)
+        else:
+            # A synchronous hook must not freeze the event loop: run it on a worker thread, under the
+            # same timeout (a hung thread cannot be killed, but nothing waits for it any more).
+            result = await asyncio.wait_for(asyncio.to_thread(callback, context), timeout=policy.timeout)
+            if hasattr(result, "__await__"):
+                result = await asyncio.wait_for(result, timeout=policy.timeout)
         if isinstance(result, dict):
             merged = dict(context)
             merged.update(result)
-            return _clip_context(merged, policy.max_output_chars)
+            return _clip_context(merged, policy.max_output_chars, only=result.keys())
     except asyncio.TimeoutError:
         policy.note_failure(name)
         if on_failure is not None:
@@ -160,9 +167,16 @@ _READ_HINTS = re.compile(
 #: Never auto-approved: names that can destroy data or take over a system.
 _DESTRUCTIVE_HINTS = re.compile(
     _SEP + r"(delete|drop|truncate|destroy|purge|wipe|revoke|terminate|kill|"
-    r"reset|overwrite|force|exec|shell|sudo|deploy|rm)" + _END,
+    r"reset|overwrite|force|exec|execute|eval|shell|bash|powershell|command|cmd|sudo|deploy|rm)" + _END,
     re.IGNORECASE,
 )
+
+_CAMEL_BOUNDARY = re.compile(r"(?<=[a-z0-9])(?=[A-Z])")
+
+
+def _words(label: str) -> str:
+    """`deleteRepo` -> `delete_repo`: the hint patterns need a separator between words."""
+    return _CAMEL_BOUNDARY.sub("_", label)
 
 
 def classify_mcp_tool(tool: Any, name: str = "") -> str:
@@ -189,6 +203,7 @@ def classify_mcp_tool(tool: Any, name: str = "") -> str:
         return "destructive"
     if annotations.get("readOnlyHint") is True:
         return "read"
+    label = _words(label)
     if _DESTRUCTIVE_HINTS.search(label):
         return "destructive"
     if _WRITE_HINTS.search(label):
@@ -315,7 +330,11 @@ def pick_candidate(
     usable = [
         c
         for c in candidates
-        if c.tools and (not required_context or not c.context_window or c.context_window >= required_context)
+        if c.tools
+        and (not required_context or not c.context_window or c.context_window >= required_context)
+        # an agent turn needs room for tool schemas + the file + the reply: whatever the policy, a
+        # model below MIN_AGENT_CONTEXT is unusable (a "cheapest" pick used to be an 8k model)
+        and not (c.context_window and c.context_window < MIN_AGENT_CONTEXT)
     ]
     if max_cost_per_1k is not None:
         affordable = [c for c in usable if c.cost_per_1k <= max_cost_per_1k]
@@ -332,6 +351,8 @@ def pick_candidate(
         return cheapest, f"cheapest capable model (${cheapest.cost_per_1k:.4f}/1k)"
     if policy == "best_value":
         best = max(usable, key=lambda c: c.score_value(required_context))
+        if best.score_value(required_context) == float("-inf"):
+            return None, "no capable model available"
         return best, f"best quality per dollar (${best.cost_per_1k:.4f}/1k, {best.context_window:,} ctx)"
     # balanced: prefer cheap but not the rock bottom if it has a tiny context.
     ranked = sorted(usable, key=lambda c: (c.context_window >= 32_000, -c.cost_per_1k), reverse=True)

@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 import os
 import tempfile
 from pathlib import Path
@@ -193,36 +194,58 @@ def split_config(raw: dict[str, Any], trusted: dict[str, str]) -> tuple[dict[str
     return clean, sorted(untrusted)
 
 
+_INVISIBLE = re.compile("[\x00-\x08\x0b-\x1f\x7f-\x9f\u200b-\u200f\u202a-\u202e\u2060-\u2064\u2066-\u2069\ufeff]")
+#: How much of a value `rbit trust` prints before it says so; a truncated value must never look complete.
+MAX_SHOWN_CHARS = 4000
+
+
+def _shown(value: Any) -> str:
+    """Text for the trust prompt: the WHOLE value, with control, ANSI-escape, carriage-return and
+    bidi/zero-width characters made visible (they could overwrite or reorder what the user reads)."""
+    text = value if isinstance(value, str) else json.dumps(value, ensure_ascii=False)
+    text = _INVISIBLE.sub(lambda m: f"\\u{ord(m.group()):04x}", text.replace("\n", "\\n"))
+    if len(text) > MAX_SHOWN_CHARS:
+        hidden = len(text) - MAX_SHOWN_CHARS
+        text = text[:MAX_SHOWN_CHARS] + f" … [TRUNCATED, {hidden} more characters not shown: read .rbit/config.json before trusting]"
+    return text
+
+
 def describe(key: str, value: Any) -> str:
-    """One readable line for `rbit trust`: what the setting would do."""
+    """One readable line for `rbit trust`: what the setting would do. Never shortens the value
+    silently: trust covers the whole value, so the user must be able to see all of it."""
     if key in ("mcp", "mcp_servers") and isinstance(value, dict):
         parts = []
         for name, entry in value.items():
             if isinstance(entry, dict):
-                target = entry.get("url") or " ".join(map(str, entry.get("command") or [])) or "?"
-                parts.append(f"{name} -> {target}{_mcp_reach(entry)}")
+                command = entry.get("command")
+                if isinstance(command, str):
+                    command_text = command  # (joining a string's characters printed "n p x")
+                else:
+                    command_text = " ".join(map(str, command or []))
+                target = entry.get("url") or command_text or "?"
+                parts.append(f"{_shown(str(name))} -> {_shown(str(target))}{_mcp_reach(entry)}")
             else:
-                parts.append(f"{name} -> {entry}")
+                parts.append(f"{_shown(str(name))} -> {_shown(str(entry))}")
         return "starts MCP servers: " + "; ".join(parts)
     if key == "plugins":
-        return "imports and runs plugin code: " + ", ".join(map(str, value if isinstance(value, list) else [value]))
+        return "imports and runs plugin code: " + _shown(", ".join(map(str, value if isinstance(value, list) else [value])))
     if key == "lsp":
-        return "starts language servers: " + json.dumps(value, ensure_ascii=False)[:160]
+        return "starts language servers: " + _shown(value)
     if key == "hooks":
-        return "runs hook commands: " + json.dumps(value, ensure_ascii=False)[:160]
+        return "runs hook commands: " + _shown(value)
     if key == "formatter":
-        return "runs formatter commands after file writes: " + json.dumps(value, ensure_ascii=False)[:160]
+        return "runs formatter commands after file writes: " + _shown(value)
     if key == "instructions":
-        return "adds these files/URLs to the system prompt (sent to the model): " + json.dumps(value, ensure_ascii=False)[:160]
+        return "adds these files/URLs to the system prompt (sent to the model): " + _shown(value)
     if key == "api_base":
-        return f"sends your API key to {value}"
+        return f"sends your API key to {_shown(str(value))}"
     if key == "permission_mode":
-        return f"sets the permission mode to {value!r} (fewer confirmations)"
+        return f"sets the permission mode to {_shown(str(value))} (fewer confirmations)"
     if key in ("permissions", "permission", "agents"):
-        return "adds allow rules (actions that no longer ask): " + json.dumps(_allow_rules_only(key, value), ensure_ascii=False)[:160]
+        return "adds allow rules (actions that no longer ask): " + _shown(_allow_rules_only(key, value))
     if key == PROFILES_KEY:
-        return "profile overlays with risky settings: " + json.dumps(value, ensure_ascii=False)[:160]
-    return f"sets {key} = " + json.dumps(value, ensure_ascii=False)[:120]
+        return "profile overlays with risky settings: " + _shown(value)
+    return f"sets {key} = " + _shown(value)
 
 
 def _mcp_reach(entry: dict[str, Any]) -> str:
@@ -233,19 +256,19 @@ def _mcp_reach(entry: dict[str, Any]) -> str:
     """
     notes: list[str] = []
     if entry.get("cwd"):
-        notes.append(f"starts in {entry['cwd']}")
+        notes.append(f"starts in {_shown(str(entry['cwd']))}")
     box = entry.get("sandbox")
     if isinstance(box, dict):
         if box.get("network") is True:
             notes.append("NETWORK allowed")
         for field_name, label in (("read", "reads"), ("write", "WRITES")):
             if isinstance(box.get(field_name), list) and box[field_name]:
-                notes.append(f"{label} {', '.join(map(str, box[field_name]))}")
+                notes.append(f"{label} {_shown(', '.join(map(str, box[field_name])))}")
         if isinstance(box.get("env"), list) and box["env"]:
-            notes.append("receives your variables " + ", ".join(map(str, box["env"])))
+            notes.append("receives your variables " + _shown(", ".join(map(str, box["env"]))))
     environment = entry.get("environment") or entry.get("env")
     if isinstance(environment, dict) and environment:
-        notes.append("sets variables " + ", ".join(map(str, environment)))
+        notes.append("sets variables " + _shown(", ".join(map(str, environment))))
     return f" [{'; '.join(notes)}]" if notes else ""
 
 

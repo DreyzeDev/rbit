@@ -29,6 +29,19 @@ All notable changes to rbit are documented here. The format follows
 
 ### Fixed
 
+- Bug hunt, round 5 (install/policy/trust/migrate/envscrub): `RBIT_PASSPHRASE` (decrypts saved
+  sessions) and `ANTHROPIC_AUTH_TOKEN`/`GH_TOKEN`/`*_API_KEY`/`*_AUTH_TOKEN`/`*_PASSPHRASE` were passed
+  to every child process; `"prompt_injection_guard": false` kept the guard on; the MCP risk
+  classifier read `deleteRepo`/`dropTable`/`execute_command` as plain writes (so they ran unattended
+  headless); `rbit trust` showed only the first 160 characters of a value it then trusted in full,
+  printed terminal escapes/bidi marks raw and spelled a string MCP command letter by letter — it now
+  shows everything (or says it was truncated) with control characters made visible; re-installing a
+  skill from its own copy, or any failure while copying, deleted the install (the new copy is built
+  aside and swapped in); `rbit migrate` dropped a `$1` budget (`1 == True`), revoked trust in the
+  user's own `hooks` (it added `timeout_s`), was not idempotent (a backup per run, two runs a second
+  apart overwrote the pristine one) and called an unreadable config "up to date"; hook output
+  clipping truncated untouched values and synchronous hooks froze the loop with no timeout; the
+  "cheapest" router policy could pick an 8k-context model.
 - Bug hunt, round 4 (LSP/MCP/plugins/formatters): parallel `lsp` calls started several language servers
   (one leaked) or sent `didOpen` before the handshake finished — start-up is serialised and a crashed
   server is restarted; hover/definition/references/symbols/rename now send the file's current text

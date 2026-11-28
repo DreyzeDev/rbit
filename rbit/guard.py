@@ -176,8 +176,11 @@ def guarded(text: str, source: str, config: dict[str, Any] | None = None) -> tup
     refusal string). Returns (text_to_use, findings).
     """
     config = config or {}
-    mode = str(config.get("prompt_injection_guard") or "warn").lower()
-    if mode in ("off", "none", "false"):
+    raw = config.get("prompt_injection_guard")
+    if raw is False:  # a JSON `false` is "off"; `or "warn"` used to turn it into the default
+        return text, []
+    mode = ("warn" if raw is None or raw == "" else str(raw)).strip().lower()
+    if mode in ("off", "none", "false", "0", "no"):
         return text, []
     findings = scan(text, source=source)
     level = risk_level(findings)
