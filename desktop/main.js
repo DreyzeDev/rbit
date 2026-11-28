@@ -211,8 +211,14 @@ app.whenReady().then(async () => {
   startBackend();
   backendReady = await waitBackend();
   createWindow();
-  app.on("activate", () => {
-    if (BrowserWindow.getAllWindows().length === 0) createWindow();
+  app.on("activate", async () => {
+    if (BrowserWindow.getAllWindows().length === 0) {
+      if (!backend) {
+        startBackend(); // it may have crashed while no window was open
+        backendReady = await waitBackend();
+      }
+      createWindow();
+    }
   });
 });
 

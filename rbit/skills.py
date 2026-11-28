@@ -34,6 +34,7 @@ def _parse_frontmatter(text: str) -> tuple[dict[str, str], str]:
                 meta[last_key] = (meta[last_key] + " " + line.strip()).strip()
             continue
         if ":" not in line:
+            last_key = ""  # a comment / list item ends the value an indented line could continue
             continue
         key, value = line.split(":", 1)
         value = value.strip()
@@ -67,7 +68,10 @@ def _read_skill(path: Path) -> dict[str, str] | None:
 def _collect(directory: Path, skills: dict[str, dict[str, str]], *, override: bool = False) -> None:
     """Reads skills from `directory`. Later layers pass `override=True` so that
     project skills replace global ones; within one directory the first wins."""
-    if not directory.is_dir():
+    try:
+        if not directory.is_dir():
+            return
+    except OSError:
         return
     seen: set[str] = set()
     try:
@@ -76,9 +80,13 @@ def _collect(directory: Path, skills: dict[str, dict[str, str]], *, override: bo
         return
     for entry in entries:
         skill: dict[str, str] | None = None
-        if entry.is_file() and entry.suffix.lower() == ".md":
+        try:
+            is_file, is_dir = entry.is_file(), entry.is_dir()
+        except OSError:
+            continue
+        if is_file and entry.suffix.lower() == ".md":
             skill = _read_skill(entry)
-        elif entry.is_dir():
+        elif is_dir:
             try:
                 nested = next(
                     (c for c in sorted(entry.iterdir()) if c.is_file() and c.name.lower() == "skill.md"),

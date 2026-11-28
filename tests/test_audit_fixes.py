@@ -2079,3 +2079,10 @@ def test_skill_frontmatter_handles_block_scalars_and_loose_delimiters(tmp_path: 
     meta, body = _parse_frontmatter("----\nname: x\n---\nBody")
     assert meta == {} and body.startswith("----")
     assert _parse_frontmatter("﻿---\nname: y\n---\nB")[0]["name"] == "y"
+
+
+def test_skill_frontmatter_continuation_resets_and_unreadable_entries(tmp_path: Path) -> None:
+    from rbit.skills import _parse_frontmatter
+
+    meta, _ = _parse_frontmatter("---\ndescription: A\n# note\n  stray: x\nmode: build\n---\nB")
+    assert meta["description"] == "A" and meta["mode"] == "build"

@@ -71,16 +71,20 @@ function inline(text) {
   // Code spans and link targets are parked first: emphasis rules must not rewrite them.
   const parked = [];
   const park = (html) => `\u0001${parked.push(html) - 1}\u0001`;
-  let out = text;
+  let out = text.replace(/\u0001/g, "");
   out = out.replace(/`([^`\n]+)`/g, (_m, code) => park(`<code>${code}</code>`));
   out = out.replace(/\[([^\]\n]+)\]\((https?:\/\/[^\s)]+)\)/g, (_m, label, url) =>
-    park(`<a href="${url}" target="_blank" rel="noopener noreferrer">${label}</a>`)
+    park(`<a href="${url}" target="_blank" rel="noopener noreferrer">${label.replace(/\*\*([^*]+)\*\*/g, "<b>$1</b>")}</a>`)
   );
   out = out.replace(/\*\*([^*\n]+)\*\*/g, "<b>$1</b>");
   out = out.replace(/(^|[^*\w])\*([^*\s][^*\n]*?)\*(?![*\w])/g, "$1<i>$2</i>");
   out = out.replace(/(^|[^\w_])_([^_\s][^_\n]*?)_(?![\w_])/g, "$1<i>$2</i>");
   // (Only http(s) links are parked above; the text is already escaped, so it cannot carry markup.)
-  return out.replace(/\u0001(\d+)\u0001/g, (_m, i) => parked[Number(i)]);
+  // Restore until stable: a link label can contain a parked code span.
+  for (let pass = 0; pass < 3 && out.includes("\u0001"); pass++) {
+    out = out.replace(/\u0001(\d+)\u0001/g, (m, i) => parked[Number(i)] ?? m);
+  }
+  return out;
 }
 
 function md(text) {
@@ -319,7 +323,9 @@ async function deleteSession(s) {
 }
 
 // ---- Backend status / banner ----
+let bannerIsBackend = false; // a retry banner is a backend-availability one; others are left alone
 function showBanner(text, retry = false) {
+  bannerIsBackend = retry;
   bannerEl.textContent = "";
   const span = document.createElement("span");
   span.textContent = text;
@@ -342,10 +348,10 @@ function hideBanner() {
   bannerEl.textContent = "";
 }
 function setBackend(ok) {
-  if (ok === backendOk && (ok ? bannerEl.hidden : !bannerEl.hidden)) return;
+  if (ok === backendOk && (ok ? !(bannerIsBackend && !bannerEl.hidden) : !bannerEl.hidden)) return;
   backendOk = ok;
   if (ok) {
-    hideBanner();
+    if (bannerIsBackend) hideBanner();
   } else {
     sandboxLabel.textContent = "Backend offline";
     sandboxPill.className = "meta-chip off";
@@ -503,7 +509,7 @@ $("btn-workspace").onclick = async () => {
   setHome();
   updateWorkspaceCrumbs();
   if (!nextCfg.ready) showBanner("The backend did not start in the selected folder.", true);
-  else hideBanner();
+  else if (bannerIsBackend) hideBanner();
   await refreshSessions();
   await refreshMetadata();
 };
