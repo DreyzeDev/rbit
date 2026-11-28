@@ -4005,8 +4005,8 @@ class ToolExecutor:
             return ToolResult(
                 False,
                 "image_generate: key withheld",
-                f"The key from the environment belongs to another provider than {api_base}. Set `image.api_key` "
-                "(or `image.api_base`) to use it here.",
+                f"The key from the environment belongs to a different provider than {api_base}, so it was not sent. "
+                "Set `image.api_key` for this endpoint, or point `image.api_base` at the key's own provider.",
             )
         if not api_key:
             return ToolResult(False, "image_generate: missing API key", "Configure `image.api_key` or the provider key.")

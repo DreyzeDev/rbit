@@ -2168,9 +2168,12 @@ def test_error_and_cost_stops_keep_the_earlier_narrative_after_the_notice() -> N
     assert AgentEngine._with_earlier_steps("Ошибка API (503)", []) == "Ошибка API (503)"
 
 
-def test_native_notice_survives_blank_lines_in_the_provider_body() -> None:
-    from rbit.agent import AgentEngine
+def test_native_notice_is_the_final_paragraph_and_quoted_errors_are_not_failures() -> None:
+    from rbit.agent import AgentEngine, _one_paragraph, _reply_was_cut_short
 
-    text = "Looked at a.py.\n\nGemini API error (429): {\n\n  \"error\": \"quota\"\n\n}"
-    assert AgentEngine._is_failover_error(text)
-    assert not AgentEngine._is_failover_error("Plain answer.\n\nNothing wrong.")
+    body = _one_paragraph('{\n\n  "error": "quota"\n\n}')
+    assert "\n\n" not in body
+    assert AgentEngine._is_failover_error(f"Looked at a.py.\n\nGemini API error (429): {body}")
+    quoted = "Here is what happens:\n\nGemini API error (429) is returned when quota is exhausted.\n\nTo fix it, wait."
+    assert not AgentEngine._is_failover_error(quoted) and not _reply_was_cut_short(quoted)
+    assert not _reply_was_cut_short("Step text [⚠ поток оборван до завершения: часть вызовов неполная]")
