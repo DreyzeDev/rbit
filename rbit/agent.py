@@ -10,12 +10,11 @@ import random
 import re
 import signal
 import subprocess
-import sys
 import time
 from datetime import datetime, timezone
 from email.utils import parsedate_to_datetime
 from pathlib import Path
-from typing import Any, Awaitable, Callable, cast
+from typing import Any, Awaitable, Callable
 
 import httpx
 
@@ -2654,9 +2653,9 @@ class AgentEngine:
                     env=sanitized_env(),
                     stdout=asyncio.subprocess.PIPE,
                     stderr=asyncio.subprocess.STDOUT,
-                    # its own process group (3.11+, no new session: gpg/ssh prompts still reach the
-                    # terminal), so a timeout can stop the hooks along with git
-                    **cast(dict[str, Any], {"process_group": 0} if os.name != "nt" and sys.version_info >= (3, 11) else {}),
+                    # Its own session: nothing git or a hook runs can grab the TUI's terminal (a prompt
+                    # would garble the screen), and a timeout can stop the whole group.
+                    start_new_session=os.name != "nt",
                 )
             out, _err = await asyncio.wait_for(proc.communicate(), timeout=timeout)
             return proc.returncode, out.decode("utf-8", errors="replace").strip()
@@ -2673,37 +2672,41 @@ class AgentEngine:
     async def _stop_process_tree(proc: Any) -> None:
         """Stop `proc` and what it started (hooks, linters) and reap it.
 
-        SIGTERM first so git can drop its `index.lock`, SIGKILL if it has not exited after 3s.
-        Without a process group (Windows, Python < 3.11) only git itself (and on Windows its tree,
-        via `taskkill`) is stopped.
+        POSIX: SIGTERM to the process group so git can drop its `index.lock`, then SIGKILL to the
+        group whatever happened (a hook child may trap SIGTERM although git has exited).
+        Windows: `taskkill /T /F`, which is always forceful.
         """
-        if proc is None or proc.returncode is not None:
+        if proc is None:
             return
         pid: int = int(getattr(proc, "pid", 0) or 0)
-        grouped = os.name != "nt" and sys.version_info >= (3, 11) and pid > 0
 
-        def signal_tree(sig: int) -> None:
+        def signal_group(sig: int) -> None:
             try:
-                if grouped:
-                    os.killpg(pid, sig)
-                elif sig == signal.SIGTERM and os.name != "nt":
-                    proc.terminate()
-                elif os.name == "nt" and pid:
-                    subprocess.run(["taskkill", "/T", "/F", "/PID", str(pid)], capture_output=True, check=False)
-                else:
-                    proc.kill()
+                os.killpg(pid, sig)
             except (ProcessLookupError, PermissionError, OSError):
                 pass
 
-        signal_tree(signal.SIGTERM)
+        if os.name == "nt":
+            if proc.returncode is None and pid > 0:
+                try:
+                    await asyncio.to_thread(
+                        subprocess.run, ["taskkill", "/T", "/F", "/PID", str(pid)], capture_output=True, check=False
+                    )
+                except Exception:  # noqa: BLE001 - best effort
+                    proc.kill()
+            return
+        if pid <= 0:
+            return
+        signal_group(signal.SIGTERM)
         try:
             await asyncio.wait_for(proc.wait(), timeout=3.0)
-        except Exception:  # noqa: BLE001 - still running: escalate
-            signal_tree(getattr(signal, "SIGKILL", signal.SIGTERM))
-            try:
-                await asyncio.wait_for(proc.wait(), timeout=3.0)
-            except Exception:  # noqa: BLE001 - best effort
-                pass
+        except Exception:  # noqa: BLE001 - still running after 3s
+            pass
+        signal_group(signal.SIGKILL)  # also reaches children that ignored SIGTERM
+        try:
+            await asyncio.wait_for(proc.wait(), timeout=3.0)
+        except Exception:  # noqa: BLE001 - best effort
+            pass
 
     async def _run_git(self, *args: str, timeout: float | None = None) -> str:
         code, out = await self._run_git_full(*args, timeout=timeout)

@@ -18,7 +18,14 @@ SAFE_GIT_FLAGS: tuple[str, ...] = (
 #: repository we merely opened (`post-checkout` on `checkout`/`bisect`, ...) must not run.
 NO_HOOKS: tuple[str, ...] = ("-c", "core.hooksPath=/dev/null")
 
-_FORCING = frozenset({"--ext-diff", "--textconv"})
+_FORCING_LONG = ("--ext-diff", "--textconv")
+
+
+def _forces_external(token: str) -> bool:
+    """`--ext-diff`, `--textconv` or any abbreviation git accepts (`--ext`, `--textc=...`)."""
+    name = token.split("=", 1)[0]
+    return len(name) > 2 and name.startswith("--") and any(full.startswith(name) for full in _FORCING_LONG)
+
 _DIFFING = frozenset({"diff", "show", "log", "blame", "diff-tree", "format-patch"})
 #: Global options that take their value as the next argument (`--exec-path` only takes `=value`).
 _OPTIONS_WITH_VALUE = frozenset(
@@ -65,6 +72,6 @@ def safe_git(*args: str, hooks: bool = False) -> list[str]:
         # The caller's own `--ext-diff`/`--textconv` (before any `--`) are dropped: "last flag wins",
         # and the safe ones must sit right after the subcommand, the one place git always accepts options.
         end = rest.index("--", at) if "--" in rest[at:] else len(rest)
-        kept = [t for t in rest[at + 1 : end] if t not in _FORCING and not t.startswith(("--ext-diff=", "--textconv="))]
+        kept = [t for t in rest[at + 1 : end] if not _forces_external(t)]
         rest[at + 1 : end] = [*wanted, *kept]
     return ["git", *SAFE_GIT_FLAGS, *([] if hooks else NO_HOOKS), *rest]

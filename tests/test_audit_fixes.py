@@ -626,7 +626,8 @@ def test_safe_git_finds_the_subcommand_behind_global_options() -> None:
     # our flags come after the caller's options, so a later `--ext-diff` cannot switch them off again
     cmd = safe_git("diff", "--ext-diff", "--textconv", "HEAD", "--", "f")
     assert "--ext-diff" not in cmd and "--textconv" not in cmd  # the caller cannot switch our flags off again
-    assert cmd[-6:] == ["--no-ext-diff", "--no-textconv", "HEAD", "--", "f"][:0] + cmd[-6:]
+    for abbreviated in ("--ext-di", "--ext", "--textc", "--textconv=yes"):  # git accepts abbreviations
+        assert abbreviated not in safe_git("diff", abbreviated, "HEAD")
     assert cmd[cmd.index("diff") :] == ["diff", "--no-ext-diff", "--no-textconv", "HEAD", "--", "f"]
     assert safe_git("log", "f")[-3:] == ["--no-ext-diff", "--no-textconv", "f"]  # valid git: options before operands
     from rbit.gitsafe import _OPTIONS_WITH_VALUE
@@ -720,7 +721,7 @@ async def test_commit_with_slow_hook_gets_a_long_default_timeout_and_a_hung_one_
     assert (tmp_path / "hook-ran").exists() and time.monotonic() - started >= 1
 
     # a hook that hangs is stopped on an explicit short timeout, together with what it started
-    hook.write_text("#!/bin/sh\nsleep 60 &\necho $! > child-pid\nwait\n", encoding="utf-8")
+    hook.write_text("#!/bin/sh\n(trap '' TERM; sleep 60) &\necho $! > child-pid\nwait\n", encoding="utf-8")  # a child that ignores SIGTERM
     (tmp_path / "g").write_text("b\n", encoding="utf-8")
     await engine._run_git_full("add", "g")
     code, out = await engine._run_git_full(*ident, "commit", "-qm", "j", timeout=1.0)

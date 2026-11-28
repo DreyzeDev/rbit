@@ -66,8 +66,9 @@ _FALSE = frozenset({"0", "false", "no", "n", "off", "f", "none", "null", "disabl
 
 
 def _flag(value: Any, default: bool) -> bool:
-    """A boolean from JSON: real booleans and numbers as they are, strings by explicit spelling,
-    anything unrecognised (or missing) is `default`."""
+    """A boolean from JSON: real booleans and numbers as they are; strings by explicit spelling (an
+    empty string is False, an unrecognised word is `default`); lists and dicts by truthiness;
+    a missing value is `default`."""
     if isinstance(value, bool):
         return value
     if isinstance(value, (int, float)):
