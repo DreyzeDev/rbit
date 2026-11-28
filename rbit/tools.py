@@ -1994,7 +1994,7 @@ class ToolExecutor:
         return f"Rewound workspace to `{meta.label}` ({restored} restored, {removed} removed{notes})."
 
     # --- Direct Bang Shell Execution (!command) ---
-    def terminate_resources(self) -> None:
+    def terminate_resources(self, *, block: bool = False) -> None:
         """Stops what this executor started and left running: the persistent terminal shell (and its
         children) and the browser. Synchronous and best-effort, safe to call more than once; it is
         also registered to run at interpreter exit, so no entry point has to remember it."""
@@ -2007,7 +2007,7 @@ class ToolExecutor:
         browser, self._browser_session = self._browser_session, None
         if browser is not None:
             try:
-                browser.shutdown()
+                browser.shutdown(wait=block)  # not on an event loop's time unless asked (interpreter exit)
             except Exception:  # noqa: BLE001 - shutting down
                 pass
 
@@ -2022,7 +2022,7 @@ class ToolExecutor:
             def _cleanup() -> None:
                 executor = ref()
                 if executor is not None:
-                    executor.terminate_resources()
+                    executor.terminate_resources(block=True)
 
             atexit.register(_cleanup)
 
@@ -3583,8 +3583,9 @@ class ToolExecutor:
             )
         action = str(args.get("action") or "open").strip().lower()
         if self._browser_session is None:
-            allow_private = self._allow_private_fetch()
-            self._browser_session = BrowserSession(url_guard=lambda url: url_block_reason(url, allow_private=allow_private))
+            self._browser_session = BrowserSession(
+                url_guard=lambda url: url_block_reason(url, allow_private=self._allow_private_fetch())  # (live value)
+            )
             self._register_resource_cleanup()
         session: BrowserSession = self._browser_session
         try:

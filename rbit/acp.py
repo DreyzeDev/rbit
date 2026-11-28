@@ -103,9 +103,8 @@ class ACPServer:
         except BaseException:
             # The turn did not finish (error, `session/cancel`): do not leave an unanswered user
             # message behind, or a retry would send it twice.
-            if session.messages and session.messages[-1] is user_msg:
-                session.messages.pop()
-            raise
+            session.messages[:] = [m for m in session.messages if m is not user_msg]  # (by identity: other
+            raise                                                                       # messages may follow it)
         finally:
             executor.terminate_resources()  # a new executor per prompt: stop its shell/browser now
         session.messages.append(reply)
@@ -306,7 +305,8 @@ class ACPServer:
                     if isinstance(body, str) and body:
                         limit = ACPServer.MAX_ATTACHMENT_CHARS
                         more = "\n[… truncated]" if len(body) > limit else ""
-                        texts.append(f'<attachment uri="{_attr(uri)}">\n{body[:limit]}{more}\n</attachment>')
+                        safe = body[:limit].replace("</attachment", "<\\/attachment")  # the file cannot close the tag
+                        texts.append(f'<attachment uri="{_attr(uri)}">\n{safe}{more}\n</attachment>')
                     elif uri:
                         texts.append(f'<attachment uri="{_attr(uri)}"/>  (binary content not included)')
             elif kind == "resource_link":

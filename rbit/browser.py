@@ -63,6 +63,7 @@ class BrowserSession:
         self.url_guard = url_guard
         self._executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="rbit-browser")
         self.blocked: list[str] = []
+        self.blocked_navigation = False  # a navigation (not just an image or script) was refused
 
     async def run(self, fn: Callable[..., BrowserResult], *args: Any) -> BrowserResult:
         """Runs a session method on the session's own thread."""
@@ -90,8 +91,9 @@ class BrowserSession:
             self._teardown()  # a failed launch (browsers not installed) must not leave a driver running
             raise
 
-    def _refuse(self, route: Any, url: str, problem: str) -> None:
+    def _refuse(self, route: Any, url: str, problem: str, *, navigation: bool = False) -> None:
         self.blocked.append(f"{url}: {problem}")
+        self.blocked_navigation = self.blocked_navigation or navigation
         route.abort("blockedbyclient")
 
     def _guard_request(self, route: Any, request: Any) -> None:
@@ -110,10 +112,11 @@ class BrowserSession:
             route.continue_()
             return
         current = url
+        navigation = bool(request.is_navigation_request())
         for _hop in range(8):
             problem = self.url_guard(current)
             if problem:
-                self._refuse(route, current, problem)
+                self._refuse(route, current, problem, navigation=navigation)
                 return
             try:
                 response = route.fetch(url=current, max_redirects=0)
@@ -125,10 +128,10 @@ class BrowserSession:
                 route.fulfill(response=response)
                 return
             target = urljoin(current, location)
-            if request.is_navigation_request():
+            if navigation:
                 problem = self.url_guard(target) if target.startswith(("http://", "https://")) else None
                 if problem:
-                    self._refuse(route, target, problem)
+                    self._refuse(route, target, problem, navigation=True)
                     return
                 from html import escape
 
@@ -176,8 +179,8 @@ class BrowserSession:
                 stub = page.query_selector("meta[name=rbit-redirect]")
             except Exception:  # noqa: BLE001 - a navigation is in flight: look again
                 stub = True
-            if not stub:
-                break
+            if not stub or self.blocked_navigation:
+                break  # (a refused hop leaves the stub page in place: do not wait for a refresh that never comes)
             page.wait_for_timeout(100)
         try:
             page.wait_for_load_state("domcontentloaded", timeout=10_000)
@@ -200,16 +203,21 @@ class BrowserSession:
         self._ensure()
         assert self._page is not None
         self.blocked.clear()
+        self.blocked_navigation = False
         try:
             self._page.goto(url, wait_until="domcontentloaded", timeout=30_000)
             self._settle()
         except Exception as exc:  # noqa: BLE001 - Playwright raises for blocked and failed navigations
-            if self.blocked:  # our own guard refused it (the URL itself or a redirect target)
+            if self.blocked_navigation:  # our guard refused the URL itself or a redirect target
                 note = self._blocked_note()
                 self._park()
                 return BrowserResult(False, "blocked: unsafe URL", f"browser open refused `{url}`.{note}")
             self._park()
             raise exc
+        if self.blocked_navigation:  # a later hop of a redirect chain was refused: the page is our stub
+            note = self._blocked_note()
+            self._park()
+            return BrowserResult(False, "blocked: unsafe URL", f"browser open refused `{url}`.{note}")
         title, _ = sanitize_web_text(self._page.title())
         text = self._page.inner_text("body")[:20_000]
         # the title is page content too: it goes inside the untrusted wrapper, not into a trusted header
@@ -248,33 +256,21 @@ class BrowserSession:
         self._teardown()
         return BrowserResult(True, "browser closed", "Browser session closed.")
 
-    def shutdown(self) -> None:
-        """Closes the browser (on the session's thread) and stops the worker thread."""
+    def shutdown(self, wait: bool = True) -> None:
+        """Closes the browser (on the session's thread) and stops the worker thread.
+
+        `wait=False` returns at once (the teardown still runs, behind any call in flight): for callers
+        on an event loop. If the worker pool is already shut down (interpreter exit), the teardown
+        runs on the calling thread instead.
+        """
         try:
-            self._executor.submit(self._teardown).result(timeout=15)
-        except Exception:  # noqa: BLE001 - best effort
-            pass
+            future = self._executor.submit(self._teardown)
+        except RuntimeError:  # "cannot schedule new futures after interpreter shutdown"
+            self._teardown()
+            return
+        if wait:
+            try:
+                future.result(timeout=15)
+            except Exception:  # noqa: BLE001 - best effort
+                pass
         self._executor.shutdown(wait=False)
-
-
-def run_browser_action(action: str, **kwargs: Any) -> BrowserResult:
-    session = BrowserSession()
-    try:
-        if action == "open":
-            return session.open(str(kwargs.get("url") or ""))
-        if action == "click":
-            return session.click(str(kwargs.get("selector") or ""))
-        if action == "fill":
-            return session.fill(str(kwargs.get("selector") or ""), str(kwargs.get("value") or ""))
-        if action in ("content", "snapshot"):
-            return session.content()
-        if action == "screenshot":
-            return session.screenshot(str(kwargs.get("path") or "screenshot.png"))
-        if action == "close":
-            return session.close()
-        return BrowserResult(False, f"unknown browser action: {action}", "Use open|click|fill|content|screenshot|close.")
-    except Exception as exc:  # noqa: BLE001 - Playwright errors are user-facing
-        return BrowserResult(False, "browser action failed", f"{type(exc).__name__}: {exc}")
-    finally:
-        if action != "close" and session._browser is not None:
-            session.close()

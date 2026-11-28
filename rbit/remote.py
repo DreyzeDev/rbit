@@ -104,9 +104,12 @@ async def run_remote_argv(
                 chunks.append(data[: MAX_REMOTE_OUTPUT_BYTES - kept])
                 kept += len(chunks[-1])
 
+    async def collect_and_wait() -> None:
+        await collect()
+        await proc.wait()  # (inside the timeout too: a child can close stdout and keep running)
+
     try:
-        await asyncio.wait_for(collect(), timeout=max(1.0, float(timeout)))
-        await proc.wait()
+        await asyncio.wait_for(collect_and_wait(), timeout=max(1.0, float(timeout)))
     except asyncio.TimeoutError:
         await _stop(proc)
         return 124, f"Remote command timed out after {timeout:.0f}s."
