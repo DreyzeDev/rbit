@@ -43,7 +43,11 @@ def _is_numeric(value: Any) -> bool:
         return False
     if isinstance(value, (int, float)):
         return True
-    return isinstance(value, (list, tuple)) and all(_is_numeric(v) for v in value)
+    if isinstance(value, str):
+        return value.strip().isdigit()
+    if isinstance(value, dict):
+        return True  # usage breakdowns: _clip recurses and still hides secret-named children
+    return isinstance(value, (list, tuple)) and len(value) > 0 and all(_is_numeric(v) for v in value)
 
 
 def _is_secret_key(name: str, value: Any = None) -> bool:

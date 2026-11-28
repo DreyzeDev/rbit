@@ -29,6 +29,7 @@ All notable changes to rbit are documented here. The format follows
 
 ### Fixed
 
+- Soak: a reply cut short by an engine guard/limit/provider error (any of the agent's own markers, anywhere in the text) is never counted as a success claim; the audit log keeps usage breakdown dicts under `*tokens` keys.
 - Bug hunt, round 11 (review of round 10 + sandbox): the audit redaction regex was quadratic (a 40 KB
   blob froze a turn for ~35 s) and tuple/set/Path/exception values bypassed redaction; soak redaction
   used a narrow pattern and ran after slicing (now the audit patterns, before slicing) and judges the
