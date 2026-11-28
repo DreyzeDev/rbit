@@ -238,8 +238,10 @@ class UsageLedger:
                 if not line:
                     continue
                 try:
-                    records.append(UsageRecord.from_dict(json.loads(line)))
-                except (json.JSONDecodeError, ValueError, TypeError):
+                    data = json.loads(line)
+                    if isinstance(data, dict):  # a stray `[1]` or `5` line must not break the budget
+                        records.append(UsageRecord.from_dict(data))
+                except (ValueError, TypeError, AttributeError, OverflowError):
                     continue
         except OSError:
             return []

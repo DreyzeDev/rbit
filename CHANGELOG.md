@@ -29,6 +29,17 @@ All notable changes to rbit are documented here. The format follows
 
 ### Fixed
 
+- Bug hunt (fuzzing, review): `write` with a missing/`null` `content` truncated the file or wrote the
+  text "None" (and `edit` with a missing `newString` inserted "None"): they are now errors, and a JSON
+  object as `content` is serialised as JSON; `apply_patch` stripped trailing whitespace from context
+  lines and left `"\n"` in a file it emptied; a stray non-object line in the usage ledger crashed the
+  budget check; `rbit serve` read the string `"false"` as `approved: true` and stringified lists sent
+  as `prompt` (typed fields are now validated, 422); a plugin source starting with `-` was passed to
+  `git clone` as an option (`--upload-pack=<cmd>`), and plugin git calls could hang on a prompt; the
+  agent's `git` tool and the risk review ran programs named by a repository's own config (`core.fsmonitor`,
+  external diff) — all git calls on the workspace go through `rbit.gitsafe`; provider errors say what to
+  do for the status (no `/connect` hint for 429/5xx) and an HTML page instead of an SSE stream is
+  reported instead of "(empty reply)"; a client hanging up no longer prints a server traceback.
 - Terminal UI polish: the Todo dialog footer was cut off ("esc sa"); the prompt-history dialog had
   a differently styled input and an empty body (now "No prompt history yet."); right-aligned hints in
   lists no longer run under the scrollbar; context sizes read `1M`, not `1000k`; the answer to "create

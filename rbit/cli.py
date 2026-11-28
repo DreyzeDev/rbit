@@ -29,6 +29,7 @@ from . import __version__
 from .agent import AgentEngine, discover_ollama_models
 from .models import _migrate_session_dict
 from .app import RbitApp
+from .gitsafe import safe_git
 from .models import ChatMessage, Session, ToolCallRecord, get_model_info, short_id
 from .storage import StorageManager
 from .tools import MUTATING_TOOLS, ToolExecutor, detect_test_command
@@ -943,7 +944,7 @@ def _run_pr(workspace: Path, number: int) -> int:
     import subprocess
 
     def git(*args: str):
-        return subprocess.run(["git", *args], cwd=str(workspace), capture_output=True, text=True)
+        return subprocess.run(safe_git(*args), cwd=str(workspace), capture_output=True, text=True)
 
     number = int(number)
     fetch = git("fetch", "origin", f"+pull/{number}/head:pr-{number}")
@@ -1006,7 +1007,7 @@ def _changed_files(workspace: Path) -> list[str]:
     """Changed (non-deleted) files relative to the workspace directory."""
     try:
         proc = subprocess.run(
-            ["git", "diff", "--name-only", "--relative", "--diff-filter=d", "HEAD"],
+            safe_git("diff", "--name-only", "--relative", "--diff-filter=d", "--no-ext-diff", "HEAD"),
             cwd=str(workspace),
             capture_output=True,
             text=True,
@@ -2006,7 +2007,7 @@ def _run_commit(workspace: Path, apply: bool = False, message: str | None = None
 
     def git(*git_args: str) -> subprocess.CompletedProcess[str]:
         return subprocess.run(
-            ["git", *git_args], cwd=str(workspace), capture_output=True, text=True
+            safe_git(*git_args), cwd=str(workspace), capture_output=True, text=True
         )
 
     status = git("status", "--short").stdout.strip()
@@ -4971,6 +4972,21 @@ def _run_serve(
             sink.put(None)
             loop.close()
 
+    _BODY_STRING_FIELDS = (
+        "prompt", "title", "model", "agent", "mode", "effort", "name", "schedule", "session_id", "id", "content",
+    )
+    _BODY_BOOL_FIELDS = ("approved", "always", "overwrite", "archived")
+
+    class QuietServer(ThreadingHTTPServer):
+        """A client that hangs up mid-response is routine, not a traceback on stderr."""
+
+        daemon_threads = True
+
+        def handle_error(self, request: Any, client_address: Any) -> None:
+            if isinstance(sys.exc_info()[1], (BrokenPipeError, ConnectionResetError, ConnectionAbortedError)):
+                return
+            super().handle_error(request, client_address)
+
     MAX_REQUEST_BODY = 10 * 1024 * 1024
     HEARTBEAT_SECONDS = 15.0
     BODY_READ_TIMEOUT = 30.0
@@ -5083,6 +5099,16 @@ def _run_serve(
             if not isinstance(obj, dict):
                 self._send_json({"error": "JSON body must be an object"}, 400)
                 return None
+            # The same field always has the same type: `str(["x"])` as a prompt, or the string
+            # "false" read as True for `approved`, would act on something the client never meant.
+            for key in _BODY_STRING_FIELDS:
+                if obj.get(key) is not None and not isinstance(obj[key], str):
+                    self._send_json({"error": f"`{key}` must be a string"}, 422)
+                    return None
+            for key in _BODY_BOOL_FIELDS:
+                if obj.get(key) is not None and not isinstance(obj[key], bool):
+                    self._send_json({"error": f"`{key}` must be true or false"}, 422)
+                    return None
             return obj
 
         def _not_found(self) -> None:
@@ -5268,18 +5294,14 @@ def _run_serve(
 
                 # A cloned repository can set `core.fsmonitor`, `core.sshCommand`, diff drivers... in its
                 # own .git/config, which git runs as programs: neutralise them for this read-only query.
-                safe_git = [
-                    "git", "-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null",
-                    "-c", "diff.external=", "-c", "core.pager=cat", "-c", "protocol.ext.allow=never",
-                ]
                 git_env = {**os.environ, "GIT_OPTIONAL_LOCKS": "0", "GIT_TERMINAL_PROMPT": "0"}
                 try:
                     proc = _sp.run(
-                        [*safe_git, "status", "--porcelain"], cwd=str(workspace), capture_output=True,
+                        safe_git("status", "--porcelain"), cwd=str(workspace), capture_output=True,
                         text=True, check=False, timeout=15, env=git_env,
                     )
                     diff_proc = _sp.run(
-                        [*safe_git, "diff", "--no-color", "--no-ext-diff", "--no-textconv"], cwd=str(workspace),
+                        safe_git("diff", "--no-color", "--no-ext-diff", "--no-textconv"), cwd=str(workspace),
                         capture_output=True, text=True, check=False, timeout=15, env=git_env,
                     )
                 except (OSError, _sp.TimeoutExpired):
@@ -5676,7 +5698,7 @@ def _run_serve(
             self.wfile.write(body)
 
     try:
-        server = ThreadingHTTPServer((hostname, args.port), Handler)
+        server = QuietServer((hostname, args.port), Handler)
     except OSError as exc:
         Console(stderr=True).print(
             f"[red]Cannot listen on {markup_escape(hostname)}:{args.port}:[/] {markup_escape(str(exc))}. "

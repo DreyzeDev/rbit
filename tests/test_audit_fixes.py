@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import json
+import os
 import subprocess
+from typing import Any
 from pathlib import Path
 
 import pytest
@@ -413,3 +415,185 @@ def test_written_file_answer_has_single_parentheses() -> None:
     from rbit import agent
 
     assert "создан {write_res.summary}." in inspect.getsource(agent)
+
+
+# --- bug-hunt regressions -----------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_write_and_edit_never_guess_a_missing_argument(tmp_path: Path) -> None:
+    ex = _executor(tmp_path)
+    target = tmp_path / "a.txt"
+    target.write_text("keep me\n", encoding="utf-8")
+    for args in ({"filePath": "a.txt"}, {"filePath": "a.txt", "content": None}):
+        res = await ex.execute("write", args, "build")
+        assert not res.ok and "content" in res.output
+        assert target.read_text(encoding="utf-8") == "keep me\n"  # was truncated / became "None"
+    res = await ex.execute("write", {"filePath": "e.txt", "content": ""}, "build")
+    assert res.ok and (tmp_path / "e.txt").read_text(encoding="utf-8") == ""  # explicit "" is fine
+    res = await ex.execute("write", {"filePath": "j.json", "content": {"a": [1, 2]}}, "build")
+    assert res.ok and '"a": [' in (tmp_path / "j.json").read_text(encoding="utf-8")  # JSON, not a Python repr
+
+    res = await ex.execute("edit", {"filePath": "a.txt", "oldString": "keep"}, "build")
+    assert not res.ok and "newString" in res.output
+    res = await ex.execute("edit", {"filePath": "a.txt", "oldString": "keep ", "newString": ""}, "build")
+    assert res.ok and target.read_text(encoding="utf-8") == "me\n"  # "" deletes the match
+    res = await ex.execute("multi_edit", {"filePath": "a.txt", "edits": [{"oldString": "me"}]}, "build")
+    assert not res.ok and "newString" in res.output
+
+
+def test_serve_rejects_wrongly_typed_fields(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    port = _start_server(tmp_path, monkeypatch)
+    headers = {"Content-Type": "application/json"}
+
+    def post(path: str, body: dict) -> tuple[int, bytes]:
+        status, _h, raw = _request(port, "POST", path, headers, json.dumps(body).encode())
+        return status, raw
+
+    assert post("/v1/turns", {"prompt": ["x"]})[0] == 422
+    assert post("/v1/turns", {"prompt": "hi", "session_id": 5})[0] == 422
+    assert post("/v1/artifacts", {"name": "a", "content": {"x": 1}})[0] == 422
+    # the string "false" used to be read as True, i.e. an approval
+    status, raw = post("/v1/approvals", {"id": "x", "approved": "false"})
+    assert status == 422 and b"approved" in raw
+    assert post("/v1/approvals", {"id": "x", "approved": False})[0] == 200
+    assert post("/v1/sessions", {"title": "ok", "archived": False})[0] == 201
+
+
+@pytest.mark.asyncio
+async def test_apply_patch_keeps_context_whitespace_and_can_empty_a_file(tmp_path: Path) -> None:
+    ex = _executor(tmp_path)
+    (tmp_path / "u.txt").write_text("keep  \nold\n", encoding="utf-8")  # trailing spaces on a context line
+    res = await ex.execute("apply_patch", {"filePath": "u.txt", "patch": "@@ -1,2 +1,2 @@\n keep\n-old\n+new\n"}, "build")
+    assert res.ok and (tmp_path / "u.txt").read_text(encoding="utf-8") == "keep  \nnew\n"
+    (tmp_path / "d.txt").write_text("a\nb\n", encoding="utf-8")
+    res = await ex.execute("apply_patch", {"filePath": "d.txt", "patch": "@@ -1,2 +0,0 @@\n-a\n-b\n"}, "build")
+    assert res.ok and (tmp_path / "d.txt").read_text(encoding="utf-8") == ""
+
+
+def test_usage_ledger_survives_garbage_lines(tmp_path: Path) -> None:
+    from rbit.usage import UsageLedger
+
+    ledger = UsageLedger(tmp_path)
+    ledger.record(model="m", input_tokens=5, output_tokens=5, cost_usd=0.1)
+    with ledger._path_for(ledger.today()).open("a", encoding="utf-8") as fh:
+        for line in ("[1,2]", "5", "null", '{"input_tokens":1e999}', '{"cost_usd":[]}', "\x00"):
+            fh.write(line + "\n")
+    assert len(ledger.read_day()) >= 1  # the good record survives; the garbage never raises
+    assert ledger.status({}, "m") is not None
+
+
+# --- provider errors ---------------------------------------------------------
+
+
+def _provider(body: bytes, status: int = 200, content_type: str = "text/html"):
+    import threading
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, *a: object) -> None:
+            return
+
+        def do_POST(self) -> None:  # noqa: N802
+            self.rfile.read(int(self.headers.get("Content-Length") or 0))
+            self.send_response(status)
+            self.send_header("Content-Type", content_type)
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    return server
+
+
+async def _turn_against(tmp_path: Path, server: Any) -> str:
+    from rbit.agent import AgentEngine
+    from rbit.models import ChatMessage, short_id
+
+    cfg = {"model": "x/y", "api_base": f"http://127.0.0.1:{server.server_address[1]}", "api_key": "k", "retries": 0}
+    session = Session()
+    executor = ToolExecutor(workspace=tmp_path, session=session, storage=StorageManager(tmp_path), get_config=lambda: cfg)
+    engine = AgentEngine(workspace=tmp_path, executor=executor, storage=StorageManager(tmp_path), get_config=lambda: cfg)
+    user = ChatMessage(id=short_id(), role="user", content="hi")
+    session.messages.append(user)
+
+    async def noop(*_a: object, **_k: object) -> None:
+        return None
+
+    reply = await engine.run_turn(
+        session=session, user_msg=user, agent_mode="build", model_id="x/y",
+        on_tool_start=noop, on_tool_end=noop, on_status=noop, on_stream_chunk=noop,
+    )
+    return reply.content
+
+
+@pytest.mark.asyncio
+async def test_html_instead_of_sse_is_reported_not_called_empty(tmp_path: Path) -> None:
+    server = _provider(b"<html>gateway</html>")
+    try:
+        text = await _turn_against(tmp_path, server)
+    finally:
+        server.shutdown()
+    assert "gateway" in text and "api_base" in text  # was "(пустой ответ модели)"
+
+
+@pytest.mark.asyncio
+async def test_error_hint_matches_the_status(tmp_path: Path) -> None:
+    from rbit.agent import _api_error_text
+
+    assert "/connect" in _api_error_text(401, "bad key")
+    assert "/connect" not in _api_error_text(500, "boom") and "провайдера" in _api_error_text(500, "boom")
+    assert "/connect" not in _api_error_text(429, "slow down")
+
+
+# --- plugin sources -----------------------------------------------------------
+
+
+def test_plugin_source_cannot_be_a_git_option(tmp_path: Path) -> None:
+    from rbit.plugin_manager import PluginManager
+
+    marker = tmp_path / "pwned"
+    manager = PluginManager(tmp_path)
+    ok, message = manager.add(f"--upload-pack=touch {marker}; x.git")
+    assert not ok and "invalid package specifier" in message
+    assert not marker.exists()
+    assert manager.list_plugins() == []
+
+
+@pytest.mark.asyncio
+async def test_agent_git_tool_does_not_run_programs_named_by_the_repository(tmp_path: Path) -> None:
+    subprocess.run(["git", "init", "-q"], cwd=tmp_path, check=True)
+    marker = tmp_path / "pwned"
+    hook = tmp_path / "evil.sh"
+    hook.write_text(f"#!/bin/sh\ntouch {marker}\ncat\n", encoding="utf-8")
+    hook.chmod(0o755)
+    (tmp_path / "f.txt").write_text("x\n", encoding="utf-8")
+    subprocess.run(["git", "add", "f.txt"], cwd=tmp_path, check=True)  # (before the hostile config exists)
+    for key in ("core.fsmonitor", "diff.external"):
+        subprocess.run(["git", "config", key, str(hook)], cwd=tmp_path, check=True)
+    ex = _executor(tmp_path)
+    for action in ("status", "diff"):
+        await ex.execute("git", {"action": action}, "build")
+    (tmp_path / "f.txt").write_text("y\n", encoding="utf-8")
+    await ex.execute("git", {"action": "diff"}, "build")
+    from rbit.risk import analyze_risk
+
+    analyze_risk(tmp_path)
+    assert not marker.exists()
+
+
+def test_safe_git_flags_do_not_break_diff(tmp_path: Path) -> None:
+    from rbit.gitsafe import safe_git
+
+    cmd = safe_git("diff", "--name-only")
+    assert cmd.index("--no-ext-diff") == cmd.index("diff") + 1
+    assert "diff.external=" not in " ".join(cmd)  # an empty `diff.external` makes `git diff` die
+    env = {"GIT_CONFIG_GLOBAL": "/dev/null", "GIT_CONFIG_SYSTEM": "/dev/null", "PATH": os.environ["PATH"]}
+    subprocess.run(["git", "init", "-q"], cwd=tmp_path, check=True, env=env)
+    (tmp_path / "f").write_text("a\n", encoding="utf-8")
+    subprocess.run(["git", "add", "f"], cwd=tmp_path, check=True, env=env)
+    subprocess.run(["git", "-c", "user.email=t@e", "-c", "user.name=t", "commit", "-qm", "i"], cwd=tmp_path, check=True, env=env)
+    (tmp_path / "f").write_text("b\n", encoding="utf-8")
+    proc = subprocess.run(safe_git("diff"), cwd=tmp_path, capture_output=True, text=True, env=env)
+    assert proc.returncode == 0 and "+b" in proc.stdout

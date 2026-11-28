@@ -36,6 +36,7 @@ except ImportError:  # pragma: no cover - Python < 3.11
 import httpx
 
 from .formatters import build_formatters, format_file, formatter_enabled, formatter_is_custom
+from .gitsafe import safe_git
 from .guard import guarded as guard_untrusted, risk_level
 from .models import CheckpointMeta, FileChangeStat, FileSnapshot, Session, TodoItem, short_id
 from .permissions import (
@@ -2409,11 +2410,31 @@ class ToolExecutor:
         numbered = "\n".join(f"{idx}: {line}" for idx, line in enumerate(sliced, start=offset))
         return ToolResult(True, f"{len(sliced)}/{len(lines)} PDF lines", numbered or "(empty PDF)")
 
+    @staticmethod
+    def _text_arg(args: dict[str, Any], key: str) -> str | None:
+        """A text argument as the model sent it, or None when it is missing or null.
+
+        `str(None)` is the text "None" and a missing key used to become "": both silently wrote
+        the wrong thing into the user's file. Numbers and booleans are stringified; a JSON object
+        or array (a model "writing" a JSON file) is serialised as JSON, not as a Python repr.
+        """
+        value = args.get(key)
+        if value is None:
+            return None
+        if isinstance(value, str):
+            return value
+        if isinstance(value, (dict, list)):
+            return json.dumps(value, ensure_ascii=False, indent=2)
+        return str(value)
+
     def _tool_write(self, args: dict[str, Any]) -> ToolResult:
         raw = args.get("filePath") or args.get("path")
-        content = str(args.get("content", ""))
         if not raw:
             return ToolResult(False, "missing filePath", "filePath is required.")
+        content = self._text_arg(args, "content")
+        if content is None:
+            # Never guess: an omitted `content` must not truncate an existing file to nothing.
+            return ToolResult(False, "missing content", "`content` is required (use an empty string to create an empty file).")
 
         target = self.resolve_path(raw)
         rel = self.rel_display(target)
@@ -2493,12 +2514,16 @@ class ToolExecutor:
 
     def _tool_edit(self, args: dict[str, Any]) -> ToolResult:
         raw = args.get("filePath") or args.get("path")
-        old_str = str(args.get("oldString", "")).replace("\r\n", "\n")
-        new_str = str(args.get("newString", "")).replace("\r\n", "\n")
+        raw_old = self._text_arg(args, "oldString")
+        raw_new = self._text_arg(args, "newString")
+        old_str = (raw_old or "").replace("\r\n", "\n")
+        new_str = (raw_new or "").replace("\r\n", "\n")
         replace_all = bool(args.get("replaceAll", False))
 
         if not raw:
             return ToolResult(False, "missing filePath", "filePath is required.")
+        if raw_new is None:
+            return ToolResult(False, "missing newString", "`newString` is required (use an empty string to delete the match).")
         if not old_str:
             # `"".replace("", x)` inserts x between every character and `count("")`
             # matches everywhere, so an empty oldString would corrupt the file.
@@ -2581,9 +2606,12 @@ class ToolExecutor:
         for idx, ed in enumerate(edits, start=1):
             if not isinstance(ed, dict):
                 return ToolResult(False, f"edit #{idx} failed", f"edit #{idx} must be an object.")
-            old_s = str(ed.get("oldString", "")).replace("\r\n", "\n")
-            new_s = str(ed.get("newString", "")).replace("\r\n", "\n")
+            old_s = (self._text_arg(ed, "oldString") or "").replace("\r\n", "\n")
+            raw_new_s = self._text_arg(ed, "newString")
+            new_s = (raw_new_s or "").replace("\r\n", "\n")
             rep_all = bool(ed.get("replaceAll", False))
+            if raw_new_s is None:
+                return ToolResult(False, f"edit #{idx} failed", f"newString in edit #{idx} is required (use \"\" to delete).")
             if not old_s:
                 return ToolResult(False, f"edit #{idx} failed", f"oldString in edit #{idx} must not be empty.")
             if old_s not in updated:
@@ -2784,13 +2812,25 @@ class ToolExecutor:
                         "Re-read the file and regenerate the patch.",
                     )
                 pos = min(candidates, key=lambda p: abs(p - hint))
+            # Context lines keep the file's own text: they matched ignoring trailing whitespace, and
+            # the copy in the patch must not strip it from lines the patch does not change.
+            new_block = []
+            old_index = 0
+            for hunk_line in hunk_lines:
+                if hunk_line[0] == " ":
+                    new_block.append(output[pos + old_index])
+                    old_index += 1
+                elif hunk_line[0] == "-":
+                    old_index += 1
+                else:
+                    new_block.append(hunk_line[1:])
             output[pos : pos + len(old_block)] = new_block
             delta += len(new_block) - len(old_block)
             cursor = pos + len(new_block)
 
         new_content = "\n".join(output)
-        if old_content.endswith("\n") or not existed:
-            new_content += "\n"
+        if output and (old_content.endswith("\n") or not existed):
+            new_content += "\n"  # (a patch that deletes every line leaves an empty file, not "\n")
 
         atomic_write_text(target, new_content)
         self.invalidate_file_cache()
@@ -3177,11 +3217,11 @@ class ToolExecutor:
         if action == "status":
             cmd = ["status", "--short"]
         elif action == "diff":
-            cmd = ["diff"] + (["--staged"] if staged else []) + path_args
+            cmd = ["diff", "--no-ext-diff", "--no-textconv"] + (["--staged"] if staged else []) + path_args
         elif action == "log":
             cmd = ["log", "--oneline", f"-{limit}"] + path_args
         elif action == "show":
-            cmd = ["show", "--stat", "HEAD"] + path_args
+            cmd = ["show", "--stat", "--no-ext-diff", "--no-textconv", "HEAD"] + path_args
         elif action == "branch":
             cmd = ["rev-parse", "--abbrev-ref", "HEAD"]
         elif action == "blame":
@@ -3198,7 +3238,7 @@ class ToolExecutor:
             )
 
         try:
-            proc = await self._spawn_tool(["git", *cmd])
+            proc = await self._spawn_tool(safe_git(*cmd))
             out_b, _err = await asyncio.wait_for(proc.communicate(), timeout=20.0)
         except Exception as exc:
             return ToolResult(False, f"git {action} failed", f"git execution error: {exc}")
@@ -3284,7 +3324,7 @@ class ToolExecutor:
             return ToolResult(False, "unsupported bisect subaction", sub)
 
         try:
-            proc = await self._spawn_tool(["git", *cmd])
+            proc = await self._spawn_tool(safe_git(*cmd))
             out_b, _err = await asyncio.wait_for(proc.communicate(), timeout=30.0)
         except Exception as exc:
             return ToolResult(False, f"git bisect {sub} failed", f"git execution error: {exc}")

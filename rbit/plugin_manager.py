@@ -8,11 +8,32 @@ and appended to the workspace `plugins` config so the runtime loader picks them 
 from __future__ import annotations
 
 import json
+import os
 import shutil
 import subprocess
 import time
 from pathlib import Path
 from typing import Any
+
+
+#: Network git calls must not wait for a password prompt, run `ext::` helpers, or hang forever.
+_GIT_ENV = {"GIT_TERMINAL_PROMPT": "0"}
+_GIT_TIMEOUT = 180.0
+
+
+def _run_git(args: list[str], cwd: Path | None = None) -> subprocess.CompletedProcess[str]:
+    try:
+        return subprocess.run(
+            ["git", "-c", "protocol.ext.allow=never", *args],
+            cwd=str(cwd) if cwd else None,
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=_GIT_TIMEOUT,
+            env={**os.environ, **_GIT_ENV},
+        )
+    except (OSError, subprocess.SubprocessError) as exc:  # includes a timeout
+        return subprocess.CompletedProcess(args, 1, "", f"git failed: {exc}")
 
 
 class PluginManager:
@@ -75,6 +96,9 @@ class PluginManager:
         source = source.strip()
         if not source:
             return False, "package specifier is required"
+        if source.startswith("-"):
+            # `git clone --upload-pack=<command> ...` would run <command>: a source is never an option
+            return False, f"invalid package specifier: {source!r}"
         entries = self._read_registry()
         if any(entry.get("source") == source for entry in entries):
             return False, f"already installed: {source}"
@@ -84,17 +108,10 @@ class PluginManager:
             target = self.packages / self._name_for(source)
             if target.exists():
                 return False, f"target exists: {target}"
-            proc = subprocess.run(
-                ["git", "clone", "--depth", "1", source, str(target)],
-                capture_output=True,
-                text=True,
-                check=False,
-            )
+            proc = _run_git(["clone", "--depth", "1", "--", source, str(target)])
             if proc.returncode != 0:
                 return False, (proc.stderr or proc.stdout).strip()[:400]
-            commit = subprocess.run(
-                ["git", "rev-parse", "HEAD"], cwd=str(target), capture_output=True, text=True, check=False
-            ).stdout.strip()
+            commit = _run_git(["rev-parse", "HEAD"], cwd=target).stdout.strip()
             recording.update({"target": str(target), "commit": commit})
         elif Path(source).expanduser().exists():
             origin = Path(source).expanduser().resolve()
@@ -121,12 +138,8 @@ class PluginManager:
             path = Path(str(entry.get("target") or ""))
             if not self._is_git(source) or not path.exists():
                 continue
-            current = subprocess.run(
-                ["git", "rev-parse", "HEAD"], cwd=str(path), capture_output=True, text=True, check=False
-            ).stdout.strip()
-            remote = subprocess.run(
-                ["git", "ls-remote", source, "HEAD"], capture_output=True, text=True, check=False
-            ).stdout.split()
+            current = _run_git(["rev-parse", "HEAD"], cwd=path).stdout.strip()
+            remote = _run_git(["ls-remote", "--", source, "HEAD"]).stdout.split()
             latest = remote[0] if remote else ""
             if latest and current and latest != current:
                 updates.append({"target": str(path), "current": current[:8], "latest": latest[:8]})
@@ -142,13 +155,9 @@ class PluginManager:
             path = Path(str(entry.get("target") or ""))
             if not self._is_git(source) or not path.exists():
                 continue
-            proc = subprocess.run(
-                ["git", "pull", "--ff-only"], cwd=str(path), capture_output=True, text=True, check=False
-            )
+            proc = _run_git(["pull", "--ff-only"], cwd=path)
             if proc.returncode == 0:
-                commit = subprocess.run(
-                    ["git", "rev-parse", "HEAD"], cwd=str(path), capture_output=True, text=True, check=False
-                ).stdout.strip()
+                commit = _run_git(["rev-parse", "HEAD"], cwd=path).stdout.strip()
                 entry["commit"] = commit
                 messages.append(f"updated {path} -> {commit[:8]}")
             else:

@@ -235,6 +235,19 @@ def _needs_design_direction(text: str) -> bool:
     return not any(word in lowered for word in DESIGN_SPECIFIC_WORDS)
 
 
+def _api_error_text(status: int, body: str) -> str:
+    """The user-facing text for an HTTP error from the provider, with a hint that fits the status."""
+    if status in (401, 402, 403, 404):
+        hint = "Откройте `/connect` для настройки ключа или выберите `rbit/smart-local` в `/models`."
+    elif status == 429:
+        hint = "Провайдер ограничил частоту запросов или исчерпан лимит: повторите позже или смените модель в `/models`."
+    elif status >= 500:
+        hint = "Сбой на стороне провайдера: повторите позже или смените модель в `/models`."
+    else:
+        hint = "Проверьте параметры запроса и модель в `/models`."
+    return f"Ошибка API ({status}): `{body[:300]}`\n\n{hint}"
+
+
 ToolStartHook = Callable[[ToolCallRecord], Awaitable[None]]
 ToolEndHook = Callable[[ToolCallRecord], Awaitable[None]]
 StatusHook = Callable[[str], Awaitable[None]]
@@ -2113,6 +2126,7 @@ class AgentEngine:
             real_ids: set[int] = set()
             stream_error: str | None = None
             saw_done = False
+            stray_text = ""
             usage_chunk: dict[str, Any] | None = None
             try:
                 _t_req = time.perf_counter()
@@ -2133,14 +2147,11 @@ class AgentEngine:
                         continue
                     if resp.status_code >= 400:
                         err_body = (await resp.aread()).decode("utf-8", errors="replace")
-                        return (
-                            False,
-                            f"Ошибка API ({resp.status_code}): `{err_body[:300]}`\n\n"
-                            "Откройте `/connect` для настройки ключа или выберите `rbit/smart-local` в `/models`.",
-                            [],
-                        )
+                        return (False, _api_error_text(resp.status_code, err_body), [])
                     async for line in resp.aiter_lines():
                         if not line or not line.startswith("data:"):
+                            if line and not stray_text and not line.startswith((":", "event:", "id:", "retry:")):
+                                stray_text = line[:200]  # e.g. an HTML error page from a proxy
                             continue
                         raw_data = line[5:].strip()
                         if raw_data == "[DONE]":
@@ -2162,7 +2173,7 @@ class AgentEngine:
                         if isinstance(chunk.get("usage"), dict):
                             usage_chunk = chunk["usage"]
                         choices = chunk.get("choices") or []
-                        if not choices:
+                        if not choices or not isinstance(choices[0], dict):
                             continue
                         if choices[0].get("finish_reason"):
                             finish_reason = choices[0]["finish_reason"]
@@ -2243,6 +2254,13 @@ class AgentEngine:
                                         await on_status(f"стрим аргументов: {label}")
                                     except Exception:
                                         logger.debug("status hook failed", exc_info=True)
+                if stream_error is None and stray_text and not full_text and not tc_acc and not saw_done:
+                    return (
+                        False,
+                        f"Провайдер ответил не потоком SSE, а текстом: `{stray_text}`. "
+                        "Проверьте `api_base` (должен указывать на OpenAI-совместимый `/v1`).",
+                        [],
+                    )
                 if stream_error is not None:
                     if attempt < self.retry_attempts and not full_text and not tc_acc:
                         delay = self._retry_delay(attempt)
@@ -2381,12 +2399,7 @@ class AgentEngine:
                 await asyncio.sleep(delay)
                 continue
             if resp.status_code >= 400:
-                return (
-                    False,
-                    f"Ошибка API ({resp.status_code}): `{resp.text[:300]}`\n\n"
-                    "Откройте `/connect` для настройки ключа или выберите `rbit/smart-local` в `/models`.",
-                    [],
-                )
+                return (False, _api_error_text(resp.status_code, resp.text), [])
             try:
                 data = resp.json()
             except ValueError:

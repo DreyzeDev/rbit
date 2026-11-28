@@ -8,6 +8,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from .gitsafe import safe_git
+
 RISK_PATTERNS: list[tuple[str, str, int, str]] = [
     ("critical", r"PRIVATE KEY-----|AKIA[0-9A-Z]{16}|sk-[A-Za-z0-9]{20,}", 40, "possible secret in diff"),
     ("high", r"\b(eval|exec)\s*\(|subprocess\.(?:Popen|run)\([^)]*shell\s*=\s*True", 25, "code execution"),
@@ -61,7 +63,7 @@ class RiskReport:
 
 
 def _git(workspace: Path, *args: str) -> str:
-    proc = subprocess.run(["git", *args], cwd=str(workspace), capture_output=True, text=True, check=False)
+    proc = subprocess.run(safe_git(*args), cwd=str(workspace), capture_output=True, text=True, check=False)
     return proc.stdout if proc.returncode == 0 else ""
 
 
