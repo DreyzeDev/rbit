@@ -2844,3 +2844,20 @@ def test_tool_reference_page_is_up_to_date() -> None:
     spec.loader.exec_module(module)
     current = (root / "docs" / "site" / "tools.md").read_text(encoding="utf-8")
     assert current == module.render(), "docs/site/tools.md is stale: run `python scripts/gen_tool_docs.py`"
+
+
+@pytest.mark.asyncio
+async def test_patch_exemption_needs_every_header_to_be_a_credential_file(tmp_path: Path) -> None:
+    from rbit.agent import AgentEngine
+    from rbit.models import Session
+    from rbit.tools import ToolExecutor
+
+    ex = ToolExecutor(workspace=tmp_path, session=Session(), get_config=lambda: {})
+    key = "ghp_" + "a1B2c3D4e5F6g7H8i9J0k1L2m3N4o5P6q7R8"
+    two = (
+        f"--- /dev/null\n+++ b/.env\n@@ -0,0 +1 @@\n+T={key}\n"
+        f"--- /dev/null\n+++ b/../outside.py\n@@ -0,0 +1 @@\n+T={key}\n"
+    )
+    assert not (await ex.execute("apply_patch", {"patch": two}, "build")).ok  # a header that was dropped is not secret
+    (parts, text), _meta, _finish, _blocked = AgentEngine._gemini_merge([{"candidates": [{"content": {"parts": [{"functionCall": "x"}]}}]}])
+    assert parts == [] and text == ""  # a malformed call is not a part: the caller reports an empty response

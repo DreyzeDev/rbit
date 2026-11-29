@@ -35,7 +35,7 @@ from .router import apply_live_route, failover_candidates, role_models, router_e
 from .rules import load_rules
 from . import sandbox
 from .envscrub import sanitized_env
-from .usage import BudgetGuard, UsageLedger, estimate_cost, extract_provider_cost, normalize_budget_mode, split_usage
+from .usage import BUDGET_CONFIG_KEYS, BudgetGuard, UsageLedger, estimate_cost, extract_provider_cost, normalize_budget_mode, split_usage
 from .skills import load_skills, skills_prompt
 from .storage import StorageManager
 from .subagents import READONLY_TOOL_NAMES, SubagentDef, find_subagent, load_subagents, subagent_names
@@ -413,7 +413,9 @@ class _LoopGuard:
         if self._digests:
             import hashlib
 
-            self._digests[-1] = hashlib.sha1(result_text.encode("utf-8", "replace")).hexdigest()[:12]  # all of it: cheap
+            # bounded work for multi-megabyte outputs: the length plus the first and last 8 KB
+            sample = result_text if len(result_text) <= 16000 else f"{len(result_text)}|{result_text[:8000]}|{result_text[-8000:]}"
+            self._digests[-1] = hashlib.sha1(sample.encode("utf-8", "replace")).hexdigest()[:12]
 
 
 class AgentEngine:
@@ -2106,6 +2108,8 @@ class AgentEngine:
                 if "text" in part and parts and "text" in parts[-1] and "functionCall" not in parts[-1]:
                     extra = {k: v for k, v in part.items() if k != "text"}  # e.g. a thoughtSignature on a later chunk
                     parts[-1] = {**parts[-1], **extra, "text": str(parts[-1].get("text", "")) + str(part.get("text", ""))}
+                elif "functionCall" in part and not isinstance(part.get("functionCall"), dict):
+                    continue  # a malformed call is not a part: an otherwise empty reply becomes an "empty response" error
                 else:
                     parts.append(dict(part))
         text = "".join(str(part.get("text", "")) for part in parts if "text" in part)
@@ -3670,7 +3674,7 @@ class AgentEngine:
         if effective_model != model_id:
             effective_model, api_base, api_key = self._normalise_model_override(effective_model, api_base, api_key)
         # The daily / per-model caps bind a subagent's calls too (the turn's own check ran before it started).
-        has_budget = any(cfg.get(key) for key in ("daily_budget_usd", "model_budgets", "daily_token_limit", "budget_usd"))
+        has_budget = any(cfg.get(key) for key in BUDGET_CONFIG_KEYS)
         budget_ok, budget_msg = BudgetGuard(self.usage, cfg).check(effective_model) if has_budget else (True, "")
         if not budget_ok:
             return ToolResult(False, "subagent blocked: budget", f"Budget guard: {budget_msg}")

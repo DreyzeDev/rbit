@@ -7,7 +7,9 @@ from typing import Any
 
 import pytest
 
-hypothesis = pytest.importorskip("hypothesis")
+import os
+
+hypothesis = pytest.importorskip("hypothesis") if not os.environ.get("CI") else __import__("hypothesis")  # CI must not skip silently
 from hypothesis import HealthCheck, given, settings  # noqa: E402
 from hypothesis import strategies as st  # noqa: E402
 
@@ -252,8 +254,5 @@ def test_lsp_workspace_edit_parsing_survives_any_json(edit: Any) -> None:
     with tempfile.TemporaryDirectory() as tmp:
         client = lsp.LSPClient.__new__(lsp.LSPClient)
         client.workspace = Path(tmp).resolve()  # type: ignore[attr-defined]
-        try:
-            result = client._parse_workspace_edit(edit if isinstance(edit, dict) else {"changes": edit, "documentChanges": edit})
-        except (AttributeError, KeyError):
-            pytest.skip("client internals differ")
+        result = client._parse_workspace_edit(edit if isinstance(edit, dict) else {"changes": edit, "documentChanges": edit})
         assert isinstance(result, list)

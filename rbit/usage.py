@@ -37,6 +37,10 @@ WARN_THRESHOLDS: tuple[float, ...] = (0.5, 0.75, 0.9, 1.0)
 DEFAULT_DAILY_USD = 0.0
 DEFAULT_DAILY_TOKENS = 0
 
+#: Config keys that set a spending or token cap; BudgetGuard reads them and callers use this list to skip a check
+#: when none is set.
+BUDGET_CONFIG_KEYS = ("daily_budget_usd", "model_budgets", "daily_token_limit")
+
 _BUDGET_ALIASES = {
     "strict": "strict",
     "warn": "warn",
