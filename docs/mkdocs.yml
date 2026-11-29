@@ -26,6 +26,7 @@ theme:
 nav:
   - Обзор: index.md
   - Рецепты: recipes.md
+  - Конфигурация: config.md
 
 markdown_extensions:
   - admonition
