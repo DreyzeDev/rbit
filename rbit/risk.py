@@ -76,15 +76,22 @@ def analyze_risk(workspace: Path) -> RiskReport:
     current_file = ""
     current_line = 0
     seen: set[tuple[str, int, str]] = set()
+    in_hunk = False
     for raw in diff.splitlines():
-        if raw.startswith("+++ "):
+        if raw.startswith("diff --git"):
+            in_hunk = False
+            continue
+        if not in_hunk and raw.startswith("+++ "):
             current_file = raw[4:].strip().removeprefix("b/")
             continue
         if raw.startswith("@@"):
+            in_hunk = True
             match = re.search(r"\+(\d+)", raw)
             current_line = int(match.group(1)) if match else 0
             continue
-        if raw.startswith("+") and not raw.startswith("+++"):
+        if not in_hunk:
+            continue  # file headers (---, index, mode lines); inside a hunk every +/- line is content
+        if raw.startswith("+"):
             current_line += 1
             text = raw[1:]
             for severity, pattern, weight, message in RISK_PATTERNS:
@@ -96,7 +103,7 @@ def analyze_risk(workspace: Path) -> RiskReport:
                     excerpt = text.strip()[:160]
                     report.findings.append(Finding(severity, current_file, current_line, message, excerpt))
                     report.score += weight
-        elif raw.startswith("-") and not raw.startswith("---"):
+        elif raw.startswith("-"):
             report.deletions += 1
         elif not raw.startswith("\\"):
             report.additions += 1

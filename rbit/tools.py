@@ -111,7 +111,7 @@ _EXEC_PROGRAMS = frozenset(
 )
 
 _ENV_ASSIGNMENT = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=\S*$")
-_WRAPPER_COMMANDS = frozenset({"sudo", "doas", "env", "command", "exec", "nohup", "time", "nice", "builtin", "xargs"})
+_WRAPPER_COMMANDS = frozenset({"sudo", "doas", "env", "command", "exec", "nohup", "time", "nice", "builtin", "xargs", "timeout", "setsid", "stdbuf", "ionice", "watch"})
 
 
 class _SearchResultsParser(HTMLParser):
@@ -182,6 +182,11 @@ _WRAPPER_VALUE_OPTIONS: dict[str, frozenset[str]] = {
     "xargs": frozenset({"-n", "-I", "-P", "-L", "-s", "-d", "-E", "-a"}),
     "time": frozenset({"-f", "-o"}),
     "nohup": frozenset(),
+    "timeout": frozenset({"-s", "-k", "--signal", "--kill-after"}),
+    "setsid": frozenset(),
+    "stdbuf": frozenset({"-i", "-o", "-e"}),
+    "ionice": frozenset({"-c", "-n", "-p"}),
+    "watch": frozenset({"-n", "-d"}),
     "command": frozenset(),
     "exec": frozenset({"-a"}),
     "builtin": frozenset(),
@@ -217,11 +222,14 @@ def normalize_shell_statement(statement: str) -> str:
                 option = tokens.pop(0)
                 if option in takes_value and tokens:
                     tokens.pop(0)  # the option's value
+            if wrapper == "timeout" and tokens:
+                tokens.pop(0)  # the duration
             continue
         break
     if tokens:
         tokens[0] = _program_name(tokens[0])
     return " ".join(tokens)
+
 
 
 def _readonly_statement_ok(tokens: list[str]) -> bool:
@@ -1973,6 +1981,7 @@ class ToolExecutor:
     # --- Named Workspace Checkpoints (No Git required) ---
     MANIFEST_KEY = "__manifest__"
     TRUNCATED_KEY = "__truncated__"
+    EXACT_KEY = "__exact__"  # set on checkpoints whose text is the file's exact bytes (CRLF and BOM kept)
 
     def create_checkpoint(self, label: str = "") -> CheckpointMeta:
         files_map: dict[str, str] = {}
@@ -2003,6 +2012,7 @@ class ToolExecutor:
                 # restore_checkpoint from ever deleting it.
                 continue
         files_map[self.MANIFEST_KEY] = json.dumps(manifest, ensure_ascii=False)
+        files_map[self.EXACT_KEY] = "1"
         if truncated:
             # The file listing hit its cap: the manifest is incomplete, so a restore
             # must never delete "extra" files based on it.
@@ -2047,6 +2057,8 @@ class ToolExecutor:
         manifest = set(saved_files.keys())
         raw_blobs = saved_files.pop(self.storage.BLOBS_KEY, None)
         manifest.discard(self.storage.BLOBS_KEY)
+        exact = saved_files.pop(self.EXACT_KEY, None) is not None
+        manifest.discard(self.EXACT_KEY)
         raw_manifest = saved_files.pop(self.MANIFEST_KEY, None)
         saved_truncated = saved_files.pop(self.TRUNCATED_KEY, None) is not None
         manifest.discard(self.MANIFEST_KEY)
@@ -2069,8 +2081,13 @@ class ToolExecutor:
                 full.parent.mkdir(parents=True, exist_ok=True)
                 # Exact bytes: atomic_write_text would re-detect the encoding / line endings of whatever is on
                 # disk now and could write the wrong ones or refuse halfway through the restore.
-                atomic_write_bytes(full, content.encode("utf-8"), mode_from=full)
+                if exact:
+                    atomic_write_bytes(full, content.encode("utf-8"), mode_from=full)
+                else:  # an older checkpoint stored LF-normalised text: keep the file's own line endings
+                    atomic_write_text(full, content)
                 restored += 1
+            except FileEncodingError:
+                skipped += 1
             except OSError:
                 skipped += 1
         # Binary and large files stored beside the checkpoint.
@@ -3739,14 +3756,23 @@ class ToolExecutor:
                     except ValueError:
                         rel_parts = ()
                     resource = self.rel_display(target)
+                    effect = self.resolve_permission_effect("edit", resource, agent_mode)
                     if (rel_parts and is_protected_agent_path(rel_parts)) or (
                         not self._secret_reads_allowed() and is_secret_file(target)
-                    ) or self.resolve_permission_effect("edit", resource, agent_mode) == "deny":
+                    ) or effect == "deny":
                         return ToolResult(
                             False,
                             "rename blocked",
                             f"The rename would rewrite `{resource}`, which edit rules or protection forbid. Nothing was changed.",
                         )
+                    if effect == "ask":
+                        approved = await self.permission_cb("edit", resource) if self.permission_cb is not None else False
+                        if not approved:
+                            return ToolResult(
+                                False,
+                                "rename blocked",
+                                f"The rename would rewrite `{resource}`, and an edit rule says to ask first. Nothing was changed.",
+                            )
                 before: dict[Path, tuple[bool, str, bytes | None]] = {}
                 for target in targets:
                     try:
@@ -4657,7 +4683,7 @@ class ToolExecutor:
                 candidate.relative_to(self.workspace)
             except (ValueError, OSError):
                 return match.group(0)
-        if re.search(r"(?:^|[\s;|&=(<>])\.\.(?=$|[\s;|&/\\)\"'])", command):
+        if re.search(r"(?:^|[\s;|&=(<>\"'])\.\.(?=$|[\s;|&/\\)\"'])", command):
             return ".."  # `cd ..`, `ls ..` and `../x` alike
         if re.search(r"(?:^|[\s;|&=(<>\"'])(?:~|\$HOME|\$\{HOME\})(?=$|[\s;|&/\\)\"'])", command):
             return "~"

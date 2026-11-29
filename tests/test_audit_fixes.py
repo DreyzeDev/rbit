@@ -2332,7 +2332,7 @@ def test_bash_sandbox_blocks_posix_escapes_but_not_workspace_paths(tmp_path: Pat
 
     cfg = {"bash_sandbox": True}
     ex = ToolExecutor(workspace=tmp_path, session=Session(), get_config=lambda: cfg)
-    for bad in ("cat /etc/passwd", "cat ~/.ssh/config", "cd .. && ls", "ls ..", "echo hi > /tmp/x", 'cat "$HOME/.aws/credentials"', "rm -rf ../x"):
+    for bad in ("cat /etc/passwd", "cat ~/.ssh/config", "cd .. && ls", "ls ..", "echo hi > /tmp/x", 'cat "$HOME/.aws/credentials"', "rm -rf ../x", 'cat "../secret.txt"', "cd '..'"):
         assert ex._sandbox_violation(bad), bad
     for good in ("pytest -q", f"cat {tmp_path}/a.txt", "echo hi > /dev/null", "grep -r 'a/b' .", "sed 's/a/b/' x.txt", "curl https://example.com/x", "ls ./sub/..name"):
         assert not ex._sandbox_violation(good), good
@@ -2343,6 +2343,9 @@ def test_wrapped_and_path_qualified_commands_cannot_dodge_danger_checks_or_deny_
 
     assert normalize_shell_statement("sudo -u root git push origin x") == "git push origin x"
     assert normalize_shell_statement("nice -n 10 rm -rf x") == "rm -rf x"
+    assert normalize_shell_statement("timeout 5 rm -rf x") == "rm -rf x"
+    assert is_dangerous_command("timeout 5 rm -rf --no-preserve-root /")
+    assert is_dangerous_command("sudo -u root setsid git push --force origin main")
     assert is_dangerous_command("/bin/rm -rf --no-preserve-root /")
     assert is_dangerous_command("sudo -u root rm -rf --no-preserve-root /")
     assert not is_dangerous_command("sudo -u root ls /tmp")
@@ -2399,3 +2402,19 @@ async def test_git_diff_without_a_path_leaves_credential_files_out(tmp_path: Pat
     for action in ("diff",):
         res = await ex.execute("git", {"action": action}, "build")
         assert "SUPERSECRETVALUE123" not in res.output and "x = 2" in res.output
+
+
+def test_risk_review_counts_dash_lines_inside_hunks() -> None:
+    import subprocess
+
+    import rbit.risk as risk
+
+    diff = "diff --git a/a.md b/a.md\n--- a/a.md\n+++ b/a.md\n@@ -1,3 +1,3 @@\n a\n----\n+++i;\n b\n"
+    original = risk._git
+    risk._git = lambda _ws, *args: diff  # type: ignore[assignment]
+    try:
+        report = risk.analyze_risk(Path("."))
+    finally:
+        risk._git = original  # type: ignore[assignment]
+    assert report.deletions == 1
+    assert subprocess is not None
