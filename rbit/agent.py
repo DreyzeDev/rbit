@@ -299,7 +299,7 @@ _CUT_SHORT_MARKERS = (
 #: The native Gemini / Anthropic loops append their notice (as its own last paragraph) after the text of
 #: earlier steps. Only that paragraph counts: a reply that merely quotes such an error is a normal answer.
 _NATIVE_NOTICE_RE = re.compile(
-    r"^(?:(?:Gemini|Anthropic) (?:API error \((?P<status>\d{3})\)|network error|turn stopped)|Достигнут лимит)"
+    r"^(?:(?:Gemini|Anthropic) (?:API error \((?P<status>\d{3})\)|network error|turn stopped|error:)|Достигнут лимит)"
 )
 
 
@@ -1951,6 +1951,104 @@ class AgentEngine:
             out.append((cid, res, body or res.summary or "(no output)"))
         return out
 
+    async def _gemini_step(
+        self,
+        client: httpx.AsyncClient,
+        base_url: str,
+        api_key: str,
+        payload: dict[str, Any],
+        on_status: StatusHook,
+        on_text: StreamHook | None,
+        stream: bool,
+    ) -> tuple[str | None, list[dict[str, Any]], dict[str, Any] | None, str]:
+        """One Gemini call: `(error, parts, usageMetadata, finishReason)`. Streams (`alt=sse`) when asked to;
+        a server that answers with plain JSON is read as one response. Retries 429/5xx and network errors
+        until the first byte has arrived."""
+        url = f"{base_url}:streamGenerateContent" if stream else f"{base_url}:generateContent"
+        params = {"key": api_key, **({"alt": "sse"} if stream else {})}
+        for attempt in range(1, self.retry_attempts + 1):
+            last_try = attempt >= self.retry_attempts
+            try:
+                async with client.stream(
+                    "POST", url, params=params, headers={"Content-Type": "application/json"}, json=payload
+                ) as resp:
+                    if resp.status_code in RETRYABLE_STATUS and not last_try:
+                        delay = self._retry_delay(attempt, resp)
+                        await on_status(f"HTTP {resp.status_code} — повтор {attempt}/{self.retry_attempts - 1} через {delay:.1f}s...")
+                        await asyncio.sleep(delay)
+                        continue
+                    if resp.status_code >= 400:
+                        text = (await resp.aread()).decode("utf-8", "replace")
+                        return f"Gemini API error ({resp.status_code}): {_one_paragraph(text[:300])}", [], None, ""
+                    chunks: list[dict[str, Any]] = []
+                    if "text/event-stream" in resp.headers.get("content-type", ""):
+                        async for line in resp.aiter_lines():
+                            if not line.startswith("data:"):
+                                continue
+                            try:
+                                event = json.loads(line[5:].strip())
+                            except ValueError:
+                                continue
+                            if isinstance(event, dict):
+                                chunks.append(event)
+                                if on_text is not None:
+                                    await on_text(self._gemini_merge(chunks)[0][1])
+                    else:
+                        try:
+                            data = json.loads(await resp.aread())
+                        except ValueError:
+                            data = None
+                        chunks = [c for c in (data if isinstance(data, list) else [data]) if isinstance(c, dict)]
+                    if not chunks:
+                        return "Gemini error: malformed response", [], None, ""
+                    (parts, _text), meta, finish, blocked = self._gemini_merge(chunks)
+                    if not parts and not blocked and not finish:
+                        return "Gemini error: empty response", [], meta, ""
+                    if not parts and blocked:
+                        return f"Gemini error: the response was blocked ({blocked})", [], meta, ""
+                    return None, parts, meta, finish
+            except httpx.HTTPError as exc:
+                if last_try:
+                    return f"Gemini network error: {exc}", [], None, ""
+                delay = self._retry_delay(attempt)
+                await on_status(f"Сеть недоступна ({exc}) — повтор {attempt}/{self.retry_attempts - 1} через {delay:.1f}s...")
+                await asyncio.sleep(delay)
+        return "Gemini network error: retry attempts exhausted", [], None, ""
+
+    @staticmethod
+    def _gemini_merge(
+        chunks: list[dict[str, Any]]
+    ) -> tuple[tuple[list[dict[str, Any]], str], dict[str, Any] | None, str, str]:
+        """Merges streamed chunks: `((parts, text), usageMetadata, finishReason, blockReason)`.
+        Consecutive text parts are joined; function calls are kept whole."""
+        parts: list[dict[str, Any]] = []
+        meta: dict[str, Any] | None = None
+        finish = ""
+        blocked = ""
+        for chunk in chunks:
+            if isinstance(chunk.get("usageMetadata"), dict):
+                meta = chunk["usageMetadata"]
+            feedback = chunk.get("promptFeedback")
+            if isinstance(feedback, dict) and feedback.get("blockReason"):
+                blocked = str(feedback["blockReason"])
+            candidates = chunk.get("candidates") or []
+            candidate = candidates[0] if candidates and isinstance(candidates[0], dict) else {}
+            if candidate.get("finishReason"):
+                finish = str(candidate["finishReason"])
+                if finish not in ("STOP", "MAX_TOKENS"):
+                    blocked = blocked or finish
+            for part in (candidate.get("content") or {}).get("parts") or []:
+                if not isinstance(part, dict):
+                    continue
+                if part.get("thought"):
+                    continue  # reasoning summaries are not part of the answer
+                if "text" in part and parts and "text" in parts[-1] and "functionCall" not in parts[-1]:
+                    parts[-1] = {**parts[-1], "text": str(parts[-1].get("text", "")) + str(part.get("text", ""))}
+                else:
+                    parts.append(dict(part))
+        text = "".join(str(part.get("text", "")) for part in parts if "text" in part)
+        return (parts, text), meta, finish, blocked
+
     async def _run_gemini_compatible(
         self,
         session: Session,
@@ -2023,7 +2121,7 @@ class AgentEngine:
                     "parameters": function.get("parameters") or {"type": "object", "properties": {}},
                 }
             )
-        endpoint = f"{base}/models/{model}:generateContent"
+        endpoint = f"{base}/models/{model}"
         client_ctx = self.http_client or _http_client(120.0)
         max_steps = self._step_limit(cfg, agent_mode)
         loop_guard = _LoopGuard()
@@ -2032,41 +2130,31 @@ class AgentEngine:
         cost_per_1k = get_model_info(model_id, self.extra_models).cost_per_1k
         spent = 0.0
         step_texts: list[str] = []
+        streaming = bool(cfg.get("stream", True)) and on_stream_chunk is not None
 
         def _joined(extra: str = "") -> str:
             return "\n\n".join(p for p in [*step_texts, extra] if p and p.strip())
+
+        async def _live_text(partial: str) -> None:
+            if on_stream_chunk is not None:
+                await on_stream_chunk("\n\n".join(p for p in [*step_texts, partial] if p and p.strip()))
 
         try:
             for _ in range(max_steps):
                 payload: dict[str, Any] = {
                     "contents": contents,
                     "systemInstruction": {"parts": [{"text": system_text}]},
-                    "generationConfig": {"maxOutputTokens": int(cfg.get("max_tokens") or 4096)},
+                    "generationConfig": {"maxOutputTokens": int(cfg.get("max_tokens") or 8192)},
                 }
                 if tools and agent_mode != "plan":
                     payload["tools"] = [{"functionDeclarations": tools}]
-                try:
-                    response = await self._post_with_retry(
-                        client_ctx,
-                        endpoint,
-                        on_status,
-                        params={"key": api_key},
-                        headers={"Content-Type": "application/json"},
-                        json=payload,
-                    )
-                except httpx.HTTPError as exc:
-                    return _joined(f"Gemini network error: {exc}")
-                if response.status_code >= 400:
-                    return _joined(f"Gemini API error ({response.status_code}): {_one_paragraph(response.text[:300])}")
-                try:
-                    body = response.json()
-                    candidate = body["candidates"][0]["content"]
-                except (ValueError, KeyError, IndexError, TypeError):
-                    return _joined("Gemini error: malformed response")
-                parts = candidate.get("parts") or []
+                error, parts, meta, finish = await self._gemini_step(
+                    client_ctx, endpoint, api_key, payload, on_status, _live_text if streaming else None, streaming
+                )
+                if error is not None:
+                    return _joined(error)
                 text = "".join(str(part.get("text", "")) for part in parts if "text" in part)
                 calls = [part["functionCall"] for part in parts if "functionCall" in part]
-                meta = body.get("usageMetadata") if isinstance(body, dict) else None
                 usage = (
                     {
                         "prompt_tokens": meta.get("promptTokenCount") or 0,
@@ -2079,6 +2167,8 @@ class AgentEngine:
                     usage, json.dumps(payload, ensure_ascii=False), json.dumps(parts, ensure_ascii=False)
                 )
                 if not calls:
+                    if finish == "MAX_TOKENS":
+                        text += "\n\n[! ответ оборван: достигнут лимит max_tokens]"
                     full = _joined(text)
                     if on_stream_chunk is not None and full:
                         await on_stream_chunk(full)

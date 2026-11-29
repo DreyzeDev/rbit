@@ -1712,3 +1712,53 @@ async def test_anthropic_stream_edge_cases(tmp_path: Path) -> None:
     from rbit.agent import RETRYABLE_STATUS
 
     assert 529 in RETRYABLE_STATUS
+
+
+@pytest.mark.asyncio
+async def test_gemini_streams_text_function_calls_and_reports_truncation_and_blocks(tmp_path: Path) -> None:
+    (tmp_path / "a.txt").write_text("hello", encoding="utf-8")
+    urls: list[str] = []
+    chunks_seen: list[str] = []
+
+    def sse(*events: dict[str, Any]) -> httpx.Response:
+        body = "".join(f"data: {json.dumps(e)}\r\n\r\n" for e in events).encode("utf-8")
+        return httpx.Response(200, headers={"content-type": "text/event-stream"}, content=body)
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        urls.append(str(request.url))
+        n = len(urls)
+        if n == 1:
+            return sse(
+                {"candidates": [{"content": {"parts": [{"text": "Reading "}]}}]},
+                {"candidates": [{"content": {"parts": [{"text": "it."}, {"functionCall": {"name": "read", "args": {"filePath": "a.txt"}}}]}}]},
+                {"candidates": [{"finishReason": "STOP"}], "usageMetadata": {"promptTokenCount": 10, "candidatesTokenCount": 4}},
+            )
+        if n == 2:
+            return sse(
+                {"candidates": [{"content": {"parts": [{"text": "It says hello and then"}]}, "finishReason": "MAX_TOKENS"}]},
+            )
+        return sse({"promptFeedback": {"blockReason": "SAFETY"}})
+
+    cfg = {"api_key": "k", "protocol": "gemini", "api_base": "https://generativelanguage.googleapis.com/v1beta"}
+    engine = _engine(tmp_path, cfg, handler)
+    user = ChatMessage(id="u", role="user", content="what is in a.txt?")
+
+    async def on_chunk(text: str) -> None:
+        chunks_seen.append(text)
+
+    reply = await engine.run_turn(
+        Session(messages=[user]), user, "build", "gemini/gemini-2.5-pro", _noop, _noop, _noop, on_stream_chunk=on_chunk
+    )
+    assert "streamGenerateContent" in urls[0] and "alt=sse" in urls[0]
+    assert "Reading it." in reply.content and "It says hello and then" in reply.content and "max_tokens" in reply.content
+    assert any(c.endswith("Reading ") for c in chunks_seen)
+    assert [tc.name for tc in reply.tool_calls] == ["read"]
+
+    blocked_user = ChatMessage(id="u2", role="user", content="again")
+    blocked = await _engine(tmp_path, cfg, handler).run_turn(
+        Session(messages=[blocked_user]), blocked_user, "build", "gemini/gemini-2.5-pro", _noop, _noop, _noop
+    )
+    assert "blocked (SAFETY)" in blocked.content
+    from rbit.agent import _reply_was_cut_short
+
+    assert _reply_was_cut_short(blocked.content)
