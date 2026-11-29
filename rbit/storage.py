@@ -3,11 +3,11 @@
 from __future__ import annotations
 
 from datetime import datetime
+import hashlib
 import json
 import logging
 import os
 import re
-import shutil
 import time
 from pathlib import Path
 from typing import Any
@@ -915,15 +915,42 @@ class StorageManager:
     # --- Workspace Checkpoints (Git-independent time travel) ---
     BLOBS_KEY = "__blobs__"
 
-    def _blob_dir(self, cid: str) -> Path:
-        return self.checkpoints_dir / f"{cid}.blobs"
+    @property
+    def _blob_store(self) -> Path:
+        return self.checkpoints_dir / "blobs"
 
     def blob_path(self, cid: str, name: str) -> Path | None:
-        """The stored file for one blob of a checkpoint (names are `b<n>`: nothing else is ever opened)."""
-        if not _SAFE_ID_RE.match(str(cid or "")) or not re.fullmatch(r"b\d+", str(name or "")):
+        """The stored file for one blob (content-addressed: `name` is the sha256 of its bytes, so
+        nothing but a hex digest is ever opened and identical files are kept once)."""
+        if not re.fullmatch(r"[0-9a-f]{64}", str(name or "")):
             return None
-        path = self._blob_dir(cid) / name
+        path = self._blob_store / name
         return path if path.is_file() else None
+
+    def _gc_blobs(self) -> None:
+        """Drops blobs no remaining checkpoint refers to, and sidecars whose checkpoint is gone."""
+        if not self._blob_store.is_dir():
+            return
+        live_ids = {p.stem for p in self.checkpoints_dir.glob("*.json")}
+        referenced: set[str] = set()
+        for sidecar in self.checkpoints_dir.glob("*.blobs"):
+            cid = sidecar.name[: -len(".blobs")]
+            if cid not in live_ids:
+                try:
+                    sidecar.unlink()
+                except OSError:
+                    pass
+                continue
+            try:
+                referenced.update(str(v) for v in json.loads(sidecar.read_text(encoding="utf-8")).values())
+            except (OSError, ValueError, AttributeError):
+                continue
+        for blob in self._blob_store.iterdir():
+            if blob.name not in referenced:
+                try:
+                    blob.unlink()
+                except OSError:
+                    pass
 
     def save_checkpoint(
         self, label: str, files_map: dict[str, str], blobs: dict[str, bytes] | None = None
@@ -939,15 +966,22 @@ class StorageManager:
         if blobs:
             names: dict[str, str] = {}
             try:
-                blob_dir = self._blob_dir(cid)
-                blob_dir.mkdir(parents=True, exist_ok=True)
-                for index, (rel, data) in enumerate(blobs.items()):
-                    (blob_dir / f"b{index}").write_bytes(data)
-                    names[rel] = f"b{index}"
+                self._blob_store.mkdir(parents=True, exist_ok=True)
+                for rel, data in blobs.items():
+                    digest = hashlib.sha256(data).hexdigest()
+                    target = self._blob_store / digest
+                    if not target.exists():
+                        tmp = target.with_suffix(".tmp")
+                        tmp.write_bytes(data)
+                        os.replace(tmp, target)
+                    names[rel] = digest
+                # the sidecar (small) lets pruning find what a checkpoint holds without parsing its JSON
+                self._atomic_write_json(
+                    self.checkpoints_dir / f"{cid}.blobs", json.dumps(names, ensure_ascii=False)
+                )
                 files_map = {**files_map, self.BLOBS_KEY: json.dumps(names, ensure_ascii=False)}
             except OSError:
                 log.warning("could not store binary files in checkpoint %s", cid, exc_info=True)
-                shutil.rmtree(self._blob_dir(cid), ignore_errors=True)
         payload = {
             "id": cid,
             "label": label or f"Checkpoint {cid}",
@@ -988,9 +1022,13 @@ class StorageManager:
                 removed += 1
             except OSError:
                 continue
-            shutil.rmtree(self._blob_dir(path.stem), ignore_errors=True)
+            try:
+                (self.checkpoints_dir / f"{path.stem}.blobs").unlink()
+            except OSError:
+                pass
         if removed:
             self.invalidate_checkpoint_cache()
+        self._gc_blobs()
         return removed
 
     def list_checkpoints(self) -> list[CheckpointMeta]:

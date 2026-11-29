@@ -2240,8 +2240,15 @@ def test_checkpoints_restore_binary_and_large_files(tmp_path: Path) -> None:
     assert not (tmp_path / "__blobs__").exists()
 
     # the blob directory goes away with its checkpoint, and a hostile name opens nothing
-    assert storage.blob_path(meta.id, "../x") is None
+    assert storage.blob_path(meta.id, "../x") is None and storage.blob_path(meta.id, "b0") is None
+    stored = sorted(p.name for p in storage._blob_store.iterdir())
+    assert len(stored) == 2  # binary + big file, each once
+    for _ in range(3):
+        executor.create_checkpoint("same files again")
+    assert sorted(p.name for p in storage._blob_store.iterdir()) == stored  # identical files are shared
+    assert len(storage.list_checkpoints()) >= 4 and not any(".blobs" in c.id for c in storage.list_checkpoints())
+    (tmp_path / "logo.bin").write_bytes(b"other bytes")
+    for index in range(25):
+        executor.create_checkpoint(f"more {index}")
     storage.prune_checkpoints(keep=1)
-    for _ in range(25):
-        executor.create_checkpoint("more")
-    assert not storage._blob_dir(meta.id).exists()
+    assert len(list(storage._blob_store.iterdir())) <= 3  # blobs of rotated-out checkpoints are collected
