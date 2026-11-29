@@ -10,6 +10,7 @@ import os
 import random
 import re
 import signal
+import sys
 import subprocess
 import time
 from datetime import datetime, timezone
@@ -376,6 +377,22 @@ async def discover_ollama_models(timeout: float = 1.2) -> list[ModelInfo]:
     return discovered
 
 
+class _LoopGuard:
+    """Detects a model that is going round in circles: the same tool calls four times in a row, or the
+    same call eight times within the last sixteen steps (A, B, A, B, ...). Without a step limit this is
+    what ends an unproductive turn."""
+
+    def __init__(self) -> None:
+        self._recent: list[str] = []
+
+    def stuck(self, signature: str) -> bool:
+        self._recent.append(signature)
+        del self._recent[:-16]
+        if len(self._recent) >= 4 and len(set(self._recent[-4:])) == 1:
+            return True
+        return self._recent.count(signature) >= 8
+
+
 class AgentEngine:
     def __init__(
         self,
@@ -577,6 +594,17 @@ class AgentEngine:
             "read", {"filePath": actual, "offset": offset, "limit": limit}, agent_mode=agent_mode
         )
         return f'<file path="{rel}">\n{res.output}\n</file>'
+
+    @staticmethod
+    def _step_limit(cfg: dict[str, Any], agent_mode: str) -> int:
+        """Tool-call steps per turn: unlimited unless `max_steps` is a positive number. A stuck model is
+        stopped by the loop guard, a runaway bill by `max_cost_usd`, and the user by Esc / Ctrl+C."""
+        raw = cfg.get("max_steps")
+        try:
+            value = int(raw) if raw not in (None, "") else 0
+        except (TypeError, ValueError):
+            return sys.maxsize
+        return value if value > 0 else sys.maxsize
 
     @staticmethod
     def _with_earlier_steps(notice: str, step_texts: list[str]) -> str:
@@ -1506,7 +1534,7 @@ class AgentEngine:
         headers = self._build_headers(api_key)
 
         cfg_limits = self.get_config()
-        max_steps = max(1, int(cfg_limits.get("max_steps", 50) or 50))
+        max_steps = self._step_limit(cfg_limits, agent_mode)
         raw_max_cost = cfg_limits.get("max_cost_usd")
         max_cost = float(raw_max_cost) if raw_max_cost not in (None, "", 0, "0") else None
         cost_per_1k = get_model_info(model_id, self.extra_models).cost_per_1k
@@ -1516,8 +1544,7 @@ class AgentEngine:
             nonlocal spent_usd
             await on_status(f"Запрос к {model_id}...")
             step_texts: list[str] = []
-            last_call_sig = ""
-            repeat_streak = 0
+            loop_guard = _LoopGuard()
 
             async def cumulative_chunk(partial: str) -> None:
                 # The app renders ONE live card per turn: feed it the text of
@@ -1647,15 +1674,10 @@ class AgentEngine:
                     ],
                     sort_keys=True,
                 )
-                if call_sig == last_call_sig:
-                    repeat_streak += 1
-                else:
-                    last_call_sig = call_sig
-                    repeat_streak = 1
-                if repeat_streak >= 4:
+                if loop_guard.stuck(call_sig):
                     parts = [*step_texts, content] if content and content.strip() else list(step_texts)
                     full = "\n\n".join(p for p in parts if p and p.strip())
-                    note = "\n\n[Loop guard] Stopped after 4 identical consecutive tool-call steps."
+                    note = "\n\n[Loop guard] Stopped: the model keeps repeating the same tool calls."
                     return (full + note) if full else note.strip()
 
                 self._ensure_call_ids(tool_calls)
@@ -1686,7 +1708,7 @@ class AgentEngine:
                         step_texts,
                     )
 
-            notice = f"**[Max steps]** Достигнут лимит шагов вызова инструментов ({max_steps})."
+            notice = f"**[Max steps]** Достигнут лимит шагов вызова инструментов ({max_steps}). Продолжите ход следующим сообщением или поднимите `max_steps` в конфиге."
             parts = [*step_texts, notice]
             return "\n\n".join(p for p in parts if p and p.strip())
 
@@ -1970,7 +1992,8 @@ class AgentEngine:
             )
         endpoint = f"{base}/models/{model}:generateContent"
         client_ctx = self.http_client or _http_client(120.0)
-        max_steps = max(1, int(cfg.get("max_steps", 50) or 50))
+        max_steps = self._step_limit(cfg, agent_mode)
+        loop_guard = _LoopGuard()
         raw_max_cost = cfg.get("max_cost_usd")
         max_cost = float(raw_max_cost) if raw_max_cost not in (None, "", 0, "0") else None
         cost_per_1k = get_model_info(model_id, self.extra_models).cost_per_1k
@@ -2029,6 +2052,8 @@ class AgentEngine:
                     return full
                 if text.strip():
                     step_texts.append(text)
+                if loop_guard.stuck(json.dumps([(c.get("name"), c.get("args")) for c in calls], sort_keys=True, default=str)):
+                    return _joined("[Loop guard] Stopped: the model keeps repeating the same tool calls.")
                 contents.append({"role": "model", "parts": parts})
                 results = await self._run_native_calls(
                     [
@@ -2144,7 +2169,8 @@ class AgentEngine:
         }
         max_tokens = int(cfg.get("max_tokens") or 4096)
         client_ctx = self.http_client or _http_client(120.0)
-        max_steps = max(1, int(cfg.get("max_steps", 50) or 50))
+        max_steps = self._step_limit(cfg, agent_mode)
+        loop_guard = _LoopGuard()
         raw_max_cost = cfg.get("max_cost_usd")
         max_cost = float(raw_max_cost) if raw_max_cost not in (None, "", 0, "0") else None
         cost_per_1k = get_model_info(model_id, self.extra_models).cost_per_1k
@@ -2192,6 +2218,8 @@ class AgentEngine:
                     return full
                 if text.strip():
                     step_texts.append(text)
+                if loop_guard.stuck(json.dumps([(c.get("name"), c.get("input")) for c in tool_calls], sort_keys=True, default=str)):
+                    return _joined("[Loop guard] Stopped: the model keeps repeating the same tool calls.")
                 messages.append({"role": "assistant", "content": blocks})
                 calls = [
                     (

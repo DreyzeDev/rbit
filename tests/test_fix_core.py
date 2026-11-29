@@ -554,7 +554,7 @@ async def test_anthropic_history_and_steps_keep_tool_results(tmp_path: Path) -> 
         if n <= 12:  # more than the old hard 10-iteration cap
             return httpx.Response(200, json={"content": [
                 {"type": "text", "text": f"step{n}"},
-                {"type": "tool_use", "id": f"t{n}", "name": "todowrite", "input": {"todos": []}},
+                {"type": "tool_use", "id": f"t{n}", "name": "todowrite", "input": {"todos": [], "step": n}},
             ]})
         return httpx.Response(200, json={"content": [{"type": "text", "text": "final"}]})
 

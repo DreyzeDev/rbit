@@ -2177,3 +2177,32 @@ def test_native_notice_is_the_final_paragraph_and_quoted_errors_are_not_failures
     quoted = "Here is what happens:\n\nGemini API error (429) is returned when quota is exhausted.\n\nTo fix it, wait."
     assert not AgentEngine._is_failover_error(quoted) and not _reply_was_cut_short(quoted)
     assert not _reply_was_cut_short("Step text [! поток оборван до завершения: часть вызовов неполная]")
+
+
+def test_tool_steps_are_unlimited_by_default_and_the_loop_guard_stops_circles() -> None:
+    import sys
+
+    from rbit.agent import AgentEngine, _LoopGuard
+
+    limit = AgentEngine._step_limit
+    assert limit({}, "build") == sys.maxsize and limit({}, "autopilot") == sys.maxsize
+    assert limit({"max_steps": 0}, "build") == sys.maxsize and limit({"max_steps": "abc"}, "build") == sys.maxsize
+    assert limit({"max_steps": 80}, "build") == 80 and limit({"max_steps": -3}, "build") == sys.maxsize
+
+    guard = _LoopGuard()
+    assert not any(guard.stuck(f"call-{i}") for i in range(500))  # distinct work never trips it
+    guard = _LoopGuard()
+    assert [guard.stuck("a"), guard.stuck("a"), guard.stuck("a")] == [False, False, False]
+    assert guard.stuck("a")  # four identical in a row
+    guard = _LoopGuard()
+    hits = [guard.stuck(sig) for sig in ["a", "b"] * 8]
+    assert hits[-1] and not any(hits[:-2])  # A, B, A, B ... eight times
+
+
+def test_acp_stop_reasons_cover_truncation_step_limit_and_native_errors(tmp_path: Path) -> None:
+    import inspect
+
+    from rbit import acp
+
+    source = inspect.getsource(acp)
+    assert '"max_turn_requests"' in source and "лимит max_tokens" in source

@@ -112,10 +112,16 @@ class ACPServer:
         if getattr(reply, "interrupted", False):
             return "cancelled"
         content = reply.content or ""
-        if content.startswith("Ошибка API") or content.startswith("**Budget guard"):
+        from .agent import _native_notice
+
+        if content.startswith("Ошибка API") or content.startswith("**Budget guard") or (
+            (notice := _native_notice(content)) is not None and notice.group("status")
+        ):
             return "refusal"
-        if "max_tokens" in content[:200] and "cut off" in content[:400]:
+        if "лимит max_tokens" in content[-200:] or ("max_tokens" in content[:200] and "cut off" in content[:400]):
             return "max_tokens"
+        if content.startswith("**[Max steps]**") or "step limit (" in content[-200:]:
+            return "max_turn_requests"
         return "end_turn"
 
     async def handle(self, message: dict[str, Any], notify: Callable[[dict[str, Any]], Awaitable[None]]) -> dict[str, Any] | None:
