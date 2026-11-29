@@ -45,7 +45,22 @@ jobs:
           python -m rbit --generate-completion bash > /dev/null
 
       - name: Tests
+        if: matrix.python-version != '3.12'
         run: pytest -q
+
+      # One job also measures coverage: the report lists the modules with the least of it, so gaps stay visible.
+      - name: Tests with coverage
+        if: matrix.python-version == '3.12'
+        run: |
+          pytest -q --cov=rbit --cov-report=term:skip-covered --cov-report=xml
+          python scripts/coverage_summary.py coverage.xml >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload coverage report
+        if: matrix.python-version == '3.12'
+        uses: actions/upload-artifact@v4
+        with:
+          name: coverage-xml
+          path: coverage.xml
 
   smoke:
     runs-on: ${{ matrix.os }}

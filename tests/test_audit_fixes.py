@@ -2812,3 +2812,23 @@ async def test_secret_guard_examples_cannot_hide_real_keys_and_patches_to_env_ar
     assert not (await ex.execute("write", {"filePath": "d.md", "content": f"AKIAIOSFODNN7EXAMPLE\nTOKEN={key}"}, "build")).ok
     patch = f"--- /dev/null\n+++ b/.env\n@@ -0,0 +1 @@\n+GITHUB_TOKEN={key}\n"
     assert (await ex.execute("apply_patch", {"patch": patch}, "build")).ok
+
+
+def test_coverage_summary_lists_the_least_covered_modules(tmp_path: Path) -> None:
+    import importlib.util
+
+    root = Path(__file__).resolve().parent.parent
+    spec = importlib.util.spec_from_file_location("coverage_summary", root / "scripts" / "coverage_summary.py")
+    assert spec and spec.loader
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    xml = tmp_path / "c.xml"
+    xml.write_text(
+        '<coverage line-rate="0.75"><packages><package><classes>'
+        '<class filename="rbit/a.py"><lines><line number="1" hits="1"/><line number="2" hits="0"/></lines></class>'
+        '<class filename="rbit/b.py"><lines><line number="1" hits="1"/></lines></class>'
+        "</classes></package></packages></coverage>",
+        encoding="utf-8",
+    )
+    text = module.summarize(str(xml))
+    assert "75.0%" in text and text.index("rbit/a.py") < text.index("rbit/b.py")
