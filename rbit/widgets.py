@@ -632,11 +632,11 @@ class ToolCallCard(Static):
         # 2. Symbols / diagnostics / lint / git / subagent
         if name in ("symbols", "diagnostics", "lint", "git", "subagent") and not is_err:
             icons = {
-                "symbols": ("⌘", "#5c9cf5"),
-                "diagnostics": ("⚕", "#fab283"),
-                "lint": ("⚑", "#e5c07b"),
-                "git": ("⎇", "#9d7cd8"),
-                "subagent": ("⤷", "#7fd88f"),
+                "symbols": ("#", "#5c9cf5"),
+                "diagnostics": ("!", "#fab283"),
+                "lint": ("~", "#e5c07b"),
+                "git": ("*", "#9d7cd8"),
+                "subagent": ("↳", "#7fd88f"),
             }
             icon, icon_color = icons[name]
             line = Text()
