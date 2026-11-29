@@ -1968,6 +1968,9 @@ class AgentEngine:
         params = {"key": api_key, **({"alt": "sse"} if stream else {})}
         for attempt in range(1, self.retry_attempts + 1):
             last_try = attempt >= self.retry_attempts
+            chunks: list[dict[str, Any]] = []
+            live_text = ""
+            retry_error = ""
             try:
                 async with client.stream(
                     "POST", url, params=params, headers={"Content-Type": "application/json"}, json=payload
@@ -1980,7 +1983,6 @@ class AgentEngine:
                     if resp.status_code >= 400:
                         text = (await resp.aread()).decode("utf-8", "replace")
                         return f"Gemini API error ({resp.status_code}): {_one_paragraph(text[:300])}", [], None, ""
-                    chunks: list[dict[str, Any]] = []
                     if "text/event-stream" in resp.headers.get("content-type", ""):
                         async for line in resp.aiter_lines():
                             if not line.startswith("data:"):
@@ -1989,10 +1991,30 @@ class AgentEngine:
                                 event = json.loads(line[5:].strip())
                             except ValueError:
                                 continue
-                            if isinstance(event, dict):
-                                chunks.append(event)
-                                if on_text is not None:
-                                    await on_text(self._gemini_merge(chunks)[0][1])
+                            if not isinstance(event, dict):
+                                continue
+                            error = event.get("error")
+                            if isinstance(error, dict):  # an error sent after the 200 headers
+                                code = int(error.get("code") or 0)
+                                message = f"Gemini API error ({code or 'stream'}): {_one_paragraph(str(error.get('message', ''))[:300])}"
+                                if chunks:
+                                    chunks.append({"candidates": [{"finishReason": "STREAM_ERROR"}]})
+                                    break
+                                if code in RETRYABLE_STATUS and not last_try:
+                                    retry_error = message
+                                    break
+                                return message, [], None, ""
+                            chunks.append(event)
+                            if on_text is not None:
+                                added = self._gemini_merge([event])[0][1]
+                                if added:
+                                    live_text += added
+                                    await on_text(live_text)
+                        if retry_error:
+                            delay = self._retry_delay(attempt)
+                            await on_status(f"Gemini: {retry_error[:80]} — повтор {attempt}/{self.retry_attempts - 1} через {delay:.1f}s...")
+                            await asyncio.sleep(delay)
+                            continue
                     else:
                         try:
                             data = json.loads(await resp.aread())
@@ -2001,19 +2023,27 @@ class AgentEngine:
                         chunks = [c for c in (data if isinstance(data, list) else [data]) if isinstance(c, dict)]
                     if not chunks:
                         return "Gemini error: malformed response", [], None, ""
-                    (parts, _text), meta, finish, blocked = self._gemini_merge(chunks)
-                    if not parts and not blocked and not finish:
-                        return "Gemini error: empty response", [], meta, ""
-                    if not parts and blocked:
-                        return f"Gemini error: the response was blocked ({blocked})", [], meta, ""
-                    return None, parts, meta, finish
+                    return self._gemini_result(chunks)
             except httpx.HTTPError as exc:
+                if chunks:  # part of the answer already arrived: keep it, say so, never re-send
+                    chunks.append({"candidates": [{"finishReason": "STREAM_ERROR"}]})
+                    return self._gemini_result(chunks)
                 if last_try:
                     return f"Gemini network error: {exc}", [], None, ""
                 delay = self._retry_delay(attempt)
                 await on_status(f"Сеть недоступна ({exc}) — повтор {attempt}/{self.retry_attempts - 1} через {delay:.1f}s...")
                 await asyncio.sleep(delay)
         return "Gemini network error: retry attempts exhausted", [], None, ""
+
+    def _gemini_result(
+        self, chunks: list[dict[str, Any]]
+    ) -> tuple[str | None, list[dict[str, Any]], dict[str, Any] | None, str]:
+        (parts, _text), meta, finish, blocked = self._gemini_merge(chunks)
+        if not parts:
+            if blocked:
+                return f"Gemini error: the response was blocked ({blocked})", [], meta, ""
+            return f"Gemini error: empty response (finish reason: {finish or 'none'})", [], meta, ""
+        return None, parts, meta, finish
 
     @staticmethod
     def _gemini_merge(
@@ -2035,7 +2065,7 @@ class AgentEngine:
             candidate = candidates[0] if candidates and isinstance(candidates[0], dict) else {}
             if candidate.get("finishReason"):
                 finish = str(candidate["finishReason"])
-                if finish not in ("STOP", "MAX_TOKENS"):
+                if finish not in ("STOP", "MAX_TOKENS", "STREAM_ERROR"):
                     blocked = blocked or finish
             for part in (candidate.get("content") or {}).get("parts") or []:
                 if not isinstance(part, dict):
@@ -2043,7 +2073,8 @@ class AgentEngine:
                 if part.get("thought"):
                     continue  # reasoning summaries are not part of the answer
                 if "text" in part and parts and "text" in parts[-1] and "functionCall" not in parts[-1]:
-                    parts[-1] = {**parts[-1], "text": str(parts[-1].get("text", "")) + str(part.get("text", ""))}
+                    extra = {k: v for k, v in part.items() if k != "text"}  # e.g. a thoughtSignature on a later chunk
+                    parts[-1] = {**parts[-1], **extra, "text": str(parts[-1].get("text", "")) + str(part.get("text", ""))}
                 else:
                     parts.append(dict(part))
         text = "".join(str(part.get("text", "")) for part in parts if "text" in part)
@@ -2158,7 +2189,8 @@ class AgentEngine:
                 usage = (
                     {
                         "prompt_tokens": meta.get("promptTokenCount") or 0,
-                        "completion_tokens": meta.get("candidatesTokenCount") or 0,
+                        # thinking models bill their reasoning tokens as output
+                        "completion_tokens": (meta.get("candidatesTokenCount") or 0) + (meta.get("thoughtsTokenCount") or 0),
                     }
                     if isinstance(meta, dict)
                     else None
@@ -2166,9 +2198,16 @@ class AgentEngine:
                 step_tokens = self._account_native(
                     usage, json.dumps(payload, ensure_ascii=False), json.dumps(parts, ensure_ascii=False)
                 )
+                if finish == "MAX_TOKENS" and calls:
+                    calls = []  # its arguments may be cut off mid-way: never run them
+                    text += "\n\n[! ответ оборван: достигнут лимит max_tokens, вызов инструмента не выполнен]"
                 if not calls:
-                    if finish == "MAX_TOKENS":
+                    if finish == "MAX_TOKENS" and "max_tokens" not in text[-120:]:
                         text += "\n\n[! ответ оборван: достигнут лимит max_tokens]"
+                    elif finish == "STREAM_ERROR":
+                        text += "\n\n[! поток прерван: ответ получен не полностью]"
+                    elif finish not in ("", "STOP", "MAX_TOKENS"):
+                        text += f"\n\n[! ответ оборван: Gemini остановил ответ ({finish})]"
                     full = _joined(text)
                     if on_stream_chunk is not None and full:
                         await on_stream_chunk(full)

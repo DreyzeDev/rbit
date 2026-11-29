@@ -1762,3 +1762,62 @@ async def test_gemini_streams_text_function_calls_and_reports_truncation_and_blo
     from rbit.agent import _reply_was_cut_short
 
     assert _reply_was_cut_short(blocked.content)
+
+
+@pytest.mark.asyncio
+async def test_gemini_failure_modes(tmp_path: Path) -> None:
+    from rbit.agent import AgentEngine
+
+    def sse(*events: dict[str, Any]) -> httpx.Response:
+        body = "".join(f"data: {json.dumps(e)}\n\n" for e in events).encode("utf-8")
+        return httpx.Response(200, headers={"content-type": "text/event-stream"}, content=body)
+
+    scenarios: dict[str, Any] = {}
+    seen = {"n": 0}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen["n"] += 1
+        return scenarios["next"](seen["n"])
+
+    cfg = {"api_key": "k", "protocol": "gemini", "api_base": "https://generativelanguage.googleapis.com/v1beta"}
+
+    async def run(make: Any, stream_sink: bool = False) -> Any:
+        seen["n"] = 0
+        scenarios["next"] = make
+        engine = _engine(tmp_path, cfg, handler)
+        user = ChatMessage(id="u", role="user", content="go")
+
+        async def sink(_t: str) -> None:
+            return None
+
+        return await engine.run_turn(
+            Session(messages=[user]), user, "build", "gemini/gemini-2.5-pro", _noop, _noop, _noop,
+            on_stream_chunk=sink if stream_sink else None,
+        )
+
+    # plain JSON (no streaming), SAFETY stop with partial text, thought parts filtered
+    reply = await run(lambda n: httpx.Response(200, json={"candidates": [{"content": {"parts": [
+        {"text": "hidden thoughts", "thought": True}, {"text": "Partial answer"}]}, "finishReason": "SAFETY"}]}))
+    assert "Partial answer" in reply.content and "hidden thoughts" not in reply.content and "SAFETY" in reply.content
+    # an error event after the 200 headers is retried, then succeeds
+    reply = await run(lambda n: sse({"error": {"code": 503, "message": "overloaded"}}) if n == 1
+                      else sse({"candidates": [{"content": {"parts": [{"text": "fine"}]}, "finishReason": "STOP"}]}), True)
+    assert reply.content.endswith("fine") and seen["n"] == 2
+    # a stream error after partial text keeps the text and says so
+    reply = await run(lambda n: sse({"candidates": [{"content": {"parts": [{"text": "half"}]}}]},
+                                    {"error": {"code": 500, "message": "boom"}}), True)
+    assert "half" in reply.content and "поток прерван" in reply.content and seen["n"] == 1
+    # empty STOP is an error, not a blank reply
+    reply = await run(lambda n: httpx.Response(200, json={"candidates": [{"finishReason": "STOP"}]}))
+    assert "empty response" in reply.content
+    # 429 then success
+    reply = await run(lambda n: httpx.Response(429, text="slow down") if n == 1
+                      else httpx.Response(200, json={"candidates": [{"content": {"parts": [{"text": "ok"}]}, "finishReason": "STOP"}]}))
+    assert reply.content.endswith("ok")
+    # MAX_TOKENS with a function call: the call is not run
+    reply = await run(lambda n: httpx.Response(200, json={"candidates": [{"content": {"parts": [
+        {"functionCall": {"name": "write", "args": {"filePath": "cut.txt", "content": "par"}}}]}, "finishReason": "MAX_TOKENS"}]}))
+    assert not (tmp_path / "cut.txt").exists() and "max_tokens" in reply.content
+    merged = AgentEngine._gemini_merge([{"candidates": [{"content": {"parts": [{"text": "a"}]}}]},
+                                         {"candidates": [{"content": {"parts": [{"text": "b", "thoughtSignature": "sig"}]}}]}])
+    assert merged[0][0] == [{"text": "ab", "thoughtSignature": "sig"}]
