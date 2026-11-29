@@ -27,6 +27,7 @@ nav:
   - Обзор: index.md
   - Рецепты: recipes.md
   - Конфигурация: config.md
+  - Инструменты: tools.md
 
 markdown_extensions:
   - admonition

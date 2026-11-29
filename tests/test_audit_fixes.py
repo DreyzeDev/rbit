@@ -2832,3 +2832,15 @@ def test_coverage_summary_lists_the_least_covered_modules(tmp_path: Path) -> Non
     )
     text = module.summarize(str(xml))
     assert "75.0%" in text and text.index("rbit/a.py") < text.index("rbit/b.py")
+
+
+def test_tool_reference_page_is_up_to_date() -> None:
+    import importlib.util
+
+    root = Path(__file__).resolve().parent.parent
+    spec = importlib.util.spec_from_file_location("gen_tool_docs", root / "scripts" / "gen_tool_docs.py")
+    assert spec and spec.loader
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    current = (root / "docs" / "site" / "tools.md").read_text(encoding="utf-8")
+    assert current == module.render(), "docs/site/tools.md is stale: run `python scripts/gen_tool_docs.py`"
