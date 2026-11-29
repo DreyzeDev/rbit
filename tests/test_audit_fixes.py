@@ -2739,3 +2739,22 @@ def test_config_validation_reports_wrong_types_and_choices_only() -> None:
     for key in ("max_steps", "stream", "shell_sandbox", "max_tokens", "auto_compact_at", "max_cost_usd", "mcp"):
         assert f"`{key}`" in text, key
     assert validate_config({"max_steps": True})  # a bool is not an int here
+
+
+@pytest.mark.asyncio
+async def test_real_credentials_are_not_written_into_source_files(tmp_path: Path) -> None:
+    from rbit.models import Session
+    from rbit.tools import ToolExecutor
+
+    cfg: dict[str, Any] = {}
+    ex = ToolExecutor(workspace=tmp_path, session=Session(), get_config=lambda: cfg)
+    ex.always_allow_bash = True
+    key = "ghp_" + "a1B2c3D4e5F6g7H8i9J0k1L2m3N4o5P6q7R8"
+    blocked = await ex.execute("write", {"filePath": "app.py", "content": f"TOKEN = '{key}'\n"}, "build")
+    assert not blocked.ok and "credential" in blocked.output and not (tmp_path / "app.py").exists()
+    pem = "-----BEGIN OPENSSH PRIVATE KEY-----\nabc\n-----END OPENSSH PRIVATE KEY-----"
+    assert not (await ex.execute("write", {"filePath": "k.txt", "content": pem}, "build")).ok
+    assert (await ex.execute("write", {"filePath": ".env", "content": f"TOKEN={key}\n"}, "build")).ok  # the user's own .env
+    assert (await ex.execute("write", {"filePath": "doc.md", "content": "use sk-... or ghp_xxx placeholders"}, "build")).ok
+    cfg["allow_secret_writes"] = True
+    assert (await ex.execute("write", {"filePath": "ok.py", "content": f"T='{key}'"}, "build")).ok

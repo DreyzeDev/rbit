@@ -30,6 +30,7 @@ Everything listed under "Fixed" and "Changed" of 1.7.0 below that was added afte
 - The `subagent` tool goes through the executor like every other tool (permissions, `tool.execute.before` plugin hooks, audit); the loop guard counts a repeated call as progress when its output keeps changing (polling a build, a growing log).
 - `scripts/check_versions.py` (pyproject, `rbit/__init__`, desktop `package.json`, tag) runs in CI; `.pre-commit-config.yaml` mirrors the CI checks.
 - Config validation (`rbit/configcheck.py`): `rbit doctor` and the TUI report wrong types and unknown choices (`max_steps: "50"`, `shell_sandbox: "maybe"`, ...) instead of ignoring them.
+- Pre-write secret guard: `write`/`edit`/`multi_edit` refuse content holding a real credential (private key block, AWS key id, GitHub/Anthropic/Slack token) unless the target is a credential file such as `.env` or `allow_secret_writes: true`.
 - Scheduled (unattended) runs keep a 200-step cap unless `max_steps` is configured.
 - ACP reports `max_tokens`, `max_turn_requests` (step limit) and `refusal` (native provider errors) stop reasons.
 

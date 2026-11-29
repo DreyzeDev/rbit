@@ -2261,6 +2261,10 @@ class ToolExecutor:
             permission_block.duration_ms = int((time.perf_counter() - t0) * 1000)
             return permission_block
 
+        secret_block = self._secret_write_block(name, args)
+        if secret_block is not None:
+            return secret_block
+
         edit_tools = ("write", "edit", "multi_edit", "apply_patch")
         if self.plugins is not None and name in edit_tools:
             ctx = await self.plugins.trigger("before_edit", {"tool": name, "args": args, "agent_mode": agent_mode})
@@ -2476,6 +2480,50 @@ class ToolExecutor:
             f"refused it. Grant `{action}` for `{name}` in `permissions`, or use a "
             "less dangerous tool.",
         )
+
+    #: High-precision credential shapes (a private key block, AWS access key id, GitHub / Anthropic / Slack tokens).
+    _HARD_SECRET_RE = re.compile(
+        r"-----BEGIN (?:RSA |EC |DSA |OPENSSH |ENCRYPTED |PGP )?PRIVATE KEY(?: BLOCK)?-----"
+        r"|\bAKIA[0-9A-Z]{16}\b|\bgh[pousr]_[A-Za-z0-9]{36,}\b|\bsk-ant-api\d+-[A-Za-z0-9_\-]{20,}"
+        r"|\bxox[baprs]-[A-Za-z0-9-]{20,}"
+    )
+
+    def _secret_write_block(self, name: str, args: dict[str, Any]) -> ToolResult | None:
+        """Refuses to put a real credential into a source file (it would be committed and pushed). Writing
+        into a credential file such as `.env` is what the user asked for and stays allowed, as does
+        `allow_secret_writes: true`."""
+        if name not in ("write", "edit", "multi_edit"):
+            return None
+        cfg = self.get_config() if self.get_config is not None else {}
+        if cfg.get("allow_secret_writes") or self._secret_reads_allowed():
+            return None
+        raw = str(args.get("filePath") or args.get("path") or "")
+        if raw:
+            try:
+                if is_secret_file(self.resolve_path(raw)):
+                    return None
+            except PathOutsideWorkspace:
+                return None
+        texts: list[str] = []
+        for key in ("content", "newString", "new_string"):
+            value = args.get(key)
+            if isinstance(value, str):
+                texts.append(value)
+        for item in args.get("edits") or []:
+            if isinstance(item, dict):
+                for key in ("newString", "new_string"):
+                    if isinstance(item.get(key), str):
+                        texts.append(item[key])
+        for text in texts:
+            if self._HARD_SECRET_RE.search(text):
+                return ToolResult(
+                    False,
+                    f"{name} blocked: credential in content",
+                    "The content contains what looks like a real credential (private key, AWS/GitHub/Slack/Anthropic "
+                    "token). Keep secrets in environment variables or an untracked `.env`, not in source files. "
+                    "Set `allow_secret_writes: true` if this is intended.",
+                )
+        return None
 
     def _mutation_paths(self, name: str, args: dict[str, Any]) -> list[Path]:
         if name == "apply_patch":

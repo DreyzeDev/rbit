@@ -525,6 +525,7 @@ async def test_secret_guard_blocks_env_and_redacts_tokens(tmp_path: Path) -> Non
 
     # 4. Diff and session markdown export redact GitHub/Slack/OpenAI tokens
     cfg["allow_secret_reads"] = False
+    cfg["allow_secret_writes"] = True  # (the write guard would refuse this content; here the diff redaction is under test)
     leaked_py = await executor.execute(
         "write",
         {
