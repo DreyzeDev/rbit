@@ -25,6 +25,7 @@ _TYPES: dict[str, tuple[tuple[type, ...], str]] = {
     "test_gate": ((bool,), "true or false"),
     "self_check": ((bool,), "true or false"),
     "allow_secret_reads": ((bool,), "true or false"),
+    "allow_secret_writes": ((bool,), "true or false"),
     "allow_outside_paths": ((bool,), "true or false"),
     "bash_sandbox": ((bool,), "true or false"),
     "auto_compact_at": ((int, float), "a percentage between 1 and 100"),

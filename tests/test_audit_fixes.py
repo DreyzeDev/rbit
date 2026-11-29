@@ -2799,3 +2799,16 @@ async def test_subagents_respect_the_daily_budget(tmp_path: Path) -> None:
     engine.usage.record(model="m", input_tokens=1000, output_tokens=1000, cost_usd=5.0, priced=True)
     res = await engine._run_subagent({"agent": "explore", "goal": "look"}, model_id="m", api_base="http://x", api_key="k")
     assert not res.ok and "Budget guard" in res.output
+
+
+@pytest.mark.asyncio
+async def test_secret_guard_examples_cannot_hide_real_keys_and_patches_to_env_are_allowed(tmp_path: Path) -> None:
+    from rbit.models import Session
+    from rbit.tools import ToolExecutor
+
+    cfg: dict[str, Any] = {"allow_secret_writes": "false"}  # a string is not an opt-in
+    ex = ToolExecutor(workspace=tmp_path, session=Session(), get_config=lambda: cfg)
+    key = "ghp_" + "a1B2c3D4e5F6g7H8i9J0k1L2m3N4o5P6q7R8"
+    assert not (await ex.execute("write", {"filePath": "d.md", "content": f"AKIAIOSFODNN7EXAMPLE\nTOKEN={key}"}, "build")).ok
+    patch = f"--- /dev/null\n+++ b/.env\n@@ -0,0 +1 @@\n+GITHUB_TOKEN={key}\n"
+    assert (await ex.execute("apply_patch", {"patch": patch}, "build")).ok

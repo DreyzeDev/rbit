@@ -413,9 +413,7 @@ class _LoopGuard:
         if self._digests:
             import hashlib
 
-            # head and tail: a log that only grows at the end still changes the digest
-            sample = result_text if len(result_text) <= 4000 else result_text[:2000] + result_text[-2000:]
-            self._digests[-1] = hashlib.sha1(sample.encode("utf-8", "replace")).hexdigest()[:12]
+            self._digests[-1] = hashlib.sha1(result_text.encode("utf-8", "replace")).hexdigest()[:12]  # all of it: cheap
 
 
 class AgentEngine:
@@ -3661,7 +3659,7 @@ class AgentEngine:
         if effective_model != model_id:
             effective_model, api_base, api_key = self._normalise_model_override(effective_model, api_base, api_key)
         # The daily / per-model caps bind a subagent's calls too (the turn's own check ran before it started).
-        has_budget = any(cfg.get(key) for key in ("daily_budget_usd", "model_budgets", "daily_token_limit"))
+        has_budget = any(cfg.get(key) for key in ("daily_budget_usd", "model_budgets", "daily_token_limit", "budget_usd"))
         budget_ok, budget_msg = BudgetGuard(self.usage, cfg).check(effective_model) if has_budget else (True, "")
         if not budget_ok:
             return ToolResult(False, "subagent blocked: budget", f"Budget guard: {budget_msg}")

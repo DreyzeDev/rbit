@@ -2495,7 +2495,7 @@ class ToolExecutor:
         if name not in ("write", "edit", "multi_edit", "apply_patch"):
             return None
         cfg = self.get_config() if self.get_config is not None else {}
-        if cfg.get("allow_secret_writes"):
+        if cfg.get("allow_secret_writes") is True:  # (a string such as "false" must not switch the guard off)
             return None  # (reading secrets is a separate opt-in: it does not allow writing them into source)
         raw = str(args.get("filePath") or args.get("path") or "")
         if raw:
@@ -2504,6 +2504,13 @@ class ToolExecutor:
                     return None
             except PathOutsideWorkspace:
                 return None
+        elif name == "apply_patch":
+            try:
+                targets = self._mutation_paths(name, args)
+            except Exception:  # noqa: BLE001 - a malformed patch fails later with its own message
+                targets = []
+            if targets and all(is_secret_file(path) for path in targets):
+                return None  # a patch that only touches credential files such as .env
         texts: list[str] = []
         for key in ("content", "newString", "new_string"):
             value = args.get(key)
@@ -2519,8 +2526,9 @@ class ToolExecutor:
                     if isinstance(item.get(key), str):
                         texts.append(item[key])
         for text in texts:
-            hit = self._HARD_SECRET_RE.search(text)
-            if hit and not hit.group(0).endswith("EXAMPLE"):  # AWS's published example key is documentation
+            # every match counts: AWS's published example key (documentation) must not hide a real one after it
+            hit = next((m for m in self._HARD_SECRET_RE.finditer(text) if not m.group(0).endswith("EXAMPLE")), None)
+            if hit:
                 if self.audit is not None:
                     self.audit.record("policy_violation", tool=name, reason="credential in content", detail=raw[:200])
                 return ToolResult(
