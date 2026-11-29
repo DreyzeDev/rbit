@@ -2532,3 +2532,23 @@ def test_at_references_ignore_emails_and_trailing_punctuation_and_quote_spaces()
     assert parse_at_refs("look at (@src/app.py) and @app/posts/[id] and @routes/(auth)") == ["src/app.py", "app/posts/[id]", "routes/(auth)"]
     assert trailing_at_query("write to user@exam") is None and trailing_at_query("see @src/ap") == "src/ap"
     assert parse_at_refs(format_at_ref("docs/My Notes.md")) == ["docs/My Notes.md"]
+
+
+@pytest.mark.asyncio
+async def test_tool_card_stop_is_a_link_segment(tmp_path: Path) -> None:
+    from rich.console import Console
+
+    from rbit.models import ToolCallRecord
+    from rbit.widgets import ToolCallCard
+
+    rec = ToolCallRecord(id="1", name="bash", arguments={"command": "npm run dev"}, status="success", pid=4242)
+    card = ToolCallCard(rec)
+    renderable = card.render()
+    segments = list(Console(width=100).render(renderable))
+    assert any(seg.style is not None and seg.style.meta and "@click" in seg.style.meta for seg in segments)
+    posted: list[int] = []
+    card.post_message = lambda msg: posted.append(msg.pid)  # type: ignore[method-assign,assignment]
+    card.on_click(type("Click", (), {"button": 1})())  # a plain click only toggles the card
+    assert posted == []
+    card.action_stop_process()
+    assert posted == [4242]

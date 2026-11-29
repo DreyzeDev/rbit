@@ -11,6 +11,7 @@ from pathlib import Path
 from typing import Any
 
 from rich.console import Group
+from rich.style import Style
 from rich.table import Table
 from rich.text import Text
 from textual import events
@@ -366,6 +367,7 @@ class SessionHeaderBar(Static):
         super().__init__(id="session-header")
         self._title = "New Session"
         self._stats = ""
+        self._latency: float | None = None
         self._used = 0
         self._pct = 0
         self._cost = 0.0
@@ -383,8 +385,7 @@ class SessionHeaderBar(Static):
         cost = (used / 1000.0) * info.cost_per_1k
         self._title = session.title or "New Session"
         self._stats = f"{used:,}  {pct}% (${cost:.2f})"
-        if api_latency is not None:
-            self._stats += f" · api {api_latency:.1f}s"
+        self._latency = api_latency if api_latency else None
         self._used = used
         self._pct = pct
         self._cost = cost
@@ -401,6 +402,8 @@ class SessionHeaderBar(Static):
         right.append(f"{self._used:,}", style="#c8c8c8")
         right.append(f"  {self._pct}%", style="#808080")
         right.append(f"  ${self._cost:.2f}", style="#808080")
+        if self._latency is not None:
+            right.append(f"  api {self._latency:.1f}s", style="#686868")
         grid.add_row(left, right)
         return grid
 
@@ -583,10 +586,11 @@ class ToolCallCard(Static):
             if text:
                 self.post_message(self.CopyRequested(text))
             return
+        self.expanded = not self.expanded
+
+    def action_stop_process(self) -> None:
         if self.record.pid and self.stop_state == "running":
             self.post_message(self.StopRequested(self.record.pid))
-            return
-        self.expanded = not self.expanded
 
     def render(self) -> Group:
         rec = self.record
@@ -715,7 +719,8 @@ class ToolCallCard(Static):
                 if self.stop_state == "stopped":
                     header.append(f"  ⏹ stopped (pid {rec.pid})", style="#808080")
                 else:
-                    header.append(f"  ⏹ stop (pid {rec.pid})", style="bold #e06c75")
+                    # only this segment stops the process (a click anywhere else toggles the card)
+                    header.append(f"  ⏹ stop (pid {rec.pid})", style=Style(color="#e06c75", bold=True, meta={"@click": "stop_process"}))
             if not self.expanded or not rec.output:
                 return Group(header)
             body = Text()
@@ -1041,7 +1046,7 @@ class SidebarPanel(Vertical):
             accent = "#e06c75" if permission_mode == "auto" else "#fab283"
             ctx.append(f"\n{permission_mode_label(permission_mode)}", style=accent)
         if checkpoints_count:
-            ctx.append(f"\n{checkpoints_count} checkpoints", style="#fab283")
+            ctx.append(f"\n{checkpoints_count} checkpoint{'s' if checkpoints_count != 1 else ''}", style="#fab283")
         self.query_one("#sb-context", Static).update(ctx)
 
         # 3. MCP (real connected servers; /mcp manages them)
@@ -1090,6 +1095,10 @@ class SidebarPanel(Vertical):
             ollama.append("• ", style="#808080")
             ollama.append("not running ", style="#eeeeee")
             ollama.append("localhost:11434", style="#808080")
+        elif ollama_online is None:
+            ollama.append("• ", style="#808080")
+            ollama.append("checking… ", style="#eeeeee")
+            ollama.append(f"{len(local_models)} configured", style="#808080")
         else:
             ollama.append("• ", style="bold #7fd88f")
             ollama.append("online ", style="#eeeeee")

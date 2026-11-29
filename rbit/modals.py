@@ -264,7 +264,7 @@ class CommandPaletteModal(ModalScreen[str | None]):
     def __init__(self, recents: list[str] | None = None) -> None:
         super().__init__()
         known = {item[1] for item in PALETTE_ITEMS}
-        self.recents = [item for item in (recents or []) if item in known]
+        self.recents = list(dict.fromkeys(item for item in (recents or []) if item in known))  # no duplicate option ids
         self._filtered: list[str] = []
 
     def compose(self) -> ComposeResult:
@@ -897,7 +897,7 @@ class SearchResultsModal(ModalScreen[str | None]):
     def _run_search(self, query: str) -> None:
         self._query = query
         hits: list[tuple[str, str, str]] = []
-        for s in self._sessions:
+        for s in self._sessions if query.strip() else ():  # an empty query scans nothing
             for mid, label, snippet in search_session(s, query):
                 if s.id != self.session.id:
                     label = f"⟨{s.title[:24]}⟩ {label}"
@@ -995,10 +995,13 @@ class PermissionModal(ModalScreen[str]):
                 ),
                 classes="oc-perm-body",
             )
-            foot = "y allow once   a always allow   esc reject"
+            is_shell = self.tool_name.lower() in ("bash", "terminal", "shell")
+            # for a shell command `a` approves EVERY later command: say so, next to the scoped `p`
+            always = "a allow ALL commands (session)" if is_shell else "a always allow"
+            foot = f"y allow once   {always}   esc reject"
             if prefix:
                 shown = f"'{prefix[:40]}'" if exact else f"'{prefix}…'"
-                foot = f"y once   a always   p always {shown}   esc reject"
+                foot = f"y once   p always {shown}   {'a allow ALL commands' if is_shell else 'a always'}   esc reject"
             yield Label(Text(foot), classes="oc-modal-foot")
 
     def action_allow_once(self) -> None:
