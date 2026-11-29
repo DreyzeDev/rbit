@@ -2784,3 +2784,18 @@ def test_loop_guard_has_absolute_caps_against_changing_output() -> None:
         hits.append(guard.stuck("bash date"))
         guard.note(f"Sat Nov 29 17:{i:02d}")  # a timestamp changes every time
     assert hits[11] is True and not any(hits[:11])
+
+
+@pytest.mark.asyncio
+async def test_subagents_respect_the_daily_budget(tmp_path: Path) -> None:
+    from rbit.agent import AgentEngine
+    from rbit.models import Session
+    from rbit.tools import ToolExecutor
+    from rbit.usage import UsageLedger
+
+    cfg = {"daily_budget_usd": 0.01, "budget_mode": "strict"}
+    executor = ToolExecutor(workspace=tmp_path, session=Session(), get_config=lambda: cfg)
+    engine = AgentEngine(tmp_path, executor, lambda: cfg, usage=UsageLedger(tmp_path))
+    engine.usage.record(model="m", input_tokens=1000, output_tokens=1000, cost_usd=5.0, priced=True)
+    res = await engine._run_subagent({"agent": "explore", "goal": "look"}, model_id="m", api_base="http://x", api_key="k")
+    assert not res.ok and "Budget guard" in res.output

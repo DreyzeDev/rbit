@@ -3512,7 +3512,7 @@ class RbitApp(App[None]):
                     if len(session.messages) <= 8 or not self._is_context_overflow_error(exc):
                         raise
                     compact_retried = True
-                    self._post_notice("! Контекст переполнен — компакция и один повтор…")
+                    self._post_notice(tr("context_overflow"))
                     older = list(session.messages[:-2])
                     if not older:
                         raise

@@ -6,6 +6,7 @@ import os
 
 _STRINGS: dict[str, dict[str, str]] = {
     "en": {
+        "context_overflow": "! Context overflow — compacting and retrying once…",
         "lock_other": "Warning: another rbit is already running in this workspace (pid {pid}).",
         "no_api_key": "No API key set — the built-in Smart agent is working. Open /connect or check `rbit doctor`.",
         "tests_failed_notice": "✗ Tests failed — sending the failures to the agent\n\n{tail}",
@@ -45,6 +46,7 @@ _STRINGS: dict[str, dict[str, str]] = {
         "usage_mcp_url": "Usage: /mcp add <name> --url <https://…>",
     },
     "ru": {
+        "context_overflow": "! Контекст переполнен — компакция и один повтор…",
         "lock_other": "Внимание: другой rbit уже работает в этом воркспейсе (pid {pid}).",
         "no_api_key": "API-ключ не задан — работает встроенный Smart-агент. Откройте /connect или проверьте `rbit doctor`.",
         "tests_failed_notice": "✗ Тесты упали — отправляю падения агенту\n\n{tail}",
