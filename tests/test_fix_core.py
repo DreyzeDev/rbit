@@ -1589,3 +1589,84 @@ async def test_native_loops_send_image_attachments_and_virtual_attachments(tmp_p
     gemini_parts = seen["gemini"]["contents"][-1]["parts"]
     assert any("inlineData" in part and part["inlineData"]["mimeType"] == "image/png" for part in gemini_parts)
     assert "two" in gemini_parts[0]["text"] and "four" not in gemini_parts[0]["text"]
+
+
+def _anthropic_sse(events: list[dict[str, Any]]) -> bytes:
+    return "".join(f"event: {e['type']}\ndata: {json.dumps(e)}\n\n" for e in events).encode("utf-8")
+
+
+@pytest.mark.asyncio
+async def test_anthropic_streams_text_and_tool_calls_and_uses_prompt_caching(tmp_path: Path) -> None:
+    (tmp_path / "a.txt").write_text("hello", encoding="utf-8")
+    requests: list[dict[str, Any]] = []
+    chunks: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content)
+        requests.append(body)
+        if len(requests) == 1:
+            events = [
+                {"type": "message_start", "message": {"usage": {"input_tokens": 10, "cache_creation_input_tokens": 100}}},
+                {"type": "content_block_start", "index": 0, "content_block": {"type": "text", "text": ""}},
+                {"type": "content_block_delta", "index": 0, "delta": {"type": "text_delta", "text": "Reading "}},
+                {"type": "content_block_delta", "index": 0, "delta": {"type": "text_delta", "text": "the file."}},
+                {"type": "content_block_stop", "index": 0},
+                {"type": "content_block_start", "index": 1, "content_block": {"type": "tool_use", "id": "t1", "name": "read", "input": {}}},
+                {"type": "content_block_delta", "index": 1, "delta": {"type": "input_json_delta", "partial_json": '{"filePath": '}},
+                {"type": "content_block_delta", "index": 1, "delta": {"type": "input_json_delta", "partial_json": '"a.txt"}'}},
+                {"type": "content_block_stop", "index": 1},
+                {"type": "message_delta", "delta": {"stop_reason": "tool_use"}, "usage": {"output_tokens": 20}},
+                {"type": "message_stop"},
+            ]
+        else:
+            events = [
+                {"type": "message_start", "message": {"usage": {"input_tokens": 5, "cache_read_input_tokens": 100}}},
+                {"type": "content_block_start", "index": 0, "content_block": {"type": "text", "text": ""}},
+                {"type": "content_block_delta", "index": 0, "delta": {"type": "text_delta", "text": "It says hello."}},
+                {"type": "content_block_stop", "index": 0},
+                {"type": "message_delta", "delta": {"stop_reason": "end_turn"}, "usage": {"output_tokens": 6}},
+            ]
+        return httpx.Response(200, headers={"content-type": "text/event-stream"}, content=_anthropic_sse(events))
+
+    cfg = {"api_key": "k", "protocol": "anthropic", "api_base": "https://api.anthropic.com/v1"}
+    engine = _engine(tmp_path, cfg, handler)
+    user = ChatMessage(id="u", role="user", content="what is in a.txt?")
+
+    async def on_chunk(text: str) -> None:
+        chunks.append(text)
+
+    reply = await engine.run_turn(
+        Session(messages=[user]), user, "build", "anthropic/claude-sonnet-4-5", _noop, _noop, _noop, on_stream_chunk=on_chunk
+    )
+    assert reply.content.endswith("It says hello.") and "Reading the file." in reply.content
+    assert any(c == "Reading " for c in chunks) and any(c.startswith("Reading the file.") for c in chunks)  # live text
+    assert requests[0]["stream"] is True
+    assert requests[0]["system"][0]["cache_control"] == {"type": "ephemeral"}
+    assert requests[0]["tools"][-1]["cache_control"] == {"type": "ephemeral"}
+    assert requests[1]["messages"][-1]["content"][-1]["cache_control"] == {"type": "ephemeral"}
+    assert [tc.name for tc in reply.tool_calls] == ["read"] and "hello" in reply.tool_calls[0].output
+    from rbit.usage import split_usage
+
+    assert split_usage({"input_tokens": 10, "cache_creation_input_tokens": 100, "output_tokens": 20})["input"] == 110
+
+
+@pytest.mark.asyncio
+async def test_anthropic_stream_cut_mid_tool_call_never_runs_the_tool_and_max_tokens_is_flagged(tmp_path: Path) -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        events = [
+            {"type": "content_block_start", "index": 0, "content_block": {"type": "text", "text": ""}},
+            {"type": "content_block_delta", "index": 0, "delta": {"type": "text_delta", "text": "Writing the file"}},
+            {"type": "content_block_stop", "index": 0},
+            {"type": "content_block_start", "index": 1, "content_block": {"type": "tool_use", "id": "w1", "name": "write", "input": {}}},
+            {"type": "content_block_delta", "index": 1, "delta": {"type": "input_json_delta", "partial_json": '{"filePath": "x.txt", "content": "par'}},
+            {"type": "message_delta", "delta": {"stop_reason": "max_tokens"}, "usage": {"output_tokens": 8192}},
+        ]
+        return httpx.Response(200, headers={"content-type": "text/event-stream"}, content=_anthropic_sse(events))
+
+    cfg = {"api_key": "k", "protocol": "anthropic", "api_base": "https://api.anthropic.com/v1"}
+    engine = _engine(tmp_path, cfg, handler)
+    user = ChatMessage(id="u", role="user", content="write x")
+    reply = await engine.run_turn(Session(messages=[user]), user, "build", "anthropic/claude-sonnet-4-5", _noop, _noop, _noop)
+    assert not (tmp_path / "x.txt").exists()
+    assert "Writing the file" in reply.content and "max_tokens" in reply.content
+    assert not reply.tool_calls

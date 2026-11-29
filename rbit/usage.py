@@ -534,8 +534,12 @@ def split_usage(usage: dict[str, Any] | None) -> dict[str, int]:
     if not isinstance(completion_details, dict):
         completion_details = {}
 
+    input_tokens = _int("prompt_tokens", "input_tokens")
+    if "prompt_tokens" not in usage:
+        # Anthropic reports cached prompt tokens next to `input_tokens`, not inside it.
+        input_tokens += _int("cache_creation_input_tokens") + _int("cache_read_input_tokens")
     return {
-        "input": _int("prompt_tokens", "input_tokens"),
+        "input": input_tokens,
         "output": _int("completion_tokens", "output_tokens"),
         "reasoning": _int("reasoning_tokens") or _int("reasoning_tokens", source=completion_details)
         or _int("reasoning_tokens", source=prompt_details),
