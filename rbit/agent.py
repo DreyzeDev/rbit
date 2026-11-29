@@ -596,7 +596,7 @@ class AgentEngine:
         return f'<file path="{rel}">\n{res.output}\n</file>'
 
     @staticmethod
-    def _step_limit(cfg: dict[str, Any], agent_mode: str) -> int:
+    def _step_limit(cfg: dict[str, Any], agent_mode: str = "") -> int:
         """Tool-call steps per turn: unlimited unless `max_steps` is a positive number. A stuck model is
         stopped by the loop guard, a runaway bill by `max_cost_usd`, and the user by Esc / Ctrl+C."""
         raw = cfg.get("max_steps")

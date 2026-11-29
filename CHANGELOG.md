@@ -14,6 +14,7 @@ Everything listed under "Fixed" and "Changed" of 1.7.0 below that was added afte
 ### Changed
 
 - **No default limit on tool steps.** `max_steps` used to stop every turn after 50 steps; it is now unlimited unless set to a positive number (`0` or unset = no limit). A stuck model is stopped by the loop guard, which now also runs in the native Anthropic and Gemini loops and catches circles (the same call 4 times in a row, or 8 times in the last 16 steps), not only straight repeats. `max_cost_usd` still caps spend, Esc stops a turn, and the step-limit notice says how to continue.
+- Scheduled (unattended) runs keep a 200-step cap unless `max_steps` is configured.
 - ACP reports `max_tokens`, `max_turn_requests` (step limit) and `refusal` (native provider errors) stop reasons.
 
 ### Added

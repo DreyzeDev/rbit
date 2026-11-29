@@ -32,6 +32,20 @@ def _attr(value: str) -> str:
     return value.replace("&", "&amp;").replace('"', "&quot;").replace("<", "&lt;").replace(">", "&gt;")[:500]
 
 
+def stop_reason_for(content: str) -> str:
+    """The ACP stop reason for a finished reply, read from the notices the engine puts in it."""
+    from .agent import _native_notice
+
+    tail = content[-200:]
+    if "лимит max_tokens" in tail or ("max_tokens" in content[:200] and "cut off" in content[:400]):
+        return "max_tokens"
+    if content.startswith("**[Max steps]**") or "step limit (" in tail or "[Loop guard]" in tail:
+        return "max_turn_requests"  # the step cap, or the loop guard that ends a turn without one
+    if content.startswith(("Ошибка API", "**Budget guard", "**[Error]**")) or _native_notice(content) is not None:
+        return "refusal"  # a provider error, a network failure or a cost limit: nothing useful was produced
+    return "end_turn"
+
+
 class ACPServer:
     def __init__(self, runner: Runner | None = None, workspace: Path | None = None) -> None:
         self.workspace = (workspace or Path.cwd()).resolve()
@@ -111,18 +125,7 @@ class ACPServer:
         storage.save_session(session)
         if getattr(reply, "interrupted", False):
             return "cancelled"
-        content = reply.content or ""
-        from .agent import _native_notice
-
-        if content.startswith("Ошибка API") or content.startswith("**Budget guard") or (
-            (notice := _native_notice(content)) is not None and notice.group("status")
-        ):
-            return "refusal"
-        if "лимит max_tokens" in content[-200:] or ("max_tokens" in content[:200] and "cut off" in content[:400]):
-            return "max_tokens"
-        if content.startswith("**[Max steps]**") or "step limit (" in content[-200:]:
-            return "max_turn_requests"
-        return "end_turn"
+        return stop_reason_for(reply.content or "")
 
     async def handle(self, message: dict[str, Any], notify: Callable[[dict[str, Any]], Awaitable[None]]) -> dict[str, Any] | None:
         request_id = message.get("id")

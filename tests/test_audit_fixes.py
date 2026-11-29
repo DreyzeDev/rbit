@@ -2199,10 +2199,16 @@ def test_tool_steps_are_unlimited_by_default_and_the_loop_guard_stops_circles() 
     assert hits[-1] and not any(hits[:-2])  # A, B, A, B ... eight times
 
 
-def test_acp_stop_reasons_cover_truncation_step_limit_and_native_errors(tmp_path: Path) -> None:
-    import inspect
+def test_acp_stop_reasons_cover_truncation_step_limit_loop_guard_and_errors() -> None:
+    from rbit.acp import stop_reason_for as reason
 
-    from rbit import acp
-
-    source = inspect.getsource(acp)
-    assert '"max_turn_requests"' in source and "лимит max_tokens" in source
+    assert reason("Answer.") == "end_turn"
+    assert reason("long text\n\n[! ответ оборван: достигнут лимит max_tokens]") == "max_tokens"
+    assert reason("**[Max steps]** Достигнут лимит шагов (50).") == "max_turn_requests"
+    assert reason("work\n\n[Loop guard] Stopped: the model keeps repeating the same tool calls.") == "max_turn_requests"
+    assert reason("did things\n\nAnthropic turn stopped: step limit (5) reached.") == "max_turn_requests"
+    assert reason("Ошибка API (503): boom") == "refusal"
+    assert reason("did things\n\nGemini network error: timeout") == "refusal"
+    assert reason("did things\n\nGemini API error (401): bad key") == "refusal"
+    assert reason("**Budget guard:** spend reached") == "refusal"
+    assert reason("It mentions Anthropic API error (503) in prose.\n\nDone.") == "end_turn"

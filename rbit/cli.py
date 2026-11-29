@@ -3737,6 +3737,10 @@ async def _execute_schedule_entry(
 ) -> str:
     """Run one scheduled prompt as an agent turn; returns the reply text."""
     session = Session(title=f"Schedule: {entry.get('name') or entry.get('id')}")
+    if not cfg.get("max_steps"):
+        # Nobody is watching a scheduled run: unlimited steps are for interactive use, so it keeps a cap
+        # (set `max_steps` in the config to change it).
+        cfg = {**cfg, "max_steps": 200}
     executor = ToolExecutor(workspace=workspace, session=session, storage=storage, get_config=lambda: cfg)
     # Entries made from the CLI (or with approvals off) run unattended; one made over HTTP while
     # approvals were on has nobody to ask, so its shell commands fail closed.
