@@ -459,10 +459,10 @@ class StorageManager:
             if not trust_all_requested():
                 # A risky setting the user did not touch is inherited from the base file: copying it into
                 # the overlay would change the profile's fingerprint and get the whole profile distrusted.
-                shown = self.load_config()
                 for key in (*STRIP_KEYS, *PERMISSION_KEYS):
-                    if key in overlay and overlay[key] == shown.get(key):
-                        overlay.pop(key)
+                    if key in overlay and key in raw and overlay[key] == raw[key]:
+                        overlay.pop(key)  # (compared with the base FILE: a value that exists only in this
+                        #                    profile must stay in it, or the next save would delete it)
             profiles[profile] = overlay
             raw["profiles"] = profiles
             self._atomic_write_json(

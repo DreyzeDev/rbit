@@ -592,7 +592,8 @@ class AgentEngine:
             return None
         try:
             path = self.executor.resolve_path(actual)
-            if not path.is_file() or path.stat().st_size > 5 * 1024 * 1024:
+            # Anthropic rejects an encoded image over 5 MB; base64 adds a third, so the raw file stays under ~3.7 MB.
+            if not path.is_file() or path.stat().st_size > 3_700_000:
                 return None
             import base64
 

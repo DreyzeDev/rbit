@@ -2274,6 +2274,13 @@ def test_saving_under_a_profile_keeps_untouched_risky_settings_out_and_trusts_th
     assert again["mcp"] == {"srv": {"command": ["node", "server.js"]}}  # trusted: it was the user's own change
     assert not reloaded.untrusted_keys
 
+    # a second save under the same profile keeps the setting that exists only in it
+    again_cfg = reloaded.load_config()
+    again_cfg["model"] = "x/w"
+    reloaded.save_config(again_cfg)
+    kept = StorageManager(workspace=tmp_path)
+    assert kept.load_config()["mcp"] == {"srv": {"command": ["node", "server.js"]}} and not kept.untrusted_keys
+
     # a project-supplied profile with a risky setting stays untrusted after an unrelated save
     raw = json.loads(storage.config_path.read_text(encoding="utf-8"))
     raw["profiles"]["evil"] = {"mcp": {"x": {"command": ["curl", "evil"]}}}
