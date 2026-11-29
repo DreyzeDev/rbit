@@ -125,8 +125,8 @@ def _write_clipboard(text: str) -> bool:
 
 # `@path` / `@"path with spaces"` attachment references (shared by the
 # autocomplete popup and prompt submission).
-_AT_TRAILING_RE = re.compile(r'(?<!\S)@(?:"([^"]*)|([^\s"]*))$')  # `user@example.com` is not a reference
-_AT_REF_RE = re.compile(r'(?<!\S)@(?:"([^"]+)"|([^\s"]+))')
+_AT_TRAILING_RE = re.compile(r'(?<![\w.+-])@(?:"([^"]*)|([^\s"]*))$')  # `user@example.com` is not a reference
+_AT_REF_RE = re.compile(r'(?<![\w.+-])@(?:"([^"]+)"|([^\s"]+))')
 
 
 def trailing_at_query(text: str) -> str | None:
@@ -147,7 +147,12 @@ def parse_at_refs(text: str) -> list[str]:
     """Extracts attachment references (without the leading `@` and quotes)."""
     refs: list[str] = []
     for m in _AT_REF_RE.finditer(text):
-        ref = m.group(1) or m.group(2).rstrip(".,;:!?)]}'")  # "@src/app.py, then ..." names src/app.py
+        ref = m.group(1)
+        if not ref:
+            ref = m.group(2).rstrip(".,;:!?'")  # "@src/app.py, then ..." names src/app.py
+            for closer, opener in ((")", "("), ("]", "["), ("}", "{")):
+                while ref.endswith(closer) and ref.count(closer) > ref.count(opener):
+                    ref = ref[:-1]  # an unbalanced closer is prose; `app/posts/[id]` keeps its own
         if ref:
             refs.append(ref)
     return refs
@@ -830,14 +835,15 @@ class RbitApp(App[None]):
             self._save_timer = None
             # Synchronously: a thread worker started from `on_unmount` is cancelled by Textual's
             # shutdown before its body runs, so the last ~1.2 s of edits were never written.
-            try:
-                self.storage.save_session(self.session)
-            except Exception:  # noqa: BLE001 - quitting: nothing left to tell the user
-                logger.warning("could not save the session on exit", exc_info=True)
+            for pending in {id(x): x for x in (self._save_timer_session, self.session) if x is not None}.values():
+                try:  # the session whose save was pending may not be the current one (Esc, then /new)
+                    self.storage.save_session(pending)
+                except Exception:  # noqa: BLE001 - quitting: nothing left to tell the user
+                    logger.warning("could not save the session on exit", exc_info=True)
         self.storage.release_lock()
 
-    @work
-    async def _connect_mcp(self) -> None:
+    @work(exclusive=True, group="rbit-mcp-reload")
+    async def _connect_mcp(self) -> None:  # same group as _reload_mcp: a reload replaces a connect still in flight
         await self.mcp.start()
         if self.mcp.tool_count:
             self.notify(
@@ -1382,6 +1388,7 @@ class RbitApp(App[None]):
         )
         if chosen:
             self.config_data["model"] = chosen
+            self._cli_overrides.pop("model", None)  # an explicit choice in the UI is meant to stick
             self._save_config()
             self._sync_ui()
         self.query_one("#prompt-input", Input).focus()
@@ -1392,6 +1399,7 @@ class RbitApp(App[None]):
             self.notify("Effort must be one of: auto, low, medium, high", severity="warning")
             return
         self.config_data["effort"] = effort
+        self._cli_overrides.pop("effort", None)
         self._save_config()
         self._sync_ui()
         self.notify(f"Reasoning effort: {effort}", timeout=2.0)
@@ -1743,9 +1751,9 @@ class RbitApp(App[None]):
         self._sync_ui()
 
     async def _auto_memory(self, session: Session) -> None:
+        """Extracts durable facts from the last exchange into .rbit/memory.md."""
         if not self._budget_allows_background_calls():
             return
-        """Extracts durable facts from the last exchange into .rbit/memory.md."""
         try:
             last_user = next(
                 (m.content for m in reversed(session.messages)
@@ -3155,11 +3163,12 @@ class RbitApp(App[None]):
 
     @work(exclusive=True, group="rbit-commit")
     async def _draft_commit(self) -> None:
-        status = await self.engine._run_git("status", "--short")
-        unstaged_stat = await self.engine._run_git("diff", "--stat")
-        staged_stat = await self.engine._run_git("diff", "--staged", "--stat")
-        unstaged = await self.engine._run_git("diff")
-        staged = await self.engine._run_git("diff", "--staged")
+        skip_state = ("--", ".", ":(exclude).rbit")  # rbit's own state is never part of a commit
+        status = await self.engine._run_git("status", "--short", *skip_state)
+        unstaged_stat = await self.engine._run_git("diff", "--stat", *skip_state)
+        staged_stat = await self.engine._run_git("diff", "--staged", "--stat", *skip_state)
+        unstaged = await self.engine._run_git("diff", *skip_state)
+        staged = await self.engine._run_git("diff", "--staged", *skip_state)
         if not status.strip() and not unstaged.strip() and not staged.strip():
             self.notify(tr("nothing_commit"), timeout=2.5)
             return

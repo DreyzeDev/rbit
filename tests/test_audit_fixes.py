@@ -2529,5 +2529,6 @@ def test_at_references_ignore_emails_and_trailing_punctuation_and_quote_spaces()
 
     assert parse_at_refs("review @rbit/app.py, then fix it. also @docs/x.md.") == ["rbit/app.py", "docs/x.md"]
     assert parse_at_refs("mail me at user@example.com") == []
+    assert parse_at_refs("look at (@src/app.py) and @app/posts/[id] and @routes/(auth)") == ["src/app.py", "app/posts/[id]", "routes/(auth)"]
     assert trailing_at_query("write to user@exam") is None and trailing_at_query("see @src/ap") == "src/ap"
     assert parse_at_refs(format_at_ref("docs/My Notes.md")) == ["docs/My Notes.md"]

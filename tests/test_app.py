@@ -962,6 +962,8 @@ async def test_commit_command_drafts_and_confirms(tmp_path: Path) -> None:
     subject = git("log", "-1", "--format=%s").stdout.strip()
     assert subject == draft.splitlines()[0]
     # everything is committed except rbit's own state directory, which is never staged
+    assert git("ls-files", ".rbit").stdout.strip() == ""  # never staged
+    assert git("ls-files", "a.txt").stdout.strip() == "a.txt"
     leftover = [line for line in git("status", "--porcelain").stdout.splitlines() if line.strip()]
     assert all(".rbit" in line for line in leftover)
 
