@@ -281,16 +281,23 @@ class ModelInfo:
             "provider": self.provider,
             "context_window": self.context_window,
             "cost_per_1k": self.cost_per_1k,
+            "priced": self.priced,
         }
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> "ModelInfo":
+        provider = str(data.get("provider") or "Custom")
+        cost = _as_float(data.get("cost_per_1k"))
+        # A model with no price is unpriced (no cost may be invented, strict budgets refuse it) unless it is
+        # local (Ollama) or the entry says `"priced": true` — a deliberately free model.
+        priced = bool(data["priced"]) if "priced" in data else (cost > 0 or "ollama" in provider.lower())
         return cls(
             id=str(data.get("id", "")),
             name=str(data.get("name") or data.get("id", "")),
-            provider=str(data.get("provider") or "Custom"),
+            provider=provider,
             context_window=_as_int(data.get("context_window")) or 200_000,
-            cost_per_1k=_as_float(data.get("cost_per_1k")),
+            cost_per_1k=cost,
+            priced=priced,
         )
 
 

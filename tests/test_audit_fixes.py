@@ -2640,3 +2640,17 @@ def test_strict_budget_refuses_unpriced_models_only_when_a_cap_exists(tmp_path: 
     capped = BudgetGuard(ledger, {"budget_mode": "strict", "daily_budget_usd": 5})
     assert capped.has_cap("x/y") and capped.unpriced_decision("x/y")[0] is False
     assert BudgetGuard(ledger, {"budget_mode": "warn", "daily_budget_usd": 5}).unpriced_decision("x/y")[0] is True
+
+
+def test_discovered_models_without_a_price_are_unpriced_and_price_overrides_fix_wrong_prices() -> None:
+    from rbit.models import ModelInfo
+    from rbit.usage import estimate_cost
+
+    assert not ModelInfo.from_dict({"id": "x/y", "provider": "Acme"}).priced
+    assert ModelInfo.from_dict({"id": "x/y", "provider": "Acme", "cost_per_1k": 0.002}).priced
+    assert ModelInfo.from_dict({"id": "llama", "provider": "Ollama"}).priced
+    assert ModelInfo.from_dict({"id": "free", "provider": "Acme", "priced": True}).priced
+    assert ModelInfo.from_dict(ModelInfo("a", "a", "Acme", cost_per_1k=0.0, priced=False).to_dict()).priced is False
+    # a positive catalog price is corrected by the override; a free model is never charged
+    assert estimate_cost({"input": 1000}, 0.003, {"price_overrides": {"per_1k": 0.01}}, known_price=True) == (0.01, True)
+    assert estimate_cost({"input": 1000}, 0.0, {"price_overrides": {"per_1k": 0.01}}, known_price=True) == (0.0, True)

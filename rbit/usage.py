@@ -593,8 +593,9 @@ def estimate_cost(
     catalog = config.get("price_overrides")
     if isinstance(catalog, dict):
         override = catalog.get("per_1k")
-        if isinstance(override, (int, float)) and override > 0 and not known_price:
-            cost_per_1k = float(override)  # a fallback for models without a price, not a surcharge on free ones
+        free_model = known_price and cost_per_1k <= 0
+        if isinstance(override, (int, float)) and override > 0 and not free_model:
+            cost_per_1k = float(override)  # replaces a wrong price or fills a missing one; never charges a free model
     # OpenAI-style `completion_tokens` and Anthropic `output_tokens` already include the reasoning
     # tokens (`*_details.reasoning_tokens` is a breakdown of them), so adding the two charged
     # every thinking token twice. Only what exceeds the output count can be extra.

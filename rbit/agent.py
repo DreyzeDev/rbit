@@ -848,6 +848,7 @@ class AgentEngine:
                     provider=provider,
                     context_window=context_window,
                     cost_per_1k=cost_per_1k,
+                    priced=cost_per_1k > 0,  # the provider listed no price: unknown, not free
                 )
             )
         count = len(models)
@@ -925,7 +926,9 @@ class AgentEngine:
         allowed, guard_msg = guard.check(model_id)
         if allowed and not get_model_info(model_id, self.extra_models).priced and guard.has_cap(model_id):
             # strict mode: a model without a known price cannot be held to the cap, so it is not sent
-            allowed, guard_msg = guard.unpriced_decision(model_id)
+            unpriced_ok, unpriced_msg = guard.unpriced_decision(model_id)
+            if not unpriced_ok:
+                allowed, guard_msg = unpriced_ok, unpriced_msg
         if not allowed:
             return ChatMessage(
                 id=short_id(),

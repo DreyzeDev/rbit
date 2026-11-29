@@ -344,13 +344,18 @@ class StorageManager:
         if digest and digest in self._backed_up_configs:
             self.config_warning = f"config.json is unreadable ({exc}); original already kept as a .bak file, using defaults."
             return  # load_config() runs constantly: one backup per version of the corrupt file, not one per call
-        if digest:
-            self._backed_up_configs.add(digest)
         bak = self.config_path.with_name(self.config_path.name + ".bak")
         try:
+            existing = [p for p in self.config_path.parent.glob(self.config_path.name + "*.bak") if p.is_file()]
+            if digest and any(hashlib.sha256(p.read_bytes()).hexdigest() == digest for p in existing):
+                self._backed_up_configs.add(digest)  # an earlier run already kept these exact bytes
+                self.config_warning = f"config.json is unreadable ({exc}); original already kept as a .bak file, using defaults."
+                return
             if bak.exists():
                 bak = self.config_path.with_name(f"{self.config_path.name}.{int(time.time())}.bak")
             bak.write_bytes(self.config_path.read_bytes())
+            if digest:
+                self._backed_up_configs.add(digest)
             self.config_warning = f"config.json is unreadable ({exc}); original kept as {bak.name}, using defaults."
         except OSError:
             self.config_warning = f"config.json is unreadable ({exc}); using defaults."
@@ -984,6 +989,7 @@ class StorageManager:
             try:
                 referenced.update(str(v) for v in json.loads(sidecar.read_text(encoding="utf-8")).values())
             except (OSError, ValueError, AttributeError):
+                log.warning("checkpoint blob cleanup skipped: %s is unreadable", sidecar.name)
                 return  # cannot tell what this checkpoint needs: delete nothing
         for blob in self._blob_store.iterdir():
             if blob.name in referenced:
@@ -1017,6 +1023,8 @@ class StorageManager:
                         tmp = target.with_suffix(".tmp")
                         tmp.write_bytes(data)
                         os.replace(tmp, target)
+                    else:
+                        os.utime(target)  # reused: refresh its age so another rbit's cleanup leaves it alone
                     names[rel] = digest
                 # the sidecar (small) lets pruning find what a checkpoint holds without parsing its JSON
                 self._atomic_write_json(
