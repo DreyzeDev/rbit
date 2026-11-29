@@ -2292,3 +2292,22 @@ def test_saving_under_a_profile_keeps_untouched_risky_settings_out_and_trusts_th
     other.save_config(cfg2)
     monkeypatch.setenv("RBIT_PROFILE", "evil")
     assert not StorageManager(workspace=tmp_path).load_config().get("mcp", {}).get("x")
+
+
+def test_status_bar_abbreviates_only_the_real_home_directory(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    from rich.console import Console
+
+    from rbit.widgets import BottomStatusBar
+
+    home = tmp_path / "user"
+    monkeypatch.setattr(Path, "home", classmethod(lambda cls: home))
+
+    def shown(path: Path) -> str:
+        bar = BottomStatusBar()
+        bar._cwd, bar._branch = str(path), ""
+        console = Console(width=200, record=True, file=open(os.devnull, "w"))
+        console.print(bar.render())
+        return console.export_text()
+
+    assert shown(home / "proj").startswith("~")
+    assert shown(tmp_path / "user2" / "proj").startswith(str(tmp_path / "user2"))  # a sibling, not under home

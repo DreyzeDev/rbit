@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import random
 import re
 import subprocess
@@ -1230,7 +1231,7 @@ class BottomStatusBar(Static):
         left = Text()
         cwd = self._cwd
         home = str(Path.home())
-        if cwd.startswith(home):
+        if cwd == home or cwd.startswith(home.rstrip("/\\") + os.sep):  # not "/home/user2" for home "/home/user"
             cwd = "~" + cwd[len(home):]
         left.append(cwd, style="#808080")
         if self._branch:

@@ -1709,6 +1709,8 @@ class RbitApp(App[None]):
         """
         self._has_inline_notices = True
         self._update_layout_mode()
+        if not markup:
+            text = re.sub(r"\*\*([^*\n]+)\*\*", r"\1", text)  # notices are plain text: no literal `**bold**`
         scroll = self.query_one("#chat-scroll", ChatScroll)
         scroll.mount(Static(text, classes="system-notice", markup=markup))
         self._smart_scroll_end()
@@ -1987,9 +1989,10 @@ class RbitApp(App[None]):
 
         if kind == "/cost":
             spent = sum(
-                (message.tokens / 1000.0) * get_model_info(message.model or self.config_data.get("model", "")).cost_per_1k
+                (message.tokens / 1000.0) * (info.cost_per_1k if info.priced else 0.0)
                 for message in self.session.messages
                 if message.role == "assistant"
+                for info in [get_model_info(message.model or self.config_data.get("model", ""), self.engine.extra_models)]
             )
             budget = float(self.config_data.get("budget_usd") or 0)
             suffix = f" / ${budget:.2f} budget" if budget else ""
