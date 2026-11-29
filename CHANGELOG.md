@@ -18,6 +18,7 @@ Everything listed under "Fixed" and "Changed" of 1.7.0 below that was added afte
 - Saving settings under `RBIT_PROFILE`: untouched risky settings are no longer copied into the profile overlay (which got the whole profile distrusted and the user's change dropped), and risky settings the user set themselves are trusted; a project-supplied profile is never trusted by that save.
 - Image attachments are sent on the native Anthropic and Gemini paths too (vision blocks / `inlineData`), as on the OpenAI-compatible path.
 - Terminal UI: the status bar abbreviates only the real home directory (`/home/user2` was shown as `~2`); `/cost` knows provider-discovered models and does not price unknown ones; inline notices no longer show literal `**bold**` markers.
+- Terminal UI: a cancelled worker no longer clears the busy flag of a turn started after Esc (two turns could run at once); the "another rbit is running", "no API key", test-failure and command-failure notices follow the configured `locale` instead of mixing Russian and English.
 - Scheduled (unattended) runs keep a 200-step cap unless `max_steps` is configured.
 - ACP reports `max_tokens`, `max_turn_requests` (step limit) and `refusal` (native provider errors) stop reasons.
 

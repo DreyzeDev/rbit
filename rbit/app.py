@@ -669,7 +669,7 @@ class RbitApp(App[None]):
         acquired, other_pid = self.storage.acquire_lock()
         if not acquired:
             self.notify(
-                f"Внимание: другой rbit уже работает в этом воркспейсе (pid {other_pid}).",
+                tr("lock_other", pid=other_pid),
                 severity="warning",
                 timeout=5.0,
             )
@@ -795,8 +795,7 @@ class RbitApp(App[None]):
         except OSError:
             pass
         self.notify(
-            "API-ключ не задан — работает встроенный Smart-агент. "
-            "Откройте /connect или проверьте `rbit doctor`.",
+            tr("no_api_key"),
             timeout=6.0,
         )
 
@@ -2072,7 +2071,7 @@ class RbitApp(App[None]):
         if res.ok:
             self._post_notice(f"✓ Tests passed\n\n{tail}")
             return None
-        self._post_notice(f"✗ Tests failed — отправляю падения агенту\n\n{tail}")
+        self._post_notice(tr("tests_failed_notice", tail=tail))
         return "[test failures] Тесты упали. Вот вывод:\n\n" + tail + "\n\nНайди причину и исправь."
 
     def _cmd_review(self) -> None:
@@ -2192,7 +2191,7 @@ class RbitApp(App[None]):
         if res.ok:
             self._post_notice(f"✓ Command succeeded — nothing to fix\n\n{tail}")
             return None
-        self._post_notice(f"✗ Command failed — отправляю вывод агенту\n\n{tail}")
+        self._post_notice(tr("cmd_failed", tail=tail))
         return f"[fix] Команда `{command}` упала с выводом:\n\n{tail}\n\nНайди причину и исправь."
 
     async def _cmd_macro(self, name: str) -> None:
@@ -2252,6 +2251,17 @@ class RbitApp(App[None]):
             except Exception:
                 pass
 
+    def _release_busy(self) -> bool:
+        """Called by a finishing busy worker: marks the app idle unless a NEWER job has taken over (Esc
+        frees the app at once, the cancelled worker's `finally` runs later and must not clear the busy
+        flag of the turn the user started in between). Returns True when this worker released it."""
+        worker = get_current_worker()
+        if self._busy_worker is not None and self._busy_worker is not worker:
+            return False
+        self._busy_worker = None
+        self.is_busy = False
+        return True
+
     def _start_busy_job(self, job, status: str) -> bool:
         """Runs `job()` (an async callable returning an optional follow-up prompt)
         as a busy job: sets `is_busy`, is cancellable with Esc, and refuses to
@@ -2273,10 +2283,8 @@ class RbitApp(App[None]):
                 self._last_error = str(exc)
                 self._notify_failure(status, exc)
             finally:
-                if self._busy_worker is get_current_worker():
-                    self._busy_worker = None
-                self.is_busy = False
-                self.busy_status = ""
+                if self._release_busy():
+                    self.busy_status = ""
                 self._sync_ui()
             if follow_up:
                 self._submit_prompt(follow_up)
@@ -2977,10 +2985,8 @@ class RbitApp(App[None]):
             self._last_error = str(exc)
             self._notify_failure("Compaction", exc)
         finally:
-            if self._busy_worker is get_current_worker():
-                self._busy_worker = None
-            self.is_busy = False
-            self.busy_status = ""
+            if self._release_busy():
+                self.busy_status = ""
             self._sync_ui()
             self._drain_queue()
 
@@ -3473,10 +3479,8 @@ class RbitApp(App[None]):
             self._settle_thinking()
             session.finished = True
             self._schedule_save_session(delay=0.05)
-            if self._busy_worker is get_current_worker():
-                self._busy_worker = None
-            self.is_busy = False
-            self.busy_status = ""
+            if self._release_busy():
+                self.busy_status = ""
             queued = self._queued_prompts.pop(0) if self._queued_prompts else None
             self._sync_ui()
             # The turn is over: whatever the model produced last is the thing the

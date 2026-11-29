@@ -2311,3 +2311,16 @@ def test_status_bar_abbreviates_only_the_real_home_directory(monkeypatch: pytest
 
     assert shown(home / "proj").startswith("~")
     assert shown(tmp_path / "user2" / "proj").startswith(str(tmp_path / "user2"))  # a sibling, not under home
+
+
+def test_a_cancelled_worker_does_not_clear_the_busy_flag_of_a_newer_job(monkeypatch: pytest.MonkeyPatch) -> None:
+    from rbit import app as app_module
+
+    old_worker, new_worker = object(), object()
+    holder = type("Holder", (), {})()
+    holder.is_busy = True
+    holder._busy_worker = new_worker  # the user started a new turn after Esc
+    monkeypatch.setattr(app_module, "get_current_worker", lambda: old_worker)
+    assert app_module.RbitApp._release_busy(holder) is False and holder.is_busy is True  # type: ignore[arg-type]
+    monkeypatch.setattr(app_module, "get_current_worker", lambda: new_worker)
+    assert app_module.RbitApp._release_busy(holder) is True and holder.is_busy is False and holder._busy_worker is None  # type: ignore[arg-type]

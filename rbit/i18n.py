@@ -6,6 +6,10 @@ import os
 
 _STRINGS: dict[str, dict[str, str]] = {
     "en": {
+        "lock_other": "Warning: another rbit is already running in this workspace (pid {pid}).",
+        "no_api_key": "No API key set — the built-in Smart agent is working. Open /connect or check `rbit doctor`.",
+        "tests_failed_notice": "✗ Tests failed — sending the failures to the agent\n\n{tail}",
+        "cmd_failed": "✗ Command failed — sending the output to the agent\n\n{tail}",
         "agent_busy": "Agent is busy — press Esc first.",
         "auto_compact": "Context {pct:.0f}% — auto-compacting…",
         "build_by_phrase": "Build mode (from a phrase in the prompt).",
@@ -41,6 +45,10 @@ _STRINGS: dict[str, dict[str, str]] = {
         "usage_mcp_url": "Usage: /mcp add <name> --url <https://…>",
     },
     "ru": {
+        "lock_other": "Внимание: другой rbit уже работает в этом воркспейсе (pid {pid}).",
+        "no_api_key": "API-ключ не задан — работает встроенный Smart-агент. Откройте /connect или проверьте `rbit doctor`.",
+        "tests_failed_notice": "✗ Тесты упали — отправляю падения агенту\n\n{tail}",
+        "cmd_failed": "✗ Команда упала — отправляю вывод агенту\n\n{tail}",
         "agent_busy": "Агент занят — сначала нажмите Esc.",
         "auto_compact": "Контекст {pct:.0f}% — авто-компакция…",
         "build_by_phrase": "Режим Build (по фразе в промпте).",
