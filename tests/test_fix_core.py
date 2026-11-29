@@ -1821,3 +1821,33 @@ async def test_gemini_failure_modes(tmp_path: Path) -> None:
     merged = AgentEngine._gemini_merge([{"candidates": [{"content": {"parts": [{"text": "a"}]}}]},
                                          {"candidates": [{"content": {"parts": [{"text": "b", "thoughtSignature": "sig"}]}}]}])
     assert merged[0][0] == [{"text": "ab", "thoughtSignature": "sig"}]
+
+
+@pytest.mark.asyncio
+async def test_anthropic_connection_drop_after_partial_text_keeps_it(tmp_path: Path) -> None:
+    class Dropping(httpx.AsyncByteStream):
+        async def __aiter__(self) -> Any:
+            for event in (
+                {"type": "content_block_start", "index": 0, "content_block": {"type": "text", "text": ""}},
+                {"type": "content_block_delta", "index": 0, "delta": {"type": "text_delta", "text": "Half an answer"}},
+            ):
+                yield f"data: {json.dumps(event)}\n\n".encode("utf-8")
+            raise httpx.ReadError("connection reset")
+
+    calls = {"n": 0}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        calls["n"] += 1
+        return httpx.Response(200, headers={"content-type": "text/event-stream"}, stream=Dropping())
+
+    cfg = {"api_key": "k", "protocol": "anthropic", "api_base": "https://api.anthropic.com/v1"}
+    engine = _engine(tmp_path, cfg, handler)
+    user = ChatMessage(id="u", role="user", content="go")
+
+    async def sink(_t: str) -> None:
+        return None
+
+    reply = await engine.run_turn(
+        Session(messages=[user]), user, "build", "anthropic/claude-sonnet-4-5", _noop, _noop, _noop, on_stream_chunk=sink
+    )
+    assert calls["n"] == 1 and "Half an answer" in reply.content and "поток прерван" in reply.content

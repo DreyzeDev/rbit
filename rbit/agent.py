@@ -2344,55 +2344,60 @@ class AgentEngine:
                     old = usage.get(key)
                     usage[key] = max(old, value) if isinstance(old, (int, float)) and isinstance(value, (int, float)) else value
 
-        async for line in resp.aiter_lines():
-            if not line.startswith("data:"):
-                continue
-            try:
-                event = json.loads(line[5:].strip())
-            except ValueError:
-                continue
-            kind = event.get("type")
-            if kind == "message_start":
-                merge_usage((event.get("message") or {}).get("usage"))
-            elif kind == "content_block_start":
-                block = dict(event.get("content_block") or {})
-                if block.get("type") == "tool_use":
-                    block["input"] = {}
-                elif block.get("type") == "text":
-                    block["text"] = block.get("text") or ""
-                blocks[int(event.get("index", len(blocks)))] = block
-            elif kind == "content_block_delta":
-                index = int(event.get("index", 0))
-                delta = event.get("delta") or {}
-                block = blocks.setdefault(index, {"type": "text", "text": ""})
-                if delta.get("type") == "text_delta":
-                    block["text"] = block.get("text", "") + str(delta.get("text") or "")
-                    text_so_far = "".join(str(b.get("text", "")) for _i, b in sorted(blocks.items()) if b.get("type") == "text")
-                    if on_text is not None:
-                        await on_text(text_so_far)
-                elif delta.get("type") == "input_json_delta":
-                    partial_json[index] = partial_json.get(index, "") + str(delta.get("partial_json") or "")
-            elif kind == "content_block_stop":
-                index = int(event.get("index", 0))
-                closed.add(index)
-                done_block = blocks.get(index)
-                if done_block is not None and done_block.get("type") == "tool_use":
-                    raw = partial_json.pop(index, "") or "{}"
-                    try:
-                        parsed = json.loads(raw)
-                        done_block["input"] = parsed if isinstance(parsed, dict) else {}
-                    except ValueError:
-                        done_block["_invalid"] = True  # cut off mid-argument: must not be executed
-            elif kind == "message_delta":
-                stop_reason = str((event.get("delta") or {}).get("stop_reason") or stop_reason)
-                merge_usage(event.get("usage"))
-            elif kind == "error":
-                err = event.get("error") or {}
-                message = f"Anthropic API error ({err.get('type', 'stream')}): {_one_paragraph(str(err.get('message', ''))[:300])}"
-                if not blocks:
-                    return message, [], None, ""
-                stop_reason = "stream_error"  # keep what already arrived; the caller adds a note
-                break
+        try:
+            async for line in resp.aiter_lines():
+                if not line.startswith("data:"):
+                    continue
+                try:
+                    event = json.loads(line[5:].strip())
+                except ValueError:
+                    continue
+                kind = event.get("type")
+                if kind == "message_start":
+                    merge_usage((event.get("message") or {}).get("usage"))
+                elif kind == "content_block_start":
+                    block = dict(event.get("content_block") or {})
+                    if block.get("type") == "tool_use":
+                        block["input"] = {}
+                    elif block.get("type") == "text":
+                        block["text"] = block.get("text") or ""
+                    blocks[int(event.get("index", len(blocks)))] = block
+                elif kind == "content_block_delta":
+                    index = int(event.get("index", 0))
+                    delta = event.get("delta") or {}
+                    block = blocks.setdefault(index, {"type": "text", "text": ""})
+                    if delta.get("type") == "text_delta":
+                        block["text"] = block.get("text", "") + str(delta.get("text") or "")
+                        text_so_far = "".join(str(b.get("text", "")) for _i, b in sorted(blocks.items()) if b.get("type") == "text")
+                        if on_text is not None:
+                            await on_text(text_so_far)
+                    elif delta.get("type") == "input_json_delta":
+                        partial_json[index] = partial_json.get(index, "") + str(delta.get("partial_json") or "")
+                elif kind == "content_block_stop":
+                    index = int(event.get("index", 0))
+                    closed.add(index)
+                    done_block = blocks.get(index)
+                    if done_block is not None and done_block.get("type") == "tool_use":
+                        raw = partial_json.pop(index, "") or "{}"
+                        try:
+                            parsed = json.loads(raw)
+                            done_block["input"] = parsed if isinstance(parsed, dict) else {}
+                        except ValueError:
+                            done_block["_invalid"] = True  # cut off mid-argument: must not be executed
+                elif kind == "message_delta":
+                    stop_reason = str((event.get("delta") or {}).get("stop_reason") or stop_reason)
+                    merge_usage(event.get("usage"))
+                elif kind == "error":
+                    err = event.get("error") or {}
+                    message = f"Anthropic API error ({err.get('type', 'stream')}): {_one_paragraph(str(err.get('message', ''))[:300])}"
+                    if not blocks:
+                        return message, [], None, ""
+                    stop_reason = "stream_error"  # keep what already arrived; the caller adds a note
+                    break
+        except httpx.HTTPError:
+            if not blocks:
+                raise  # nothing arrived yet: the caller may retry
+            stop_reason = "stream_error"  # keep what arrived, never re-send a request that already streamed
         for index, block in blocks.items():  # a tool call the stream never closed is incomplete
             if block.get("type") == "tool_use" and index not in closed:
                 block["_invalid"] = True
