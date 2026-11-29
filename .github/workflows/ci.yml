@@ -31,6 +31,9 @@ jobs:
       - name: Lint
         run: ruff check rbit tests --isolated --select F,E9,B,PLE
 
+      - name: Versions agree
+        run: python scripts/check_versions.py
+
       - name: Mypy
         run: python -m mypy
 

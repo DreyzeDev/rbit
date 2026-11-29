@@ -379,19 +379,35 @@ async def discover_ollama_models(timeout: float = 1.2) -> list[ModelInfo]:
 
 
 class _LoopGuard:
-    """Detects a model that is going round in circles: the same tool calls four times in a row, or the
-    same call eight times within the last sixteen steps (A, B, A, B, ...). Without a step limit this is
-    what ends an unproductive turn."""
+    """Detects a model that is going round in circles: the same tool calls four times in a row, or the same
+    call eight times within the last sixteen steps (A, B, A, B, ...) — but only while the calls keep giving
+    the same results. A call whose output changes (polling a build, reading a log that grows) is progress.
+    Without a step limit this is what ends an unproductive turn."""
 
     def __init__(self) -> None:
         self._recent: list[str] = []
+        self._digests: list[str | None] = []
 
     def stuck(self, signature: str) -> bool:
         self._recent.append(signature)
+        self._digests.append(None)
         del self._recent[:-16]
+        del self._digests[:-16]
         if len(self._recent) >= 4 and len(set(self._recent[-4:])) == 1:
-            return True
-        return self._recent.count(signature) >= 8
+            known = {d for d in self._digests[-4:-1] if d is not None}  # results of the earlier repeats
+            if len(known) <= 1:
+                return True
+        if self._recent.count(signature) >= 8:
+            seen = {d for sig, d in zip(self._recent, self._digests, strict=True) if sig == signature and d is not None}
+            return len(seen) <= 2
+        return False
+
+    def note(self, result_text: str) -> None:
+        """Records what the latest step's calls returned."""
+        if self._digests:
+            import hashlib
+
+            self._digests[-1] = hashlib.sha1(result_text.encode("utf-8", "replace")).hexdigest()[:12]
 
 
 class AgentEngine:
@@ -1093,6 +1109,18 @@ class AgentEngine:
             else api_base
         )
 
+        async def _subagent_runner(args: dict[str, Any], mode: str) -> ToolResult:
+            return await self._run_subagent(
+                args,
+                model_id=remote_model_id if use_remote else "",
+                api_base=effective_base if use_remote else "",
+                api_key=api_key or "ollama",
+                session=session,
+                parent_mode=mode,
+            )
+
+        self.executor.subagent_handler = _subagent_runner  # the subagent tool is an ordinary executor tool
+
         async def invoke_tool(name: str, args: dict[str, Any]) -> ToolResult:
             rec = ToolCallRecord(
                 id=short_id(),
@@ -1105,20 +1133,7 @@ class AgentEngine:
             await on_tool_start(rec)
             try:
                 await asyncio.sleep(0.05)
-                if name == "subagent":
-                    # The executor never sees this call, so it gets the same permission rules (`subagent` /
-                    # `task`) every other tool gets before anything runs.
-                    blocked = await self.executor._preflight_permissions(name, args, agent_mode)
-                    res = blocked if blocked is not None else await self._run_subagent(
-                        args,
-                        model_id=remote_model_id if use_remote else "",
-                        api_base=effective_base if use_remote else "",
-                        api_key=api_key or "ollama",
-                        session=session,
-                        parent_mode=agent_mode,
-                    )
-                else:
-                    res = await self.executor.execute(name, args, agent_mode=agent_mode)
+                res = await self.executor.execute(name, args, agent_mode=agent_mode)
             except asyncio.CancelledError:
                 rec.status = "cancelled"
                 rec.summary = f"{name} cancelled"
@@ -1724,6 +1739,7 @@ class AgentEngine:
                     invoke_tool=invoke_tool,
                     on_status=on_status,
                 )
+                loop_guard.note("\n".join(str(m.get("content") or "")[:2000] for m in api_messages[-max(1, len(tool_calls)):]))
                 spent_usd += (
                     sum(count_tokens(str(m.get("content") or "")) for m in api_messages) / 1000.0
                 ) * cost_per_1k
@@ -2244,6 +2260,7 @@ class AgentEngine:
                         ],
                     }
                 )
+                loop_guard.note("\n".join(body_text[:2000] for _cid, _res, body_text in results))
                 spent += step_tokens / 1000.0 * cost_per_1k
                 if max_cost is not None and spent >= max_cost:
                     return _joined(f"Достигнут лимит стоимости (${max_cost:.2f}, оценка ${spent:.2f}).")
@@ -2584,6 +2601,7 @@ class AgentEngine:
                         ],
                     }
                 )
+                loop_guard.note("\n".join(body_text[:2000] for _cid, _res, body_text in native_results))
                 spent += step_tokens / 1000.0 * cost_per_1k
                 if max_cost is not None and spent >= max_cost:
                     return _joined(f"Достигнут лимит стоимости (${max_cost:.2f}, оценка ${spent:.2f}).")

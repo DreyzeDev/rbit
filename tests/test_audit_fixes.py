@@ -2663,3 +2663,68 @@ def test_priced_inference_covers_local_endpoints_and_string_flags() -> None:
     assert not infer_priced(0.0, "Acme", "https://api.acme.ai/v1") and infer_priced(0.001, "Acme")
     assert not ModelInfo.from_dict({"id": "a", "provider": "x", "priced": "false"}).priced
     assert ModelInfo.from_dict({"id": "a", "provider": "x", "priced": "true"}).priced
+
+
+@pytest.mark.asyncio
+async def test_subagent_is_an_ordinary_executor_tool_for_hooks_and_permissions(tmp_path: Path) -> None:
+    from rbit.models import Session
+    from rbit.tools import ToolExecutor, ToolResult
+
+    ran: list[str] = []
+
+    async def handler(args: dict[str, Any], mode: str) -> ToolResult:
+        ran.append(str(args.get("agent")))
+        return ToolResult(True, "ok", "done")
+
+    class DenyAll:
+        async def trigger(self, event: str, ctx: dict[str, Any]) -> dict[str, Any]:
+            return {**ctx, "deny": True, "reason": "no subagents today"}
+
+    cfg: dict[str, Any] = {}
+    ex = ToolExecutor(workspace=tmp_path, session=Session(), get_config=lambda: cfg)
+    assert not (await ex.execute("subagent", {"agent": "explore", "goal": "x"}, "build")).ok  # no runner attached
+    ex.subagent_handler = handler
+    assert (await ex.execute("subagent", {"agent": "explore", "goal": "x"}, "build")).ok and ran == ["explore"]
+    cfg["permissions"] = [{"action": "subagent", "resource": "explore", "effect": "deny"}]
+    assert not (await ex.execute("subagent", {"agent": "explore", "goal": "x"}, "build")).ok and ran == ["explore"]
+    cfg.pop("permissions")
+    ex.plugins = DenyAll()  # type: ignore[assignment]
+    blocked = await ex.execute("subagent", {"agent": "explore", "goal": "x"}, "build")
+    assert not blocked.ok and ran == ["explore"]
+
+
+def test_loop_guard_treats_changing_results_as_progress() -> None:
+    from rbit.agent import _LoopGuard
+
+    polling = _LoopGuard()
+    hits = []
+    for i in range(30):
+        hits.append(polling.stuck("poll job"))
+        polling.note(f"progress {i}%")  # the output changes every time: not a loop
+    assert not any(hits)
+
+    stuck = _LoopGuard()
+    flags = []
+    for _ in range(4):
+        flags.append(stuck.stuck("read a.py"))
+        stuck.note("same output")
+    assert flags == [False, False, False, True]
+
+    cycle = _LoopGuard()
+    out = []
+    for sig in ["a", "b"] * 8:
+        out.append(cycle.stuck(sig))
+        cycle.note("x" + sig)
+    assert out[-1] and not any(out[:-2])
+
+
+def test_versions_script_reports_agreement_and_mismatch(monkeypatch: pytest.MonkeyPatch) -> None:
+    import importlib.util
+
+    root = Path(__file__).resolve().parent.parent
+    spec = importlib.util.spec_from_file_location("check_versions", root / "scripts" / "check_versions.py")
+    assert spec and spec.loader
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    assert module.main(["x"]) == 0
+    assert module.main(["x", "v0.0.1"]) == 1  # a tag that is not the package version

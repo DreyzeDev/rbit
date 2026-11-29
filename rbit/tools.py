@@ -1290,6 +1290,9 @@ class ToolExecutor:
         self.mcp = mcp
         self.lsp = lsp
         self.plugins = plugins
+        #: Runs the `subagent` tool (set by the engine for the turn): the call goes through `execute` like every
+        #: other tool, so permissions, plugin hooks and the audit log see it.
+        self.subagent_handler: Callable[[dict[str, Any], str], Awaitable[ToolResult]] | None = None
         self.http_client = http_client
         self.question_cb = question_cb
         self.audit = audit
@@ -2290,6 +2293,11 @@ class ToolExecutor:
                 res = await asyncio.to_thread(self._tool_grep, args)
             elif name == "symbols":
                 res = await asyncio.to_thread(self._tool_symbols, args)
+            elif name == "subagent":
+                if self.subagent_handler is None:
+                    res = ToolResult(False, "subagent unavailable", "No subagent runner is attached to this session.")
+                else:
+                    res = await self.subagent_handler(args, agent_mode)
             elif name == "git":
                 res = await self._tool_git(args, agent_mode=agent_mode)
             elif name == "diagnostics":
