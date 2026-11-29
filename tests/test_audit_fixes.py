@@ -2324,3 +2324,78 @@ def test_a_cancelled_worker_does_not_clear_the_busy_flag_of_a_newer_job(monkeypa
     assert app_module.RbitApp._release_busy(holder) is False and holder.is_busy is True  # type: ignore[arg-type]
     monkeypatch.setattr(app_module, "get_current_worker", lambda: new_worker)
     assert app_module.RbitApp._release_busy(holder) is True and holder.is_busy is False and holder._busy_worker is None  # type: ignore[arg-type]
+
+
+def test_bash_sandbox_blocks_posix_escapes_but_not_workspace_paths(tmp_path: Path) -> None:
+    from rbit.models import Session
+    from rbit.tools import ToolExecutor
+
+    cfg = {"bash_sandbox": True}
+    ex = ToolExecutor(workspace=tmp_path, session=Session(), get_config=lambda: cfg)
+    for bad in ("cat /etc/passwd", "cat ~/.ssh/config", "cd .. && ls", "ls ..", "echo hi > /tmp/x", 'cat "$HOME/.aws/credentials"', "rm -rf ../x"):
+        assert ex._sandbox_violation(bad), bad
+    for good in ("pytest -q", f"cat {tmp_path}/a.txt", "echo hi > /dev/null", "grep -r 'a/b' .", "sed 's/a/b/' x.txt", "curl https://example.com/x", "ls ./sub/..name"):
+        assert not ex._sandbox_violation(good), good
+
+
+def test_wrapped_and_path_qualified_commands_cannot_dodge_danger_checks_or_deny_rules() -> None:
+    from rbit.tools import is_dangerous_command, normalize_shell_statement
+
+    assert normalize_shell_statement("sudo -u root git push origin x") == "git push origin x"
+    assert normalize_shell_statement("nice -n 10 rm -rf x") == "rm -rf x"
+    assert is_dangerous_command("/bin/rm -rf --no-preserve-root /")
+    assert is_dangerous_command("sudo -u root rm -rf --no-preserve-root /")
+    assert not is_dangerous_command("sudo -u root ls /tmp")
+
+
+def test_diff_counts_and_diagnostics_and_undo_survive_dashes_boms_and_formatting(tmp_path: Path) -> None:
+    from rbit.models import Session
+    from rbit.tools import ToolExecutor
+
+    ex = ToolExecutor(workspace=tmp_path, session=Session(), get_config=lambda: {})
+    _diff, added, removed = ex._compute_diff("a\n---\nb\n", "a\n++i;\nb\n", "f")
+    assert (added, removed) == (1, 1)
+    assert not ToolExecutor.diagnose_content("x.py", "﻿x = 1\n")
+    assert not ToolExecutor.diagnose_content("tsconfig.json", '{ // comment\n "a": 1, }')
+    assert ToolExecutor.diagnose_content("data.json", "{bad")
+
+
+def test_checkpoint_restore_keeps_crlf_and_home_paths_are_judged_like_the_permission_layer(tmp_path: Path) -> None:
+    from rbit.models import Session
+    from rbit.storage import StorageManager
+    from rbit.tools import PathOutsideWorkspace, ToolExecutor
+
+    storage = StorageManager(workspace=tmp_path)
+    ex = ToolExecutor(workspace=tmp_path, session=Session(), storage=storage, get_config=lambda: {})
+    (tmp_path / "w.txt").write_bytes(b"one\r\ntwo\r\n")
+    meta = ex.create_checkpoint("crlf")
+    (tmp_path / "w.txt").write_bytes(b"changed\n")
+    ex.restore_checkpoint(meta.id)
+    assert (tmp_path / "w.txt").read_bytes() == b"one\r\ntwo\r\n"
+    with pytest.raises(PathOutsideWorkspace):
+        ex.resolve_path("~/../.git/hooks/pre-commit")  # `~` is the home directory, as the permission layer sees it
+
+
+@pytest.mark.asyncio
+async def test_git_diff_without_a_path_leaves_credential_files_out(tmp_path: Path) -> None:
+    import subprocess
+
+    from rbit.models import Session
+    from rbit.tools import ToolExecutor
+
+    def git(*args: str) -> None:
+        subprocess.run(["git", *args], cwd=tmp_path, check=True, capture_output=True)
+
+    git("init", "-q")
+    git("config", "user.email", "t@example.com")
+    git("config", "user.name", "t")
+    (tmp_path / ".env").write_text("TOKEN=old\n", encoding="utf-8")
+    (tmp_path / "app.py").write_text("x = 1\n", encoding="utf-8")
+    git("add", "-A")
+    git("commit", "-q", "-m", "init")
+    (tmp_path / ".env").write_text("TOKEN=SUPERSECRETVALUE123\n", encoding="utf-8")
+    (tmp_path / "app.py").write_text("x = 2\n", encoding="utf-8")
+    ex = ToolExecutor(workspace=tmp_path, session=Session(), get_config=lambda: {})
+    for action in ("diff",):
+        res = await ex.execute("git", {"action": action}, "build")
+        assert "SUPERSECRETVALUE123" not in res.output and "x = 2" in res.output

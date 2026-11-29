@@ -170,6 +170,34 @@ def split_shell_statements(command: str) -> list[str]:
     return [part.strip() for part in _STATEMENT_SPLIT.split(command) if part.strip()]
 
 
+#: JSON files that allow comments and trailing commas.
+_JSONC_FILES = frozenset({"tsconfig.json", "jsconfig.json", "devcontainer.json", "settings.json", "launch.json", "tasks.json", "extensions.json", "keybindings.json"})
+
+#: Options of the wrapper commands that take a value, so `sudo -u root git push` reduces to `git push`.
+_WRAPPER_VALUE_OPTIONS: dict[str, frozenset[str]] = {
+    "sudo": frozenset({"-u", "-g", "-h", "-p", "-C", "-D", "-R", "-r", "-t", "-U", "-T"}),
+    "doas": frozenset({"-u", "-C"}),
+    "env": frozenset({"-u", "-C", "-S", "-P"}),
+    "nice": frozenset({"-n"}),
+    "xargs": frozenset({"-n", "-I", "-P", "-L", "-s", "-d", "-E", "-a"}),
+    "time": frozenset({"-f", "-o"}),
+    "nohup": frozenset(),
+    "command": frozenset(),
+    "exec": frozenset({"-a"}),
+    "builtin": frozenset(),
+}
+_SYSTEM_BIN_DIRS = ("/usr/local/sbin/", "/usr/local/bin/", "/usr/sbin/", "/usr/bin/", "/sbin/", "/bin/")
+
+
+def _program_name(token: str) -> str:
+    """`/bin/rm`, `"rm"` and `\\rm` are all `rm` for the danger and deny checks."""
+    token = token.strip("\"'").lstrip("\\")
+    for prefix in _SYSTEM_BIN_DIRS:
+        if token.startswith(prefix) and "/" not in token[len(prefix):]:
+            return token[len(prefix):]
+    return token
+
+
 def normalize_shell_statement(statement: str) -> str:
     """Collapses whitespace and strips `sudo`/`env`/`command`/`FOO=1` style wrappers.
 
@@ -181,12 +209,18 @@ def normalize_shell_statement(statement: str) -> str:
         if _ENV_ASSIGNMENT.match(head):
             tokens.pop(0)
             continue
-        if head.lower() in _WRAPPER_COMMANDS:
+        if _program_name(head).lower() in _WRAPPER_COMMANDS:
+            wrapper = _program_name(head).lower()
             tokens.pop(0)
+            takes_value = _WRAPPER_VALUE_OPTIONS.get(wrapper, frozenset())
             while tokens and (tokens[0].startswith("-") or _ENV_ASSIGNMENT.match(tokens[0])):
-                tokens.pop(0)
+                option = tokens.pop(0)
+                if option in takes_value and tokens:
+                    tokens.pop(0)  # the option's value
             continue
         break
+    if tokens:
+        tokens[0] = _program_name(tokens[0])
     return " ".join(tokens)
 
 
@@ -487,7 +521,7 @@ def _statement_danger(statement: str) -> str:
     tokens = statement.split()
     if not tokens:
         return ""
-    head = _clean_token(tokens[0]).lower()
+    head = _program_name(tokens[0]).lower()
     args = tokens[1:]
     lowered = [a.lower() for a in args]
     if head in _POWER_COMMANDS:
@@ -628,6 +662,18 @@ SECRET_EXACT_NAMES = frozenset(
     }
 )
 SECRET_EXTENSIONS = frozenset({".pem", ".key", ".p12", ".pfx", ".keystore", ".jks"})
+#: git pathspec globs (after `**/`) that keep credential files out of a printed patch.
+_SECRET_PATHSPECS = (
+    *sorted(SECRET_EXACT_NAMES),
+    ".env.*",
+    *(f"*{ext}" for ext in sorted(SECRET_EXTENSIONS)),
+    "*.tfstate",
+    "*.tfstate.*",
+    ".aws/credentials",
+    ".aws/config",
+    ".docker/config.json",
+    ".rbit/config*.json",
+)
 
 _SECRET_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
     (
@@ -1288,7 +1334,7 @@ class ToolExecutor:
         return False
 
     def resolve_path(self, raw_path: str) -> Path:
-        p = Path(raw_path)
+        p = Path(_expand_home(raw_path))  # the permission layer expands `~` and `$HOME` too: both must judge the same path
         if not p.is_absolute():
             p = self.workspace / p
         p = p.resolve()
@@ -1720,8 +1766,11 @@ class ToolExecutor:
                 lineterm="",
             )
         )
-        added = sum(1 for ln in diff_lines if ln.startswith("+") and not ln.startswith("+++"))
-        removed = sum(1 for ln in diff_lines if ln.startswith("-") and not ln.startswith("---"))
+        # The first two lines are the file headers; everything after them is content (a removed `---` or an
+        # added `++i;` line must still be counted).
+        body = diff_lines[2:]
+        added = sum(1 for ln in body if ln.startswith("+"))
+        removed = sum(1 for ln in body if ln.startswith("-"))
         # Move detection: identical lines removed on one side and added on the
         # other are likely relocations, not separate edits.
         sm = difflib.SequenceMatcher(None, [ln.strip() for ln in old_lines], [ln.strip() for ln in new_lines])
@@ -1758,6 +1807,9 @@ class ToolExecutor:
         """Fast in-process syntax check for Python, JSON, TOML, and XML/SVG files."""
         ext = Path(rel_path).suffix.lower()
         issues: list[str] = []
+        content = content.lstrip("\ufeff")  # a BOM (Windows editors) is not a syntax error
+        if ext == ".json" and Path(rel_path).name.lower() in _JSONC_FILES:
+            return issues  # JSON with comments: a strict parser would flag valid files
 
         if ext in (".py", ".pyi", ".pyw"):
             try:
@@ -1834,7 +1886,7 @@ class ToolExecutor:
                 current = read_text_lossless(target)[0] if target.exists() else None
             except OSError:
                 current = None
-            if current is None or current != snap.new_content.replace("\r\n", "\n"):
+            if current is None or current.lstrip("\ufeff") != snap.new_content.replace("\r\n", "\n").lstrip("\ufeff"):
                 return False, (
                     f"Cannot undo `{rel}` ({snap.step_label}): the file changed after that edit, "
                     "so reverting would silently overwrite newer content. The file was left as it is."
@@ -1873,7 +1925,7 @@ class ToolExecutor:
         for rel in py_files:
             full = self.workspace / rel
             try:
-                tree = _ast.parse(full.read_text(encoding="utf-8", errors="replace"))
+                tree = _ast.parse(full.read_text(encoding="utf-8-sig", errors="replace"))
             except SyntaxError:
                 continue
             imports: set[str] = set()
@@ -1939,7 +1991,7 @@ class ToolExecutor:
                 size = full.stat().st_size
                 if size <= MAX_CHECKPOINT_FILE_BYTES:
                     try:
-                        files_map[rel] = full.read_text(encoding="utf-8")
+                        files_map[rel] = full.read_bytes().decode("utf-8")  # (not read_text: it would turn CRLF into LF)
                         continue
                     except UnicodeDecodeError:
                         pass  # binary: stored as a blob below
@@ -2013,9 +2065,14 @@ class ToolExecutor:
             if full is None or not isinstance(content, str):
                 skipped += 1
                 continue
-            full.parent.mkdir(parents=True, exist_ok=True)
-            atomic_write_text(full, content)
-            restored += 1
+            try:
+                full.parent.mkdir(parents=True, exist_ok=True)
+                # Exact bytes: atomic_write_text would re-detect the encoding / line endings of whatever is on
+                # disk now and could write the wrong ones or refuse halfway through the restore.
+                atomic_write_bytes(full, content.encode("utf-8"), mode_from=full)
+                restored += 1
+            except OSError:
+                skipped += 1
         # Binary and large files stored beside the checkpoint.
         if raw_blobs:
             try:
@@ -2193,7 +2250,11 @@ class ToolExecutor:
             await self.plugins.trigger("before_command", {"tool": name, "args": args, "agent_mode": agent_mode})
 
         try:
-            if name in ("write", "edit", "multi_edit", "apply_patch") or notebook_mutation:
+            if (
+                name in ("write", "edit", "multi_edit", "apply_patch")
+                or notebook_mutation
+                or (name == "lsp" and str(args.get("action") or "").lower() == "rename")
+            ):
                 self._maybe_auto_checkpoint()
 
             if name == "read":
@@ -2369,8 +2430,9 @@ class ToolExecutor:
                 approved = await self.permission_cb(action, name)
                 allowed = bool(approved)
                 reason = "ask" if allowed else "rejected"
-            elif risk == "destructive":
-                # A destructive call with nobody to ask is refused, not guessed.
+            elif risk == "destructive" or explicit == "ask":
+                # A destructive call, or one the user's rule says to ask about, with nobody to ask is
+                # refused, not guessed.
                 allowed, reason = False, "approval-required"
             else:
                 # No rule, no confirmation channel: fall back to the engine's own
@@ -2444,6 +2506,16 @@ class ToolExecutor:
                 continue
             rel = self.rel_display(path)
             if result.ok:
+                if result.changed:
+                    # The undo snapshot recorded the text BEFORE formatting; without this refresh /undo
+                    # would refuse every formatted edit ("the file changed after that edit").
+                    for snap in reversed(self.undo_stack):
+                        if Path(snap.path) == path:
+                            try:
+                                snap.new_content = read_text_lossless(path)[0]
+                            except OSError:
+                                pass
+                            break
                 state = "formatted" if result.changed else "already formatted"
                 notes.append(f"{result.name}: {rel} ({state})")
             else:
@@ -3230,7 +3302,7 @@ class ToolExecutor:
         found: list[str] = []
         if ext in (".py", ".pyi", ".pyw"):
             try:
-                tree = ast.parse(content)
+                tree = ast.parse(content.lstrip("\ufeff"))
             except SyntaxError as err:
                 return [f"{rel}: syntax error at line {err.lineno or 1}: {err.msg}"]
             seen: set[int] = set()
@@ -3343,6 +3415,11 @@ class ToolExecutor:
                     "Set `allow_secret_reads` only if you really want the model to see them.",
                 )
             path_args = ["--", self.rel_display(target)]
+        if action in ("diff", "show") and not self._secret_reads_allowed():
+            # Without a path (or with a directory) git prints every changed file: leave the credential
+            # files out of the patch, exactly as `read` refuses them.
+            path_args = path_args or ["--", "."]
+            path_args += [f":(exclude,glob)**/{pattern}" for pattern in _SECRET_PATHSPECS]
 
         if action == "bisect":
             return await self._git_bisect(args, agent_mode=agent_mode)
@@ -3653,7 +3730,41 @@ class ToolExecutor:
                 new_name = str(args.get("newName") or "").strip()
                 if not new_name:
                     return ToolResult(False, "missing newName", "`newName` is required for LSP rename.")
-                applied, files = await self.lsp.rename(path, line, column, new_name)
+                client, planned = await self.lsp.plan_rename(path, line, column, new_name)
+                targets = sorted({edit_path for edit_path, _range, _text in planned})
+                # A rename rewrites many files: every one of them gets the checks an edit would get.
+                for target in targets:
+                    try:
+                        rel_parts = target.relative_to(self.workspace).parts
+                    except ValueError:
+                        rel_parts = ()
+                    resource = self.rel_display(target)
+                    if (rel_parts and is_protected_agent_path(rel_parts)) or (
+                        not self._secret_reads_allowed() and is_secret_file(target)
+                    ) or self.resolve_permission_effect("edit", resource, agent_mode) == "deny":
+                        return ToolResult(
+                            False,
+                            "rename blocked",
+                            f"The rename would rewrite `{resource}`, which edit rules or protection forbid. Nothing was changed.",
+                        )
+                before: dict[Path, tuple[bool, str, bytes | None]] = {}
+                for target in targets:
+                    try:
+                        before[target] = (True, read_text_lossless(target)[0], target.read_bytes())
+                    except OSError:
+                        before[target] = (False, "", None)
+                applied = client.apply_edits(planned) if client is not None else 0
+                files = targets
+                for target, (existed, old_text, old_bytes) in before.items():
+                    try:
+                        new_text = read_text_lossless(target)[0]
+                    except OSError:
+                        continue
+                    if new_text != old_text:
+                        self._push_snapshot("lsp rename", target, existed, old_text, new_text, old_bytes)
+                self.invalidate_file_cache()
+                if self.on_files_updated:
+                    self.on_files_updated()
                 file_list = ", ".join(str(item) for item in files) or "none"
                 return ToolResult(
                     applied > 0,
@@ -4546,8 +4657,18 @@ class ToolExecutor:
                 candidate.relative_to(self.workspace)
             except (ValueError, OSError):
                 return match.group(0)
-        if re.search(r"(?:^|[\s;|&=])\.\.[/\\]", command):
-            return ".."
+        if re.search(r"(?:^|[\s;|&=(<>])\.\.(?=$|[\s;|&/\\)\"'])", command):
+            return ".."  # `cd ..`, `ls ..` and `../x` alike
+        if re.search(r"(?:^|[\s;|&=(<>\"'])(?:~|\$HOME|\$\{HOME\})(?=$|[\s;|&/\\)\"'])", command):
+            return "~"
+        for match in re.finditer(r"(?:^|[\s;|&=(<>\"'])(/[^\s\"'|;&<>)]*)", command):
+            raw = match.group(1)
+            if raw in ("/dev/null", "/dev/stdin", "/dev/stdout", "/dev/stderr", "/dev/tty"):
+                continue
+            try:
+                Path(raw).resolve().relative_to(self.workspace)
+            except (ValueError, OSError):
+                return raw
         return None
 
     def _prefix_allowed(self, command: str) -> bool:

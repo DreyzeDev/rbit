@@ -967,11 +967,19 @@ class LSPManager:
             return []
         return await client.document_symbols(path)
 
-    async def rename(self, path: Path, line: int, column: int, new_name: str) -> tuple[int, list[Path]]:
+    async def plan_rename(
+        self, path: Path, line: int, column: int, new_name: str
+    ) -> tuple[Any, list[tuple[Path, dict[str, int], str]]]:
+        """The edits a rename would make, without applying them: `(client, edits)`."""
         client = self.client_for(path)
         if client is None:
+            return None, []
+        return client, await client.rename(path, line, column, new_name)
+
+    async def rename(self, path: Path, line: int, column: int, new_name: str) -> tuple[int, list[Path]]:
+        client, edits = await self.plan_rename(path, line, column, new_name)
+        if client is None:
             return 0, []
-        edits = await client.rename(path, line, column, new_name)
         applied = client.apply_edits(edits)
         return applied, sorted({edit_path for edit_path, _range, _text in edits})
 
