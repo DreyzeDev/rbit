@@ -30,7 +30,7 @@ from .models import (
     get_model_info,
     short_id,
 )
-from .router import _role_map, apply_live_route, failover_candidates, router_enabled
+from .router import apply_live_route, failover_candidates, role_models, router_enabled
 from .rules import load_rules
 from . import sandbox
 from .envscrub import sanitized_env
@@ -971,7 +971,15 @@ class AgentEngine:
             from .policy import Candidate
 
             routed_by_router = True
-            has_history = any(message is not user_msg for message in session.messages)
+            # A model the user assigned to a mode (roles.plan / roles.build ...) applies when the mode changes,
+            # not on every turn: a manual model choice must survive within a mode (never_switch_mid_task).
+            earlier = [m for m in session.messages if m is not user_msg and m.role == "assistant"]
+            mode_changed = (
+                bool(earlier)
+                and agent_mode.lower() in role_models(cfg)
+                and str(getattr(earlier[-1], "agent", "") or "").lower() not in ("", agent_mode.lower())
+            )
+            has_history = any(message is not user_msg for message in session.messages) and not mode_changed
             candidates = [
                 Candidate(
                     model=m.id,
@@ -989,7 +997,7 @@ class AgentEngine:
                 cfg,
                 has_history=has_history,
                 # only a role the user configured counts as a role route; otherwise the policy decides
-                role=agent_mode if agent_mode.lower() in _role_map(cfg) else None,
+                role=agent_mode if agent_mode.lower() in role_models(cfg) else None,
                 candidates=candidates or None,
                 required_context=req_ctx,
             )
@@ -3559,15 +3567,20 @@ class AgentEngine:
 
         return guarded
 
-    def _normalise_model_override(self, model: str, api_base: str) -> tuple[str, str]:
+    def _normalise_model_override(self, model: str, api_base: str, api_key: str = "") -> tuple[str, str, str]:
         """A subagent's own model, prepared like the main turn's: `#variant` and `opencode-go/` removed, an
-        `ollama/` model sent to the local Ollama endpoint with its prefix stripped."""
+        `ollama/` model stripped of its prefix and (like the main turn, when the parent talks to OpenRouter)
+        sent to the local Ollama endpoint — with no real API key."""
         model, _variant = self._split_model_variant(model)
         if model.startswith("opencode-go/"):
             model = model.split("/", 1)[1]
         if model.startswith("ollama/"):
-            return model.split("/", 1)[1], "http://localhost:11434/v1"
-        return model, api_base
+            model = model.split("/", 1)[1]
+            if "openrouter.ai" in api_base:
+                return model, "http://localhost:11434/v1", "ollama"
+            if ":11434" in api_base:
+                return model, api_base, "ollama"
+        return model, api_base, api_key
 
     async def _run_subagent(
         self,
@@ -3603,6 +3616,16 @@ class AgentEngine:
                 f"`{definition.name}` can change files, and this session is read-only ({parent_mode}). "
                 "Use `explore` or another read-only subagent.",
             )
+        # (computed before any budget is reserved: nothing here may leave a reservation behind)
+        effective_model = model_id
+        if definition.model:
+            effective_model = str(definition.model)
+        elif router_enabled(cfg):
+            role_model = role_models(cfg).get("subagent")
+            if role_model:
+                effective_model = role_model
+        if effective_model != model_id:
+            effective_model, api_base, api_key = self._normalise_model_override(effective_model, api_base, api_key)
         max_subagents = max(1, int(cfg.get("max_subagents_per_turn", 8) or 8))
         raw_shared = cfg.get("subagent_turn_budget_usd") or cfg.get("max_cost_usd")
         shared_cap = float(raw_shared) if isinstance(raw_shared, (int, float)) and raw_shared > 0 else None
@@ -3638,16 +3661,6 @@ class AgentEngine:
                     reserve_amt = min(remaining, remaining / slots_left)
                 self._turn_subagent_reserved = reserved_now + reserve_amt
             self._turn_subagent_count = cur_count + 1
-
-        effective_model = model_id
-        if definition.model:
-            effective_model = definition.model
-        elif router_enabled(cfg):
-            role_model = _role_map(cfg).get("subagent")
-            if role_model:
-                effective_model = role_model
-        if effective_model != model_id:
-            effective_model, api_base = self._normalise_model_override(effective_model, api_base)
 
         try:
             if args.get("background"):
@@ -4394,16 +4407,24 @@ class AgentEngine:
         if ext == ".json":
             return json.dumps({"name": Path(filename).stem, "generated_by": "rbit", "prompt": prompt}, ensure_ascii=False, indent=2) + "\n"
         name_line = " ".join(filename.split())
-        hash_comment = {".sh", ".bash", ".zsh", ".yml", ".yaml", ".toml", ".rb", ".pl", ".r", ".conf", ".cfg", ".mk", ".dockerfile"}
-        slash_comment = {".js", ".mjs", ".cjs", ".ts", ".tsx", ".jsx", ".go", ".rs", ".java", ".c", ".h", ".cpp", ".hpp", ".cs", ".swift", ".kt", ".php", ".scala", ".dart"}
-        if ext in hash_comment:
+        base = Path(filename).name.lower()
+        hash_comment = {".sh", ".bash", ".zsh", ".yml", ".yaml", ".toml", ".rb", ".pl", ".r", ".conf", ".cfg", ".mk", ".ps1", ".env", ".properties"}
+        slash_comment = {".js", ".mjs", ".cjs", ".ts", ".tsx", ".jsx", ".go", ".rs", ".java", ".c", ".h", ".cpp", ".hpp", ".cs", ".swift", ".kt", ".php", ".scala", ".dart", ".gradle"}
+        if ext in hash_comment or base in ("dockerfile", "makefile", ".gitignore", ".dockerignore"):
             return f"# {name_line} — generated by rbit\n# {one_line}\n"
         if ext in slash_comment:
             return f"// {name_line} — generated by rbit\n// {one_line}\n"
         if ext in (".css", ".scss", ".less"):
-            return f"/* {name_line} — generated by rbit: {one_line.replace('*/', '* /')} */\n"
+            safe = lambda text: text.replace("*/", "* /")  # noqa: E731 - a comment must not be closed early
+            return f"/* {safe(name_line)} — generated by rbit: {safe(one_line)} */\n"
         if ext in (".sql", ".lua", ".hs"):
             return f"-- {name_line} — generated by rbit\n-- {one_line}\n"
+        if ext in (".bat", ".cmd"):
+            return f"@echo off\r\nREM {name_line} — generated by rbit\r\nREM {one_line}\r\n"
+        if ext in (".xml", ".svg", ".vue", ".svelte", ".xhtml"):
+            return f"<!-- {name_line} — generated by rbit: {one_line.replace('--', '- -')} -->\n"
         if ext == ".ini":
             return f"; {name_line} — generated by rbit\n"
-        return f"{one_line}\n"  # unknown or plain-text format: no comment syntax to guess
+        if ext in (".txt", ".text", ""):
+            return f"{one_line}\n"
+        return ""  # a format we cannot write a valid stub for: an empty file is valid in most of them

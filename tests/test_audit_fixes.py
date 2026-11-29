@@ -2451,8 +2451,9 @@ async def test_subagent_respects_read_only_parent_modes_and_permission_rules(tmp
         {"agent": "coder", "goal": "edit things"}, model_id="m", api_base="http://x", api_key="k", parent_mode="plan"
     )
     assert not res.ok and "read-only" in res.output
-    assert engine._normalise_model_override("opencode-go/kimi#high", "https://api.x/v1") == ("kimi", "https://api.x/v1")
-    assert engine._normalise_model_override("ollama/qwen", "https://api.x/v1") == ("qwen", "http://localhost:11434/v1")
+    assert engine._normalise_model_override("opencode-go/kimi#high", "https://api.x/v1", "k") == ("kimi", "https://api.x/v1", "k")
+    # a local model gets the local endpoint and never the parent's real key
+    assert engine._normalise_model_override("ollama/qwen", "https://openrouter.ai/api/v1", "sk-real") == ("qwen", "http://localhost:11434/v1", "ollama")
 
 
 def test_smart_agent_failed_write_is_reported_and_unknown_formats_get_valid_files(tmp_path: Path) -> None:
@@ -2463,3 +2464,61 @@ def test_smart_agent_failed_write_is_reported_and_unknown_formats_get_valid_file
     assert engine._synthesize_file_content("a.yml", "x").startswith("# ")
     assert engine._synthesize_file_content("s.css", "x").startswith("/*")
     assert "//" not in engine._synthesize_file_content("notes.txt", "plain")
+
+
+@pytest.mark.asyncio
+async def test_subagent_budget_is_not_leaked_and_plugin_free_paths_work(tmp_path: Path) -> None:
+    from rbit.agent import AgentEngine
+    from rbit.models import Session
+    from rbit.tools import ToolExecutor
+
+    cfg = {"model_router": True, "subagent_turn_budget_usd": 1.0}
+    executor = ToolExecutor(workspace=tmp_path, session=Session(), get_config=lambda: cfg)
+    engine = AgentEngine(tmp_path, executor, lambda: cfg)
+    for _ in range(3):  # a non-dict router must not crash, and nothing may stay reserved afterwards
+        await engine._run_subagent({"agent": "explore", "goal": "look"}, model_id="m", api_base="", api_key="k", parent_mode="build")
+    assert getattr(engine, "_turn_subagent_reserved", 0.0) == 0.0
+
+
+@pytest.mark.asyncio
+async def test_profile_guard_blocks_writes_for_the_builtin_agent_and_failed_writes_are_reported(tmp_path: Path) -> None:
+    from rbit.agent import AgentEngine
+    from rbit.models import Session
+    from rbit.tools import ToolExecutor, ToolResult
+
+    cfg = {"prompt_profile": "reviewer"}
+    executor = ToolExecutor(workspace=tmp_path, session=Session(), get_config=lambda: cfg)
+    engine = AgentEngine(tmp_path, executor, lambda: cfg)
+    seen: list[str] = []
+
+    async def invoke(name: str, args: dict[str, Any]) -> ToolResult:
+        seen.append(name)
+        return ToolResult(True, "ok", "")
+
+    guarded = engine._profile_guarded(invoke)
+    refused = await guarded("write", {"filePath": "x.py", "content": "x"})
+    assert not refused.ok and "write" not in seen
+    assert (await guarded("read", {"filePath": "x.py"})).ok and seen == ["read"]
+
+
+def test_role_models_apply_when_the_mode_changes_not_on_every_turn() -> None:
+    from rbit.router import apply_live_route, role_models
+
+    cfg = {"model_router": {"enabled": True, "roles": {"plan": "planner-model"}}}
+    assert role_models(cfg) == {"plan": "planner-model"}
+    first = apply_live_route("think", "mine", cfg, has_history=False, role="plan")
+    assert first.model == "planner-model"
+    mid_task = apply_live_route("think", "mine", cfg, has_history=True, role="plan")
+    assert mid_task.model == "mine"  # a manual model choice survives inside a mode
+
+
+def test_synthesized_files_are_valid_for_more_formats() -> None:
+    from rbit.agent import AgentEngine
+
+    engine = AgentEngine.__new__(AgentEngine)
+    make = engine._synthesize_file_content
+    assert make("deploy.bat", "delete the build folder").startswith("@echo off") and "delete" not in make("deploy.bat", "x").split("REM")[0]
+    assert make("component.vue", "a button").startswith("<!--")
+    assert make("Dockerfile", "base").startswith("# ")
+    assert make("data.csv", "rows") == ""
+    assert "*/" not in make("s.css", "evil */ body{}").rstrip()[:-2]

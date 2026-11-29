@@ -135,6 +135,11 @@ def _model_available(model: str, available: list[str] | None) -> bool:
     return model in available
 
 
+def role_models(config: dict[str, Any] | None) -> dict[str, str]:
+    """`model_router.roles` as {role: model id} (invalid entries dropped)."""
+    return _role_map(config)
+
+
 def _role_map(config: dict[str, Any] | None) -> dict[str, str]:
     """Reads `model_router.roles` (plan/build/review/subagent -> model id)."""
     config = config or {}
@@ -342,9 +347,7 @@ def apply_live_route(
         )
     else:
         decision = route(text, current_model, config, available_models, role=role)
-    # A model the user assigned to a role (plan/build/review) is their explicit choice, not a silent switch.
-    explicit_role = decision.tier.startswith("role:")
-    if keep and has_history and not decision.pinned and not explicit_role and decision.model != current_model:
+    if keep and has_history and not decision.pinned and decision.model != current_model:
         return RoutingDecision(
             model=current_model,
             tier="current",

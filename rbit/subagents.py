@@ -30,6 +30,13 @@ READONLY_TOOL_NAMES = {
 #: What a `mode: build` agent may use when its definition lists no `tools:`.
 BUILD_TOOL_NAMES = READONLY_TOOL_NAMES | {"write", "edit", "multi_edit", "apply_patch", "bash"}
 
+BUILD_PROMPT = (
+    "You are a focused engineering subagent inside rbit. You may read, edit files and run commands. "
+    "{workspace}\n"
+    "Do the user's goal, keep changes minimal, verify them when you can, and finish with a short summary of "
+    "what you changed (`file:line`)."
+)
+
 EXPLORE_PROMPT = (
     "You are an explore subagent inside rbit. You have ONLY read-only tools. "
     "{workspace}\n"
@@ -135,7 +142,7 @@ def _definition(name: str, meta: dict[str, Any], body: str, source: str) -> Suba
     return SubagentDef(
         name=name,
         description=str(meta.get("description") or "").strip(),
-        prompt=body.strip() or EXPLORE_PROMPT,
+        prompt=body.strip() or (EXPLORE_PROMPT if read_only else BUILD_PROMPT),
         tools=tools,
         read_only=read_only,
         source=source,
