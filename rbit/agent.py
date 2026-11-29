@@ -30,7 +30,7 @@ from .models import (
     get_model_info,
     short_id,
 )
-from .router import apply_live_route, failover_candidates, router_enabled
+from .router import _role_map, apply_live_route, failover_candidates, router_enabled
 from .rules import load_rules
 from . import sandbox
 from .envscrub import sanitized_env
@@ -988,7 +988,8 @@ class AgentEngine:
                 model_id,
                 cfg,
                 has_history=has_history,
-                role=agent_mode,
+                # only a role the user configured counts as a role route; otherwise the policy decides
+                role=agent_mode if agent_mode.lower() in _role_map(cfg) else None,
                 candidates=candidates or None,
                 required_context=req_ctx,
             )
@@ -1089,12 +1090,16 @@ class AgentEngine:
             try:
                 await asyncio.sleep(0.05)
                 if name == "subagent":
-                    res = await self._run_subagent(
+                    # The executor never sees this call, so it gets the same permission rules (`subagent` /
+                    # `task`) every other tool gets before anything runs.
+                    blocked = await self.executor._preflight_permissions(name, args, agent_mode)
+                    res = blocked if blocked is not None else await self._run_subagent(
                         args,
                         model_id=remote_model_id if use_remote else "",
                         api_base=effective_base if use_remote else "",
                         api_key=api_key or "ollama",
                         session=session,
+                        parent_mode=agent_mode,
                     )
                 else:
                     res = await self.executor.execute(name, args, agent_mode=agent_mode)
@@ -1199,7 +1204,7 @@ class AgentEngine:
                     session=session,
                     user_msg=user_msg,
                     agent_mode=agent_mode,
-                    invoke_tool=invoke_tool,
+                    invoke_tool=self._profile_guarded(invoke_tool),
                     on_status=on_status,
                 )
         except Exception as exc:
@@ -1257,27 +1262,11 @@ class AgentEngine:
                     "перезаписать эти правки. Нажмите `Ctrl+R` для повтора хода или продолжите другим промптом."
                 )
             else:
-                fb_cfg = self.get_config()
-                fb_profile = PROMPT_PROFILES.get(
-                    str(fb_cfg.get("prompt_profile", "default")).lower(), PROMPT_PROFILES["default"]
-                )
-                fb_tools = fb_profile.get("allowed_tools")
-                fb_readonly = bool(fb_profile.get("read_only"))
-                if isinstance(fb_cfg.get("agent_tools"), list):
-                    fb_tools = {str(t) for t in fb_cfg["agent_tools"]}
-
-                async def profiled_invoke(name: str, args: dict[str, Any]) -> ToolResult:
-                    if (fb_readonly and name in {"write", "edit", "multi_edit", "apply_patch"}) or (
-                        fb_tools is not None and name not in fb_tools
-                    ):
-                        return ToolResult(False, "rejected by profile", f"Tool `{name}` is not allowed by the active prompt profile.")
-                    return await invoke_tool(name, args)
-
                 fallback_text = await self._run_smart_local_agent(
                     session=session,
                     user_msg=user_msg,
                     agent_mode=agent_mode,
-                    invoke_tool=profiled_invoke,
+                    invoke_tool=self._profile_guarded(invoke_tool),
                     on_status=on_status,
                 )
                 content = (
@@ -2177,7 +2166,7 @@ class AgentEngine:
                     "systemInstruction": {"parts": [{"text": system_text}]},
                     "generationConfig": {"maxOutputTokens": int(cfg.get("max_tokens") or 8192)},
                 }
-                if tools and agent_mode != "plan":
+                if tools:  # plan mode too: the executor enforces read-only, and the history may hold tool blocks
                     payload["tools"] = [{"functionDeclarations": tools}]
                 error, parts, meta, finish = await self._gemini_step(
                     client_ctx, endpoint, api_key, payload, on_status, _live_text if streaming else None, streaming
@@ -2520,7 +2509,7 @@ class AgentEngine:
                     "system": [{"type": "text", "text": system_text, "cache_control": {"type": "ephemeral"}}] if caching else system_text,
                     "messages": self._with_cache_breakpoint(messages) if caching else messages,
                 }
-                if tools and agent_mode != "plan":
+                if tools:  # plan mode too: the executor enforces read-only, and the history may hold tool blocks
                     payload["tools"] = tools
                 error, blocks, usage, stop_reason = await self._anthropic_step(
                     client_ctx, endpoint, headers, payload, on_status, _live_text if streaming else None, streaming
@@ -3379,11 +3368,11 @@ class AgentEngine:
                         f"{api_base}/chat/completions",
                         None,
                         headers=headers,
+                        # an empty `tools` array makes many providers answer 400: leave the fields out
                         json={
                             "model": model_id,
                             "messages": messages,
-                            "tools": tools,
-                            "tool_choice": "auto",
+                            **({"tools": tools, "tool_choice": "auto"} if tools else {}),
                         },
                     )
                 except Exception as exc:
@@ -3549,6 +3538,37 @@ class AgentEngine:
         )
         return (last_content or "Subagent finished without findings.") + suffix
 
+    def _profile_guarded(
+        self, invoke_tool: Callable[[str, dict[str, Any]], Awaitable[ToolResult]]
+    ) -> Callable[[str, dict[str, Any]], Awaitable[ToolResult]]:
+        """`invoke_tool` with the configured prompt profile / `agent_tools` limits applied (the built-in Smart
+        agent calls tools directly, outside the loops that normally enforce them)."""
+        cfg = self.get_config()
+        profile = PROMPT_PROFILES.get(str(cfg.get("prompt_profile", "default")).lower(), PROMPT_PROFILES["default"])
+        allowed = profile.get("allowed_tools")
+        readonly = bool(profile.get("read_only"))
+        if isinstance(cfg.get("agent_tools"), list):
+            allowed = {str(t) for t in cfg["agent_tools"]}
+
+        async def guarded(name: str, args: dict[str, Any]) -> ToolResult:
+            if (readonly and name in {"write", "edit", "multi_edit", "apply_patch"}) or (
+                allowed is not None and name not in allowed
+            ):
+                return ToolResult(False, "rejected by profile", f"Tool `{name}` is not allowed by the active prompt profile.")
+            return await invoke_tool(name, args)
+
+        return guarded
+
+    def _normalise_model_override(self, model: str, api_base: str) -> tuple[str, str]:
+        """A subagent's own model, prepared like the main turn's: `#variant` and `opencode-go/` removed, an
+        `ollama/` model sent to the local Ollama endpoint with its prefix stripped."""
+        model, _variant = self._split_model_variant(model)
+        if model.startswith("opencode-go/"):
+            model = model.split("/", 1)[1]
+        if model.startswith("ollama/"):
+            return model.split("/", 1)[1], "http://localhost:11434/v1"
+        return model, api_base
+
     async def _run_subagent(
         self,
         args: dict[str, Any],
@@ -3557,6 +3577,7 @@ class AgentEngine:
         api_base: str,
         api_key: str,
         session: Session | None = None,
+        parent_mode: str = "build",
     ) -> ToolResult:
         t0 = time.perf_counter()
         goal = str(args.get("goal") or "").strip()
@@ -3573,6 +3594,15 @@ class AgentEngine:
                 "Available subagents: " + ", ".join(subagent_names(definitions)),
             )
 
+        if not definition.read_only and (
+            parent_mode.lower() in ("ask", "plan", "review") or getattr(self.executor, "session_readonly", False)
+        ):
+            return ToolResult(
+                False,
+                f"subagent {definition.name} blocked",
+                f"`{definition.name}` can change files, and this session is read-only ({parent_mode}). "
+                "Use `explore` or another read-only subagent.",
+            )
         max_subagents = max(1, int(cfg.get("max_subagents_per_turn", 8) or 8))
         raw_shared = cfg.get("subagent_turn_budget_usd") or cfg.get("max_cost_usd")
         shared_cap = float(raw_shared) if isinstance(raw_shared, (int, float)) and raw_shared > 0 else None
@@ -3613,9 +3643,11 @@ class AgentEngine:
         if definition.model:
             effective_model = definition.model
         elif router_enabled(cfg):
-            role_model = (cfg.get("model_router") or {}).get("roles", {}).get("subagent")
-            if isinstance(role_model, str) and role_model.strip():
-                effective_model = role_model.strip()
+            role_model = _role_map(cfg).get("subagent")
+            if role_model:
+                effective_model = role_model
+        if effective_model != model_id:
+            effective_model, api_base = self._normalise_model_override(effective_model, api_base)
 
         try:
             if args.get("background"):
@@ -4228,6 +4260,11 @@ class AgentEngine:
             await on_status(f"Запись файла {filename}...")
             write_res = await invoke_tool("write", {"filePath": filename, "content": code})
 
+            if not write_res.ok:
+                todos[1]["status"] = "pending"
+                todos[2]["status"] = "pending"
+                await invoke_tool("todowrite", {"todos": todos})
+                return f"Не удалось создать файл **`{filename}`**: {write_res.summary}.\n\n{write_res.output[:600]}"
             todos[1]["status"] = "completed"
             todos[2]["status"] = "completed"
             await invoke_tool("todowrite", {"todos": todos})
@@ -4356,4 +4393,17 @@ class AgentEngine:
             return f"# {Path(filename).stem}\n\nСгенерировано в **rbit**.\n\n- Запрос: {one_line}\n"
         if ext == ".json":
             return json.dumps({"name": Path(filename).stem, "generated_by": "rbit", "prompt": prompt}, ensure_ascii=False, indent=2) + "\n"
-        return f"// {' '.join(filename.split())} — generated by rbit\n// {one_line}\n"
+        name_line = " ".join(filename.split())
+        hash_comment = {".sh", ".bash", ".zsh", ".yml", ".yaml", ".toml", ".rb", ".pl", ".r", ".conf", ".cfg", ".mk", ".dockerfile"}
+        slash_comment = {".js", ".mjs", ".cjs", ".ts", ".tsx", ".jsx", ".go", ".rs", ".java", ".c", ".h", ".cpp", ".hpp", ".cs", ".swift", ".kt", ".php", ".scala", ".dart"}
+        if ext in hash_comment:
+            return f"# {name_line} — generated by rbit\n# {one_line}\n"
+        if ext in slash_comment:
+            return f"// {name_line} — generated by rbit\n// {one_line}\n"
+        if ext in (".css", ".scss", ".less"):
+            return f"/* {name_line} — generated by rbit: {one_line.replace('*/', '* /')} */\n"
+        if ext in (".sql", ".lua", ".hs"):
+            return f"-- {name_line} — generated by rbit\n-- {one_line}\n"
+        if ext == ".ini":
+            return f"; {name_line} — generated by rbit\n"
+        return f"{one_line}\n"  # unknown or plain-text format: no comment syntax to guess

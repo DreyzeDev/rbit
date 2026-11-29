@@ -2418,3 +2418,48 @@ def test_risk_review_counts_dash_lines_inside_hunks() -> None:
         risk._git = original  # type: ignore[assignment]
     assert report.deletions == 1
     assert subprocess is not None
+
+
+def test_subagent_definitions_normalise_tools_and_global_files_override_builtins(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from rbit.subagents import load_subagents
+
+    home = tmp_path / "home"
+    (home / ".rbit" / "agents").mkdir(parents=True)
+    (home / ".rbit" / "agents" / "reviewer.md").write_text("---\ndescription: mine\ntools: Read, Grep\n---\nCustom prompt", encoding="utf-8")
+    (home / ".rbit" / "agents" / "bare.md").write_text("---\ndescription: only frontmatter\n---\n", encoding="utf-8")
+    monkeypatch.setattr(Path, "home", classmethod(lambda cls: home))
+    monkeypatch.delenv("XDG_CONFIG_HOME", raising=False)
+    agents = load_subagents(tmp_path / "proj")
+    reviewer = next(a for n, a in agents.items() if n.lower() == "reviewer")
+    assert reviewer.description == "mine" and reviewer.tools == {"read", "grep"} and "Custom prompt" in reviewer.prompt
+    bare = next(a for n, a in agents.items() if n == "bare")
+    assert "---" not in bare.prompt
+
+
+@pytest.mark.asyncio
+async def test_subagent_respects_read_only_parent_modes_and_permission_rules(tmp_path: Path) -> None:
+    from rbit.models import Session
+    from rbit.tools import ToolExecutor
+    from rbit.agent import AgentEngine
+
+    cfg = {"model_router": True}  # a non-dict router block must not crash
+    executor = ToolExecutor(workspace=tmp_path, session=Session(), get_config=lambda: cfg)
+    engine = AgentEngine(tmp_path, executor, lambda: cfg)
+    res = await engine._run_subagent(
+        {"agent": "coder", "goal": "edit things"}, model_id="m", api_base="http://x", api_key="k", parent_mode="plan"
+    )
+    assert not res.ok and "read-only" in res.output
+    assert engine._normalise_model_override("opencode-go/kimi#high", "https://api.x/v1") == ("kimi", "https://api.x/v1")
+    assert engine._normalise_model_override("ollama/qwen", "https://api.x/v1") == ("qwen", "http://localhost:11434/v1")
+
+
+def test_smart_agent_failed_write_is_reported_and_unknown_formats_get_valid_files(tmp_path: Path) -> None:
+    from rbit.agent import AgentEngine
+
+    engine = AgentEngine.__new__(AgentEngine)
+    assert engine._synthesize_file_content("run.sh", "do it").startswith("# ")
+    assert engine._synthesize_file_content("a.yml", "x").startswith("# ")
+    assert engine._synthesize_file_content("s.css", "x").startswith("/*")
+    assert "//" not in engine._synthesize_file_content("notes.txt", "plain")

@@ -122,7 +122,7 @@ def _parse_tools(value: Any) -> set[str] | None:
         items = [str(part).strip() for part in value]
     else:
         return None
-    return {item for item in items if item} or None
+    return {item.lower() for item in items if item} or None  # tool names are lower-case (`Read` = `read`)
 
 
 def _definition(name: str, meta: dict[str, Any], body: str, source: str) -> SubagentDef:
@@ -152,23 +152,30 @@ def _load_file(path: Path) -> SubagentDef | None:
     name = meta.get("name") or (path.parent.name if path.name.lower() == "agent.md" else path.stem)
     if not name:
         return None
-    return _definition(name, meta, body or text, str(path))
+    return _definition(name, meta, body, str(path))  # (a frontmatter-only file keeps the default prompt)
 
 
 def _collect(directory: Path, agents: dict[str, SubagentDef], *, override: bool = False) -> None:
     """Project directories pass `override=True` so they win over global/built-in ones."""
-    if not directory.is_dir():
-        return
+    try:
+        if not directory.is_dir():
+            return
+        entries = sorted(directory.iterdir())
+    except OSError:
+        return  # an unreadable directory must not break loading every other agent
     seen: set[str] = set()
-    for entry in sorted(directory.iterdir()):
+    for entry in entries:
         definition: SubagentDef | None = None
         if entry.is_file() and entry.suffix.lower() == ".md":
             definition = _load_file(entry)
         elif entry.is_dir():
-            nested = next(
-                (c for c in sorted(entry.iterdir()) if c.is_file() and c.name.lower() == "agent.md"),
-                None,
-            )
+            try:
+                nested = next(
+                    (c for c in sorted(entry.iterdir()) if c.is_file() and c.name.lower() == "agent.md"),
+                    None,
+                )
+            except OSError:
+                continue
             if nested is not None:
                 definition = _load_file(nested)
         if definition is None or definition.name.lower() in seen:
@@ -198,8 +205,8 @@ def global_agent_dirs() -> list[Path]:
 
 def load_subagents(workspace: Path, config: dict[str, Any] | None = None) -> dict[str, SubagentDef]:
     agents = builtin_subagents()
-    for directory in global_agent_dirs():
-        _collect(directory, agents)
+    for directory in reversed(global_agent_dirs()):  # the first-listed directory wins, so it is applied last
+        _collect(directory, agents, override=True)  # a user's own `reviewer.md` replaces the built-in one
     _collect(workspace / ".rbit" / "agents", agents, override=True)
     _collect(workspace / ".rbit" / "agent", agents, override=True)
     entries = (config or {}).get("agents")

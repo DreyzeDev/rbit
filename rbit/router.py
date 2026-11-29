@@ -342,7 +342,9 @@ def apply_live_route(
         )
     else:
         decision = route(text, current_model, config, available_models, role=role)
-    if keep and has_history and not decision.pinned and decision.model != current_model:
+    # A model the user assigned to a role (plan/build/review) is their explicit choice, not a silent switch.
+    explicit_role = decision.tier.startswith("role:")
+    if keep and has_history and not decision.pinned and not explicit_role and decision.model != current_model:
         return RoutingDecision(
             model=current_model,
             tier="current",
