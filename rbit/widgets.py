@@ -1231,8 +1231,11 @@ class BottomStatusBar(Static):
         left = Text()
         cwd = self._cwd
         home = str(Path.home())
-        if cwd == home or cwd.startswith(home.rstrip("/\\") + os.sep):  # not "/home/user2" for home "/home/user"
-            cwd = "~" + cwd[len(home):]
+        try:
+            rel = Path(cwd).relative_to(home)
+            cwd = "~" if str(rel) == "." else "~" + os.sep + str(rel)
+        except ValueError:
+            pass  # not under the home directory ("/home/user2" is not under "/home/user")
         left.append(cwd, style="#808080")
         if self._branch:
             left.append(f":{self._branch}", style="#686868")

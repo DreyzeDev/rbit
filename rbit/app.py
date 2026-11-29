@@ -1708,8 +1708,6 @@ class RbitApp(App[None]):
         """
         self._has_inline_notices = True
         self._update_layout_mode()
-        if not markup:
-            text = re.sub(r"\*\*([^*\n]+)\*\*", r"\1", text)  # notices are plain text: no literal `**bold**`
         scroll = self.query_one("#chat-scroll", ChatScroll)
         scroll.mount(Static(text, classes="system-notice", markup=markup))
         self._smart_scroll_end()
@@ -1987,15 +1985,20 @@ class RbitApp(App[None]):
         from rbit.subagents import load_subagents
 
         if kind == "/cost":
-            spent = sum(
-                (message.tokens / 1000.0) * (info.cost_per_1k if info.priced else 0.0)
-                for message in self.session.messages
-                if message.role == "assistant"
-                for info in [get_model_info(message.model or self.config_data.get("model", ""), self.engine.extra_models)]
-            )
+            spent = 0.0
+            unpriced = 0
+            for message in self.session.messages:
+                if message.role != "assistant":
+                    continue
+                info = get_model_info(message.model or self.config_data.get("model", ""), self.engine.extra_models)
+                if info.priced:
+                    spent += (message.tokens / 1000.0) * info.cost_per_1k
+                elif message.tokens:
+                    unpriced += 1
             budget = float(self.config_data.get("budget_usd") or 0)
             suffix = f" / ${budget:.2f} budget" if budget else ""
-            self._post_notice(f"Estimated session cost: ${spent:.4f}{suffix}")  # notices are plain text: no Markdown
+            note = f" ({unpriced} reply(ies) from models with unknown pricing are not included)" if unpriced else ""
+            self._post_notice(f"Estimated session cost: ${spent:.4f}{suffix}{note}")  # notices are plain text: no Markdown
             return
         if kind == "/usage":
             tools = sum(len(message.tool_calls) for message in self.session.messages)
@@ -2057,7 +2060,7 @@ class RbitApp(App[None]):
             return
         if kind == "/hooks":
             count = sum(self.plugins.count(hook) for hook in ("tool.execute.before", "tool.execute.after", "chat.params", "event"))
-            self._post_notice(f"Plugin hooks registered: **{count}** across 4 hook types.")
+            self._post_notice(f"Plugin hooks registered: {count} across 4 hook types.")
 
     async def _cmd_test(self, path: str) -> str | None:
         """Runs the tests; returns a follow-up prompt for the agent on failure."""
@@ -2283,9 +2286,12 @@ class RbitApp(App[None]):
                 self._last_error = str(exc)
                 self._notify_failure(status, exc)
             finally:
-                if self._release_busy():
+                released = self._release_busy()
+                if released:
                     self.busy_status = ""
                 self._sync_ui()
+            if not released:
+                return  # superseded: a newer job owns the app now
             if follow_up:
                 self._submit_prompt(follow_up)
             else:
@@ -3214,10 +3220,8 @@ class RbitApp(App[None]):
             rec.summary = f"failed: {exc}"
             card.update_record(rec)
         finally:
-            if self._busy_worker is get_current_worker():
-                self._busy_worker = None
-            self.is_busy = False
-            self.busy_status = ""
+            if self._release_busy():
+                self.busy_status = ""
             self._sync_ui()
             scroll.pin_to_end()
             self._drain_queue()
@@ -3236,7 +3240,7 @@ class RbitApp(App[None]):
         allowed, budget_msg = self.budget.check(self.config_data.get("model", ""))
         if not allowed:
             self.notify(budget_msg, severity="error", timeout=8.0)
-            self._post_notice(f"**Budget guard blocked this turn.** {budget_msg}")
+            self._post_notice(f"Budget guard blocked this turn. {budget_msg}")
             return
         threshold = self.budget.threshold_message(self.config_data.get("model", ""))
         if threshold:
@@ -3479,9 +3483,11 @@ class RbitApp(App[None]):
             self._settle_thinking()
             session.finished = True
             self._schedule_save_session(delay=0.05)
-            if self._release_busy():
+            released = self._release_busy()
+            if released:
                 self.busy_status = ""
-            queued = self._queued_prompts.pop(0) if self._queued_prompts else None
+            # A superseded worker (Esc, then a newer turn) must not re-submit the queue behind its back.
+            queued = self._queued_prompts.pop(0) if released and self._queued_prompts else None
             self._sync_ui()
             # The turn is over: whatever the model produced last is the thing the
             # user is waiting to read. Re-attach and pin after the final reflow,
