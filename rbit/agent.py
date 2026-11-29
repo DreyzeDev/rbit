@@ -1360,7 +1360,7 @@ class AgentEngine:
             cost, priced = round(float(self._turn_cost), 6), True
         else:
             cost, priced = estimate_cost(
-                usage, info.cost_per_1k if info.priced else 0.0, self.get_config()
+                usage, info.cost_per_1k if info.priced else 0.0, self.get_config(), known_price=info.priced
             )
         try:
             ledger.record(
@@ -3310,7 +3310,7 @@ class AgentEngine:
             }
         info = get_model_info(model_id, self.extra_models)
         cost, priced = estimate_cost(
-            split, info.cost_per_1k if info.priced else 0.0, self.get_config()
+            split, info.cost_per_1k if info.priced else 0.0, self.get_config(), known_price=info.priced
         )
         try:
             ledger.record(

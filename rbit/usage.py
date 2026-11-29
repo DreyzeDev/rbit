@@ -571,8 +571,12 @@ def estimate_cost(
     usage: dict[str, int],
     cost_per_1k: float,
     config: dict[str, Any] | None = None,
+    known_price: bool = False,
 ) -> tuple[float, bool]:
     """Returns (cost_usd, priced).
+
+    `known_price=True` says the price (even 0) is a fact about the model — a free local model — so a zero
+    price is a priced call, not an unpriced one.
 
     `priced` is False when there is no usable price — the blueprint forbids
     inventing a number in that case, so the caller can warn or refuse instead.
@@ -581,8 +585,8 @@ def estimate_cost(
     catalog = config.get("price_overrides")
     if isinstance(catalog, dict):
         override = catalog.get("per_1k")
-        if isinstance(override, (int, float)) and override > 0:
-            cost_per_1k = float(override)
+        if isinstance(override, (int, float)) and override > 0 and not known_price:
+            cost_per_1k = float(override)  # a fallback for models without a price, not a surcharge on free ones
     # OpenAI-style `completion_tokens` and Anthropic `output_tokens` already include the reasoning
     # tokens (`*_details.reasoning_tokens` is a breakdown of them), so adding the two charged
     # every thinking token twice. Only what exceeds the output count can be extra.
@@ -590,9 +594,9 @@ def estimate_cost(
     extra_reasoning = max(0, usage.get("reasoning", 0) - output)
     total = usage.get("input", 0) + output + extra_reasoning
     if total <= 0:
-        return 0.0, False
+        return 0.0, bool(known_price)
     if cost_per_1k <= 0:
-        return 0.0, False
+        return 0.0, bool(known_price)
     return total / 1000.0 * cost_per_1k, True
 
 

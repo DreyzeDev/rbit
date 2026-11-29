@@ -105,6 +105,7 @@ class StorageManager:
         self.memory_path = self.state_dir / "memory.md"
         self.commands_dir = self.state_dir / "commands"
         self._checkpoint_cache: tuple[tuple[int, int], list[CheckpointMeta]] | None = None
+        self._backed_up_configs: set[str] = set()  # digests of corrupt config.json versions already copied
         #: Set when config.json was unreadable; the original is kept in config.json.bak.
         self.config_warning: str = ""
         #: Where the effective API key came from: "config" | "env" | "".
@@ -218,8 +219,8 @@ class StorageManager:
 
         key = hashlib.sha256(str(self.workspace).lower().encode("utf-8", errors="replace")).hexdigest()[:16]
         lock = Path(tempfile.gettempdir()) / f"rbit-lock-{key}.lock"
-        self.ensure_dirs()
         try:
+            self.ensure_dirs()
             acquired, other = lockfile.acquire(lock, _pid_alive)
         except OSError:
             return True, None  # cannot create the lock (read-only temp dir...): warn-only feature, fail open
@@ -316,14 +317,8 @@ class StorageManager:
                 default_cfg.update({k: v for k, v in loaded.items() if v is not None})
             except Exception as exc:
                 self._backup_corrupt_config(exc)
-        file_key = str(default_cfg.get("api_key") or "").strip()
-        self.api_key_source = "config" if file_key else ""
-        if not file_key:
-            env_key = self._env_api_key_for(str(default_cfg.get("api_base") or ""), raw_base)
-            if env_key:
-                default_cfg["api_key"] = env_key
-                self.api_key_source = "env"
-
+        # The profile first: it may change `api_base` (and bring its own key), and an environment key must be
+        # bound to the host that is finally used, never to the one the base file named.
         profile = (os.environ.get("RBIT_PROFILE") or "").strip()
         if profile:
             profiles = default_cfg.get("profiles")
@@ -331,10 +326,26 @@ class StorageManager:
                 default_cfg.update(
                     {k: v for k, v in profiles[profile].items() if v is not None}
                 )
+        file_key = str(default_cfg.get("api_key") or "").strip()
+        self.api_key_source = "config" if file_key else ""
+        if not file_key:
+            env_key = self._env_api_key_for(str(default_cfg.get("api_base") or ""), raw_base)
+            if env_key:
+                default_cfg["api_key"] = env_key
+                self.api_key_source = "env"
         return default_cfg
 
     def _backup_corrupt_config(self, exc: Exception) -> None:
         """Keeps an unreadable config.json as config.json.bak instead of overwriting it."""
+        try:
+            digest = hashlib.sha256(self.config_path.read_bytes()).hexdigest()
+        except OSError:
+            digest = ""
+        if digest and digest in self._backed_up_configs:
+            self.config_warning = f"config.json is unreadable ({exc}); original already kept as a .bak file, using defaults."
+            return  # load_config() runs constantly: one backup per version of the corrupt file, not one per call
+        if digest:
+            self._backed_up_configs.add(digest)
         bak = self.config_path.with_name(self.config_path.name + ".bak")
         try:
             if bak.exists():
@@ -541,6 +552,7 @@ class StorageManager:
     def _sqlite_conn(self):
         import sqlite3
 
+        self.ensure_dirs()
         conn = sqlite3.connect(self._sqlite_path())
         conn.execute(
             "CREATE TABLE IF NOT EXISTS sessions (id TEXT PRIMARY KEY, updated REAL, data TEXT)"
@@ -627,10 +639,10 @@ class StorageManager:
 
     def list_sessions(self, include_archived: bool = False) -> list[Session]:
         self.corrupt_sessions = []
-        if not self.sessions_dir.exists():
-            return []
-        sessions: list[Session] = []
         use_sqlite = self._use_sqlite()  # (a full config load: once, not once per file)
+        if not use_sqlite and not self.sessions_dir.exists():
+            return []  # (the SQLite backend keeps its rows elsewhere: a missing folder says nothing about them)
+        sessions: list[Session] = []
 
         def mtime(item: Path) -> float:
             try:
@@ -947,14 +959,23 @@ class StorageManager:
         return path if path.is_file() else None
 
     def _gc_blobs(self) -> None:
-        """Drops blobs no remaining checkpoint refers to, and sidecars whose checkpoint is gone."""
+        """Drops blobs no remaining checkpoint refers to, and sidecars whose checkpoint is gone.
+
+        Conservative on purpose: anything younger than ten minutes may belong to a checkpoint another rbit
+        is still writing (blobs and sidecar land before the JSON), and an unreadable sidecar aborts the
+        whole pass instead of making its blobs look unreferenced."""
         if not self._blob_store.is_dir():
             return
+        cutoff = time.time() - 600
         live_ids = {p.stem for p in self.checkpoints_dir.glob("*.json")}
         referenced: set[str] = set()
         for sidecar in self.checkpoints_dir.glob("*.blobs"):
             cid = sidecar.name[: -len(".blobs")]
-            if cid not in live_ids:
+            try:
+                young = sidecar.stat().st_mtime > cutoff
+            except OSError:
+                return
+            if cid not in live_ids and not young:
                 try:
                     sidecar.unlink()
                 except OSError:
@@ -963,13 +984,16 @@ class StorageManager:
             try:
                 referenced.update(str(v) for v in json.loads(sidecar.read_text(encoding="utf-8")).values())
             except (OSError, ValueError, AttributeError):
-                continue
+                return  # cannot tell what this checkpoint needs: delete nothing
         for blob in self._blob_store.iterdir():
-            if blob.name not in referenced:
-                try:
-                    blob.unlink()
-                except OSError:
-                    pass
+            if blob.name in referenced:
+                continue
+            try:
+                if blob.stat().st_mtime > cutoff:
+                    continue
+                blob.unlink()
+            except OSError:
+                pass
 
     def save_checkpoint(
         self, label: str, files_map: dict[str, str], blobs: dict[str, bytes] | None = None

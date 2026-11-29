@@ -20,13 +20,16 @@ def count_tokens(text: str) -> int:
     if not text:
         return 0
     global _ENCODER
-    if tiktoken is not None:
+    if tiktoken is not None and _ENCODER is not False:
         try:
             if _ENCODER is None:
                 _ENCODER = tiktoken.get_encoding("cl100k_base")
             return len(_ENCODER.encode(text))
         except Exception:
-            pass
+            # Offline / unwritable cache: the load may even try to download. Remember the failure once
+            # instead of paying for it on every message of every refresh.
+            if _ENCODER is None:
+                _ENCODER = False
     return max(1, len(text) // 4)
 
 

@@ -2552,3 +2552,80 @@ async def test_tool_card_stop_is_a_link_segment(tmp_path: Path) -> None:
     assert posted == []
     card.action_stop_process()
     assert posted == [4242]
+
+
+def test_blob_gc_keeps_young_and_referenced_blobs_and_collects_old_orphans(tmp_path: Path) -> None:
+    from rbit.storage import StorageManager
+
+    storage = StorageManager(workspace=tmp_path)
+    storage.ensure_dirs()
+    storage._blob_store.mkdir(parents=True, exist_ok=True)
+    old, young = "a" * 64, "b" * 64
+    for name in (old, young):
+        (storage._blob_store / name).write_bytes(b"x")
+    long_ago = time.time() - 3600
+    os.utime(storage._blob_store / old, (long_ago, long_ago))
+    storage._gc_blobs()
+    assert not (storage._blob_store / old).exists() and (storage._blob_store / young).exists()
+
+
+def test_corrupt_config_is_backed_up_once_and_a_profile_binds_the_env_key_to_its_own_host(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from rbit.storage import StorageManager
+
+    monkeypatch.setenv("RBIT_TRUST_STORE", str(tmp_path / "trust.json"))
+    for name in ("RBIT_API_KEY", "OPENAI_API_KEY", "RBIT_API_BASE", "OPENAI_BASE_URL", "RBIT_PROFILE"):
+        monkeypatch.delenv(name, raising=False)
+    storage = StorageManager(workspace=tmp_path)
+    storage.ensure_dirs()
+    storage.config_path.write_text("{not json", encoding="utf-8")
+    for _ in range(5):
+        storage.load_config()
+    assert len(list(storage.config_path.parent.glob("config.json*.bak"))) == 1
+
+    monkeypatch.setenv("OPENROUTER_API_KEY", "sk-or-envkey-0123456789")
+    storage.config_path.write_text(
+        json.dumps({"profiles": {"work": {"api_base": "https://llm.example.internal/v1"}}}), encoding="utf-8"
+    )
+    monkeypatch.setenv("RBIT_PROFILE", "work")
+    cfg = StorageManager(workspace=tmp_path).load_config()
+    assert cfg["api_base"] == "https://llm.example.internal/v1" and cfg["api_key"] == ""  # not the OpenRouter key
+
+
+def test_free_models_are_priced_and_offline_tiktoken_is_not_retried(monkeypatch: pytest.MonkeyPatch) -> None:
+    from rbit import models
+    from rbit.usage import estimate_cost
+
+    assert estimate_cost({"input": 100, "output": 50}, 0.0, known_price=True) == (0.0, True)
+    assert estimate_cost({"input": 100, "output": 50}, 0.0) == (0.0, False)
+    assert estimate_cost({"input": 1000}, 0.0, {"price_overrides": {"per_1k": 0.5}}, known_price=True) == (0.0, True)
+
+    calls = {"n": 0}
+
+    class Offline:
+        @staticmethod
+        def get_encoding(_name: str) -> Any:
+            calls["n"] += 1
+            raise OSError("offline")
+
+    monkeypatch.setattr(models, "tiktoken", Offline)
+    monkeypatch.setattr(models, "_ENCODER", None)
+    for _ in range(20):
+        assert models.count_tokens("hello world, hello world") > 0
+    assert calls["n"] == 1
+
+
+def test_sqlite_backend_works_in_a_fresh_workspace(tmp_path: Path) -> None:
+    from rbit.models import Session
+    from rbit.storage import StorageManager
+
+    storage = StorageManager(workspace=tmp_path)
+    storage.config_path.parent.mkdir(parents=True, exist_ok=True)
+    storage.config_path.write_text(json.dumps({"storage_backend": "sqlite"}), encoding="utf-8")
+    import shutil
+
+    shutil.rmtree(storage.sessions_dir, ignore_errors=True)
+    session = Session(id="s1", title="t")
+    storage.save_session(session)
+    assert [s.id for s in storage.list_sessions()] == ["s1"]
