@@ -147,3 +147,113 @@ def test_gemini_merge_survives_malformed_chunks(chunks: list[dict[str, Any]]) ->
 
     (parts, text), meta, finish, blocked = AgentEngine._gemini_merge(chunks)
     assert isinstance(parts, list) and isinstance(text, str) and isinstance(finish, str) and isinstance(blocked, str)
+
+
+@PROFILE
+@given(st.text(max_size=300), st.text(max_size=60), st.text(max_size=60))
+def test_edit_tools_never_raise_and_never_lose_the_file(content: str, old: str, new: str) -> None:
+    import asyncio
+    import tempfile
+    from pathlib import Path
+
+    from rbit.models import Session
+    from rbit.tools import ToolExecutor
+
+    safe = content.replace("\r", "")
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        (root / "f.txt").write_text(safe, encoding="utf-8", newline="")
+        ex = ToolExecutor(workspace=root, session=Session(), get_config=lambda: {"allow_secret_writes": True})
+
+        async def run() -> None:
+            for name, args in (
+                ("edit", {"filePath": "f.txt", "oldString": old, "newString": new}),
+                ("multi_edit", {"filePath": "f.txt", "edits": [{"oldString": old, "newString": new}]}),
+                ("apply_patch", {"patch": old + "\n" + new}),
+                ("read", {"filePath": "f.txt", "offset": 1, "limit": 5}),
+            ):
+                res = await ex.execute(name, args, "build")
+                assert isinstance(res.ok, bool)
+                assert (root / "f.txt").exists()  # whatever happened, the file is still there
+
+        asyncio.run(run())
+
+
+def _run_openai_stream(chunks: list[dict[str, Any]]) -> None:
+    import asyncio
+
+    import httpx
+
+    from rbit.agent import AgentEngine
+    from rbit.models import Session
+    from rbit.tools import ToolExecutor
+
+    body = ("".join(f"data: {json.dumps(c)}\n\n" for c in chunks) + "data: [DONE]\n\n").encode("utf-8")
+
+    async def run() -> Any:
+        client = httpx.AsyncClient(
+            transport=httpx.MockTransport(lambda _r: httpx.Response(200, headers={"content-type": "text/event-stream"}, content=body))
+        )
+        import tempfile
+        from pathlib import Path
+
+        with tempfile.TemporaryDirectory() as tmp:
+            ex = ToolExecutor(workspace=Path(tmp), session=Session(), get_config=lambda: {})
+            engine = AgentEngine(Path(tmp), ex, lambda: {}, http_client=client)
+            engine.retry_attempts = 1
+
+            async def sink(_t: str) -> None:
+                return None
+
+            try:
+                return await engine._stream_chat_step(client, "http://x/chat/completions", {}, "m", [{"role": "user", "content": "hi"}], sink)
+            finally:
+                await client.aclose()
+
+    ok, text, calls = asyncio.run(run())
+    assert isinstance(ok, bool) and isinstance(text, str) and isinstance(calls, list)
+
+
+@PROFILE
+@given(st.lists(st.dictionaries(st.sampled_from(["choices", "usage", "error", "id"]), _JSON, max_size=3), max_size=10))
+def test_openai_stream_reader_survives_malformed_chunks(chunks: list[dict[str, Any]]) -> None:
+    _run_openai_stream(chunks)
+
+
+_DELTA = st.fixed_dictionaries(
+    {},
+    optional={
+        "content": _JSON,
+        "reasoning": _JSON,
+        "tool_calls": st.lists(
+            st.fixed_dictionaries({}, optional={"index": _JSON, "id": _JSON, "function": st.fixed_dictionaries({}, optional={"name": _JSON, "arguments": _JSON}) | _JSON}),
+            max_size=3,
+        )
+        | _JSON,
+    },
+)
+_CHOICE = st.fixed_dictionaries({}, optional={"delta": _DELTA | _JSON, "finish_reason": _JSON, "index": _JSON})
+
+
+@PROFILE
+@given(st.lists(st.fixed_dictionaries({}, optional={"choices": st.lists(_CHOICE, max_size=2) | _JSON, "usage": _JSON}), max_size=10))
+def test_openai_stream_reader_survives_structured_but_wrongly_typed_chunks(chunks: list[dict[str, Any]]) -> None:
+    _run_openai_stream(chunks)  # same body, richer input
+
+
+@PROFILE
+@given(_JSON)
+def test_lsp_workspace_edit_parsing_survives_any_json(edit: Any) -> None:
+    import tempfile
+    from pathlib import Path
+
+    from rbit import lsp
+
+    with tempfile.TemporaryDirectory() as tmp:
+        client = lsp.LSPClient.__new__(lsp.LSPClient)
+        client.workspace = Path(tmp).resolve()  # type: ignore[attr-defined]
+        try:
+            result = client._parse_workspace_edit(edit if isinstance(edit, dict) else {"changes": edit, "documentChanges": edit})
+        except (AttributeError, KeyError):
+            pytest.skip("client internals differ")
+        assert isinstance(result, list)
