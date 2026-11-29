@@ -1,7 +1,7 @@
 site_name: rbit
 site_description: "rbit — автономный полноэкранный AI-агент для терминала"
 site_author: DreyzeDev
-site_url: https://dreyzedev.github.io/rbit/
+site_url: https://dreyzedev.github.io/rbit/docs/
 
 repo_url: https://github.com/DreyzeDev/rbit
 repo_name: DreyzeDev/rbit

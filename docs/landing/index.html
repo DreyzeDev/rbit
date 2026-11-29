@@ -1,0 +1,230 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>rbit — AI-агент для терминала</title>
+<meta name="description" content="rbit — автономный AI-агент для разработки: терминал, десктоп, API и CI. Правит код, запускает команды, откатывает изменения и спрашивает перед опасным.">
+<meta property="og:title" content="rbit — AI-агент для терминала">
+<meta property="og:description" content="Автономный агент для кода: TUI, десктоп, API, CI. Чекпоинты без Git, подтверждения и песочница по умолчанию.">
+<meta property="og:image" content="img/banner.svg">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='6' fill='%23141414'/%3E%3Crect x='9' y='9' width='14' height='14' fill='%23fab283'/%3E%3C/svg%3E">
+<style>
+:root {
+  --bg: #141414; --panel: #1c1c1c; --line: #2c2c2c; --text: #eeeeee; --muted: #a0a0a0;
+  --accent: #fab283; --accent-ink: #1a1208; --ok: #7fd88f; --code: #0e0e0e;
+}
+@media (prefers-color-scheme: light) {
+  :root:not([data-theme="dark"]) {
+    --bg: #fbfaf8; --panel: #ffffff; --line: #e6e1da; --text: #1d1b19; --muted: #615b53;
+    --accent: #b4571c; --accent-ink: #ffffff; --ok: #1f7a35; --code: #f2eee8;
+  }
+}
+:root[data-theme="light"] {
+  --bg: #fbfaf8; --panel: #ffffff; --line: #e6e1da; --text: #1d1b19; --muted: #615b53;
+  --accent: #b4571c; --accent-ink: #ffffff; --ok: #1f7a35; --code: #f2eee8;
+}
+* { box-sizing: border-box; }
+html { scroll-behavior: smooth; }
+body { margin: 0; background: var(--bg); color: var(--text); font: 16px/1.6 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+a { color: var(--accent); }
+code, pre, .mono { font-family: ui-monospace, "Cascadia Code", Consolas, Menlo, monospace; }
+.wrap { max-width: 1080px; margin: 0 auto; padding: 0 16px; }
+header.top { position: sticky; top: 0; z-index: 5; background: color-mix(in srgb, var(--bg) 88%, transparent); backdrop-filter: blur(8px); border-bottom: 1px solid var(--line); }
+header.top .wrap { display: flex; align-items: center; gap: 16px; height: 56px; }
+.logo { font-weight: 700; font-size: 20px; text-decoration: none; color: var(--text); display: flex; align-items: center; gap: 8px; }
+.logo i { width: 12px; height: 12px; background: var(--accent); display: inline-block; }
+nav { margin-left: auto; display: flex; gap: 18px; align-items: center; }
+nav a { color: var(--muted); text-decoration: none; font-size: 14px; }
+nav a:hover { color: var(--text); }
+.tools { display: flex; gap: 6px; }
+.tools button { background: transparent; color: var(--muted); border: 1px solid var(--line); border-radius: 6px; padding: 4px 9px; font: inherit; font-size: 13px; cursor: pointer; }
+.tools button:hover, .tools button[aria-pressed="true"] { color: var(--text); border-color: var(--accent); }
+html[lang="ru"] [lang="en"], html[lang="en"] [lang="ru"] { display: none !important; }
+.hero { padding: 72px 0 40px; text-align: center; }
+.hero h1 { font-size: clamp(34px, 6vw, 58px); line-height: 1.1; margin: 0 0 16px; letter-spacing: -0.02em; }
+.hero h1 em { font-style: normal; color: var(--accent); }
+.hero p.lead { font-size: clamp(17px, 2.2vw, 20px); color: var(--muted); max-width: 680px; margin: 0 auto 28px; }
+.install { display: flex; max-width: 640px; margin: 0 auto 20px; background: var(--code); border: 1px solid var(--line); border-radius: 10px; overflow: hidden; text-align: left; }
+.install code { flex: 1; padding: 13px 16px; overflow-x: auto; white-space: nowrap; font-size: 14px; }
+.install code::before { content: "$ "; color: var(--accent); }
+.install button { border: 0; border-left: 1px solid var(--line); background: var(--panel); color: var(--text); padding: 0 16px; font: inherit; font-size: 14px; cursor: pointer; }
+.install button:hover { background: var(--line); }
+.cta { display: flex; gap: 12px; justify-content: center; flex-wrap: wrap; }
+.btn { display: inline-block; padding: 10px 20px; border-radius: 8px; font-weight: 600; text-decoration: none; border: 1px solid var(--line); color: var(--text); }
+.btn.primary { background: var(--accent); color: var(--accent-ink); border-color: var(--accent); }
+.btn:hover { filter: brightness(1.08); }
+.shots { display: grid; grid-template-columns: repeat(3, 1fr); gap: 16px; margin: 40px 0 8px; }
+.shots figure { margin: 0; background: var(--panel); border: 1px solid var(--line); border-radius: 12px; overflow: hidden; }
+.shots img { display: block; width: 100%; height: auto; }
+.shots figcaption { padding: 10px 14px; font-size: 13px; color: var(--muted); border-top: 1px solid var(--line); }
+section { padding: 56px 0; }
+section h2 { font-size: clamp(26px, 4vw, 34px); margin: 0 0 8px; letter-spacing: -0.01em; }
+section .sub { color: var(--muted); margin: 0 0 32px; max-width: 700px; }
+.grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(250px, 1fr)); gap: 16px; }
+.card { background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: 20px; }
+.card h3 { margin: 0 0 6px; font-size: 17px; }
+.card p { margin: 0; color: var(--muted); font-size: 15px; }
+.card .tag { display: inline-block; font-size: 12px; color: var(--accent); border: 1px solid var(--line); border-radius: 99px; padding: 1px 9px; margin-bottom: 10px; }
+.split { display: grid; grid-template-columns: 1fr 1fr; gap: 32px; align-items: start; }
+pre { background: var(--code); border: 1px solid var(--line); border-radius: 10px; padding: 16px; overflow-x: auto; font-size: 13.5px; line-height: 1.7; margin: 0; }
+pre .c { color: var(--muted); } pre .g { color: var(--ok); }
+ul.checks { list-style: none; padding: 0; margin: 0; display: grid; gap: 10px; }
+ul.checks li { padding-left: 26px; position: relative; }
+ul.checks li::before { content: "✓"; position: absolute; left: 0; color: var(--ok); font-weight: 700; }
+footer { border-top: 1px solid var(--line); padding: 32px 0 48px; color: var(--muted); font-size: 14px; }
+footer .wrap { display: flex; flex-wrap: wrap; gap: 12px 24px; justify-content: space-between; }
+footer a { color: var(--muted); }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+@media (max-width: 800px) {
+  .shots { grid-template-columns: 1fr; }
+  .split { grid-template-columns: 1fr; }
+  nav a.hide-m { display: none; }
+  .hero { padding-top: 44px; }
+}
+@media (prefers-reduced-motion: reduce) { html { scroll-behavior: auto; } }
+</style>
+</head>
+<body>
+<header class="top">
+  <div class="wrap">
+    <a class="logo" href="#top"><i></i>rbit</a>
+    <nav aria-label="Основная навигация">
+      <a class="hide-m" href="#features"><span lang="ru">Возможности</span><span lang="en">Features</span></a>
+      <a class="hide-m" href="#safety"><span lang="ru">Безопасность</span><span lang="en">Safety</span></a>
+      <a class="hide-m" href="#install"><span lang="ru">Установка</span><span lang="en">Install</span></a>
+      <a href="docs/"><span lang="ru">Документация</span><span lang="en">Docs</span></a>
+      <a href="https://github.com/DreyzeDev/rbit">GitHub</a>
+    </nav>
+    <div class="tools">
+      <button type="button" id="lang" aria-label="Language / Язык">RU/EN</button>
+      <button type="button" id="theme" aria-label="Theme / Тема">◐</button>
+    </div>
+  </div>
+</header>
+
+<main id="top">
+<div class="wrap">
+  <div class="hero">
+    <h1><span lang="ru">AI-агент, который работает <em>в вашем терминале</em></span><span lang="en">An AI agent that works <em>in your terminal</em></span></h1>
+    <p class="lead">
+      <span lang="ru">Читает и правит код, запускает команды, откатывает свои изменения — даже без Git — и спрашивает, прежде чем сделать что-то опасное. Один агент: терминал, десктоп, API и CI.</span>
+      <span lang="en">Reads and edits code, runs commands, rolls back its own changes — even without Git — and asks before doing anything risky. One agent: terminal, desktop, API and CI.</span>
+    </p>
+    <div class="install" role="group" aria-label="Install command">
+      <code id="cmd">pip install git+https://github.com/DreyzeDev/rbit.git</code>
+      <button type="button" id="copy"><span lang="ru">Копировать</span><span lang="en">Copy</span></button>
+    </div>
+    <div class="cta">
+      <a class="btn primary" href="#install"><span lang="ru">Начать</span><span lang="en">Get started</span></a>
+      <a class="btn" href="https://github.com/DreyzeDev/rbit">GitHub</a>
+    </div>
+  </div>
+
+  <div class="shots">
+    <figure><img src="img/home.svg" alt="Главный экран rbit" loading="lazy"><figcaption>Home — <span lang="ru">старт сессии</span><span lang="en">session start</span></figcaption></figure>
+    <figure><img src="img/session.svg" alt="Сессия агента с diff-карточками" loading="lazy"><figcaption><span lang="ru">Сессия: инструменты и цветные diff</span><span lang="en">Session: tools and coloured diffs</span></figcaption></figure>
+    <figure><img src="img/models.svg" alt="Выбор модели" loading="lazy"><figcaption><span lang="ru">Выбор модели (Ctrl+M)</span><span lang="en">Model picker (Ctrl+M)</span></figcaption></figure>
+  </div>
+</div>
+
+<section id="features"><div class="wrap">
+  <h2><span lang="ru">Что умеет</span><span lang="en">What it does</span></h2>
+  <p class="sub"><span lang="ru">Не чат-бот с копированием кода, а агент, который сам работает с проектом.</span><span lang="en">Not a chatbot you copy code from — an agent that works on the project itself.</span></p>
+  <div class="grid">
+    <div class="card"><h3><span lang="ru">Правки с diff</span><span lang="en">Edits with diffs</span></h3><p><span lang="ru">read, edit, multi_edit, apply_patch, grep, git, lint, bash. Каждое изменение — карточка с цветным diff.</span><span lang="en">read, edit, multi_edit, apply_patch, grep, git, lint, bash. Every change is a card with a coloured diff.</span></p></div>
+    <div class="card"><h3><span lang="ru">Чекпоинты без Git</span><span lang="en">Checkpoints without Git</span></h3><p><span lang="ru"><code>/checkpoint</code> и <code>/rewind</code> — снимок и откат проекта, плюс <code>/undo</code> для правок агента.</span><span lang="en"><code>/checkpoint</code> and <code>/rewind</code> snapshot and restore the project, plus <code>/undo</code> for agent edits.</span></p></div>
+    <div class="card"><h3><span lang="ru">Режимы агента</span><span lang="en">Agent modes</span></h3><p><span lang="ru">Build, Plan, Ask, Debug, Review, Autopilot — от «только читать» до длинных автономных задач с тестами.</span><span lang="en">Build, Plan, Ask, Debug, Review, Autopilot — from read-only to long autonomous runs with tests.</span></p></div>
+    <div class="card"><h3><span lang="ru">Любые модели</span><span lang="en">Any model</span></h3><p><span lang="ru">OpenRouter, OpenAI, Anthropic, Gemini, локальная Ollama и любой OpenAI-совместимый endpoint. Failover между моделями.</span><span lang="en">OpenRouter, OpenAI, Anthropic, Gemini, local Ollama and any OpenAI-compatible endpoint. Failover between models.</span></p></div>
+    <div class="card"><h3>MCP · LSP</h3><p><span lang="ru">Внешние инструменты через MCP и диагностика, символы и rename через языковые серверы.</span><span lang="en">External tools via MCP; diagnostics, symbols and rename through language servers.</span></p></div>
+    <div class="card"><h3><span lang="ru">Память проекта</span><span lang="en">Project memory</span></h3><p><span lang="ru"><code>RBIT.md</code>, правила, скиллы и свои слэш-команды попадают в каждую сессию.</span><span lang="en"><code>RBIT.md</code>, rules, skills and your own slash commands go into every session.</span></p></div>
+    <div class="card"><h3><span lang="ru">Bang shell</span><span lang="en">Bang shell</span></h3><p><span lang="ru"><code>!pytest -q</code> — команда выполняется мгновенно и не тратит токены.</span><span lang="en"><code>!pytest -q</code> runs instantly and spends no tokens.</span></p></div>
+    <div class="card"><h3><span lang="ru">Расписание и CI</span><span lang="en">Schedules and CI</span></h3><p><span lang="ru"><code>rbit run</code> для скриптов, JSON/JSONL-вывод, расписания и GitHub Action.</span><span lang="en"><code>rbit run</code> for scripts, JSON/JSONL output, schedules and a GitHub Action.</span></p></div>
+  </div>
+</div></section>
+
+<section id="surfaces"><div class="wrap">
+  <h2><span lang="ru">Везде, где вы работаете</span><span lang="en">Wherever you work</span></h2>
+  <p class="sub"><span lang="ru">Одно ядро, разные оболочки.</span><span lang="en">One core, several front ends.</span></p>
+  <div class="grid">
+    <div class="card"><span class="tag">TUI</span><h3><span lang="ru">Терминал</span><span lang="en">Terminal</span></h3><p><span lang="ru">Полноэкранный интерфейс на Textual: сессии, сайдбар, палитра команд, горячие клавиши.</span><span lang="en">Full-screen Textual interface: sessions, sidebar, command palette, hotkeys.</span></p></div>
+    <div class="card"><span class="tag">Desktop</span><h3><span lang="ru">Десктоп</span><span lang="en">Desktop</span></h3><p><span lang="ru">Приложение на Electron с диалогом подтверждений, карточками инструментов и выбором папки.</span><span lang="en">Electron app with an approvals dialog, tool cards and a folder picker.</span></p></div>
+    <div class="card"><span class="tag">API</span><h3><span lang="ru">Сервер и ACP</span><span lang="en">Server and ACP</span></h3><p><span lang="ru"><code>rbit serve</code> — локальный NDJSON-API с токеном, плюс ACP для редакторов.</span><span lang="en"><code>rbit serve</code> is a local token-protected NDJSON API, plus ACP for editors.</span></p></div>
+    <div class="card"><span class="tag">iOS</span><h3><span lang="ru">Мобильный клиент</span><span lang="en">Mobile client</span></h3><p><span lang="ru">Приложение для iOS подключается к вашему серверу rbit.</span><span lang="en">An iOS app connects to your own rbit server.</span></p></div>
+  </div>
+</div></section>
+
+<section id="safety"><div class="wrap">
+  <div class="split">
+    <div>
+      <h2><span lang="ru">Безопасность — по умолчанию</span><span lang="en">Safe by default</span></h2>
+      <p class="sub"><span lang="ru">Агент с доступом к shell должен быть ограничен. rbit построен вокруг этого.</span><span lang="en">An agent with shell access has to be constrained. rbit is built around that.</span></p>
+      <ul class="checks">
+        <li><span lang="ru">Подтверждения для команд и правок; «всегда разрешать» работает только для точных программ.</span><span lang="en">Approvals for commands and edits; “always allow” works only for exact programs.</span></li>
+        <li><span lang="ru">Песочница shell: Landlock/bwrap на Linux, Seatbelt на macOS, AppContainer на Windows.</span><span lang="en">Shell sandbox: Landlock/bwrap on Linux, Seatbelt on macOS, AppContainer on Windows.</span></li>
+        <li><span lang="ru">Защита от SSRF в браузере и <code>webfetch</code>, секреты вычищаются из окружения и логов.</span><span lang="en">SSRF guard in the browser and <code>webfetch</code>; secrets are scrubbed from the environment and logs.</span></li>
+        <li><span lang="ru">Git без хуков и внешних diff-драйверов, пока вы сами не коммитите.</span><span lang="en">Git runs without hooks or external diff drivers unless you commit yourself.</span></li>
+        <li><span lang="ru">Ключ из окружения не уходит на чужой <code>api_base</code>.</span><span lang="en">An environment key is never sent to a foreign <code>api_base</code>.</span></li>
+        <li><span lang="ru">Всё хранится локально в <code>.rbit/</code> вашего проекта.</span><span lang="en">Everything stays local in your project's <code>.rbit/</code>.</span></li>
+      </ul>
+    </div>
+    <pre aria-label="Example"><span class="c"># <span lang="ru">быстрый старт</span><span lang="en">quick start</span></span>
+rbit                      <span class="c"># TUI</span>
+rbit run <span class="g">"добавь тесты для utils.py"</span>
+rbit run --json <span class="g">"fix the failing test"</span>
+rbit serve                <span class="c"># API + desktop</span>
+rbit sandbox status       <span class="c"># <span lang="ru">что изолировано</span><span lang="en">what is isolated</span></span>
+
+<span class="c"># <span lang="ru">внутри TUI</span><span lang="en">inside the TUI</span></span>
+@diff почему тест падает
+!pytest -q
+/checkpoint before-refactor
+/rewind</pre>
+  </div>
+</div></section>
+
+<section id="install"><div class="wrap">
+  <h2><span lang="ru">Установка</span><span lang="en">Install</span></h2>
+  <p class="sub"><span lang="ru">Python 3.10+. Работает на Windows, Linux и macOS.</span><span lang="en">Python 3.10+. Works on Windows, Linux and macOS.</span></p>
+  <pre>pip install git+https://github.com/DreyzeDev/rbit.git
+<span class="c"># <span lang="ru">или из исходников</span><span lang="en">or from source</span></span>
+git clone https://github.com/DreyzeDev/rbit.git &amp;&amp; cd rbit
+pip install -e .
+
+rbit                      <span class="c"># <span lang="ru">запуск в текущем проекте</span><span lang="en">start in the current project</span></span>
+/connect                  <span class="c"># <span lang="ru">внутри TUI: Base URL и API key</span><span lang="en">inside the TUI: Base URL and API key</span></span></pre>
+  <p class="sub" style="margin-top:16px"><span lang="ru">Без ключа работает встроенный локальный агент <code>rbit/smart-local</code>.</span><span lang="en">Without a key the built-in local agent <code>rbit/smart-local</code> works.</span></p>
+</div></section>
+</main>
+
+<footer><div class="wrap">
+  <span>rbit · MIT License</span>
+  <span><a href="https://github.com/DreyzeDev/rbit">GitHub</a> · <a href="docs/"><span lang="ru">Документация</span><span lang="en">Docs</span></a> · <a href="https://github.com/DreyzeDev/rbit/blob/main/CHANGELOG.md">Changelog</a> · <a href="https://github.com/DreyzeDev/rbit/blob/main/SECURITY.md">Security</a></span>
+</div></footer>
+
+<script>
+(function () {
+  var root = document.documentElement;
+  function store(k, v) { try { localStorage.setItem(k, v); } catch (e) {} }
+  function load(k) { try { return localStorage.getItem(k); } catch (e) { return null; } }
+  var lang = load("rbit-lang") || ((navigator.language || "ru").toLowerCase().indexOf("ru") === 0 ? "ru" : "en");
+  function setLang(l) { root.lang = l; store("rbit-lang", l); document.title = l === "ru" ? "rbit — AI-агент для терминала" : "rbit — AI agent for your terminal"; }
+  setLang(lang);
+  document.getElementById("lang").onclick = function () { setLang(root.lang === "ru" ? "en" : "ru"); };
+  var theme = load("rbit-theme");
+  if (theme) root.setAttribute("data-theme", theme);
+  document.getElementById("theme").onclick = function () {
+    var dark = root.getAttribute("data-theme") === "dark" ||
+      (!root.getAttribute("data-theme") && !matchMedia("(prefers-color-scheme: light)").matches);
+    var next = dark ? "light" : "dark";
+    root.setAttribute("data-theme", next); store("rbit-theme", next);
+  };
+  document.getElementById("copy").onclick = function () {
+    var btn = this, text = document.getElementById("cmd").textContent;
+    function done() { var old = btn.innerHTML; btn.textContent = "✓"; setTimeout(function () { btn.innerHTML = old; }, 1400); }
+    if (navigator.clipboard) navigator.clipboard.writeText(text).then(done, function () {});
+  };
+})();
+</script>
+</body>
+</html>

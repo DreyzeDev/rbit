@@ -13,6 +13,8 @@
 
 </div>
 
+**Сайт:** https://dreyzedev.github.io/rbit/ · **Документация:** https://dreyzedev.github.io/rbit/docs/
+
 ---
 
 ## Снимки интерфейса
