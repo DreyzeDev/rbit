@@ -5142,6 +5142,7 @@ def _run_serve(
                 return self._host_is_loopback() and self._origin_trusted()
             if self.path.split("?", 1)[0] in ("/health", "/openapi.json", "/v1/openapi.json"):
                 return True
+            self._cookie_token = ""  # (one handler serves many keep-alive requests: never carry it over)
             authorization = self.headers.get("Authorization", "")
             if authorization.startswith("Bearer ") and _token_matches(authorization[7:], tokens):
                 return True
@@ -5439,7 +5440,7 @@ def _run_serve(
                     self.send_response(200)
                     self._cors()
                     self.send_header("Content-Type", "text/html; charset=utf-8")
-                    cookie_value = getattr(self, "_cookie_token", "") or pair_token
+                    cookie_value = pair_token or getattr(self, "_cookie_token", "")  # the narrower pair token when there is one
                     if cookie_value:
                         self.send_header(
                             "Set-Cookie", f"rbit_pair={cookie_value}; HttpOnly; SameSite=Strict; Path=/"
