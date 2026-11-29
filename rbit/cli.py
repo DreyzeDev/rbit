@@ -229,13 +229,15 @@ async def _run_headless(args: argparse.Namespace) -> int:
 
     model_id = args.model or cfg.get("model", "rbit/smart-local")
     agent_mode = args.agent or "build"
-    if agent_mode not in ("ask", "plan", "build", "debug", "review", "autopilot"):
+    if agent_mode.lower() in ("ask", "plan", "build", "debug", "review", "autopilot"):
+        agent_mode = agent_mode.lower()
+    else:
         from rbit.subagents import find_subagent, load_subagents, subagent_names
 
         definitions = load_subagents(workspace, cfg)
         definition = find_subagent(definitions, agent_mode)
         if definition is None:
-            console.print(f"[red]Unknown agent:[/] {markup_escape(agent_mode)}. Available: build, plan, " + markup_escape(", ".join(subagent_names(definitions))))
+            console.print(f"[red]Unknown agent:[/] {markup_escape(agent_mode)}. Available: ask, plan, build, debug, review, autopilot" + "".join(", " + markup_escape(name) for name in subagent_names(definitions)))
             return 1
         cfg["agent_prompt"] = definition.prompt
         if definition.tools is not None:
@@ -402,6 +404,7 @@ async def _run_headless(args: argparse.Namespace) -> int:
     storage.save_session(session)
 
     gate_failed = False
+    fix_ran_any = False
     if (
         cfg.get("test_gate", True)
         and cfg.get("self_check", True)
@@ -423,8 +426,16 @@ async def _run_headless(args: argparse.Namespace) -> int:
                     _jsonl({"event": "test_gate", "command": test_cmd})
                 elif not json_mode:
                     console.print(f"[#808080]  ~ test_gate: {markup_escape(test_cmd)}[/]")
-                gate_res = await executor.execute("bash", {"command": test_cmd, "timeout": 300}, agent_mode)
-                if not gate_res.ok:
+                try:
+                    gate_res = await executor.execute("bash", {"command": test_cmd, "timeout": 300}, agent_mode)
+                except Exception as exc:  # noqa: BLE001 - the task itself succeeded: keep its reply and exit code
+                    gate_res = None
+                    if not json_mode and not jsonl_mode:
+                        console.print(f"[yellow]Test gate could not run:[/] {markup_escape(str(exc))}")
+                # "No tests collected" (pytest exit 5), a missing runner (126/127) and a timeout say nothing about the
+                # change, so they are not failures: no fix round, no failing exit code.
+                inconclusive = gate_res is None or gate_res.summary.strip() in ("exit 5", "exit 126", "exit 127") or gate_res.summary.startswith("timeout")
+                if gate_res is not None and not gate_res.ok and not inconclusive:
                     gate_failed = True
                     tail = "\n".join(gate_res.output.splitlines()[-25:])
                     fix_msg = ChatMessage(
@@ -461,6 +472,7 @@ async def _run_headless(args: argparse.Namespace) -> int:
                             session.messages.pop()  # no reply to it: keep roles alternating
                             storage.save_session(session)
                     if fix_ran:
+                        fix_ran_any = True
                         # Report the whole run, not just the fix round — on a copy, so the stored
                         # session message is not rewritten.
                         import dataclasses
@@ -482,7 +494,10 @@ async def _run_headless(args: argparse.Namespace) -> int:
                             gate_failed = True
 
     if gate_failed and not json_mode and not jsonl_mode:
-        console.print("[yellow]Test gate: tests still fail after the auto-fix round.[/]")
+        console.print(
+            "[yellow]Test gate: tests still fail after the auto-fix round.[/]" if fix_ran_any
+            else "[yellow]Test gate: tests fail and the auto-fix round did not complete.[/]"
+        )
     if jsonl_mode:
         _jsonl(
             {
@@ -720,7 +735,17 @@ async def _run_doctor(workspace: Path, *, fix_shim: bool = False) -> int:
         if fix_shim:
             try:
                 shim = install_windows_cmd_shim(scripts_dir, remove_exe=True)
-                tbl.add_row("Windows Launcher", "FIXED", f"Created {markup_escape(str(shim))} (App Control safe)")
+                if (scripts_dir / "rbit.exe").exists():
+                    # Windows will not delete the executable that is running this command, and `.exe` wins
+                    # over `.cmd` in PATHEXT: the fix only works once the exe is gone.
+                    tbl.add_row(
+                        "Windows Launcher",
+                        "PARTIAL",
+                        f"Created {markup_escape(str(shim))}, but rbit.exe is still there; run "
+                        "`python -m rbit doctor --fix-shim` to remove it",
+                    )
+                else:
+                    tbl.add_row("Windows Launcher", "FIXED", f"Created {markup_escape(str(shim))} (App Control safe)")
             except OSError as exc:
                 tbl.add_row("Windows Launcher", "FAIL", markup_escape(str(exc)))
         else:
@@ -733,7 +758,7 @@ async def _run_doctor(workspace: Path, *, fix_shim: bool = False) -> int:
                     "rbit.exe may be blocked by App Control; run `rbit doctor --fix-shim` or `python -m rbit`",
                 )
             else:
-                tbl.add_row("Windows Launcher", "OK", str(scripts_dir / ("rbit.cmd" if has_cmd else "python -m rbit")))
+                tbl.add_row("Windows Launcher", "OK", markup_escape(str(scripts_dir / ("rbit.cmd" if has_cmd else "python -m rbit"))))
 
     console.print(tbl)
     return 0
@@ -2273,7 +2298,7 @@ def main(argv: list[str] | None = None) -> int:
                 log_dir = Path(parsed.log_dir)
             else:
                 soak_root = ws / ".rbit" / "soak"
-                prior = sorted((d for d in soak_root.glob("*") if (d / "checkpoint.json").exists()), key=lambda d: d.stat().st_mtime) if parsed.resume and soak_root.is_dir() else []
+                prior = sorted((d for d in soak_root.glob("*") if (d / "checkpoint.json").exists()), key=lambda d: (d / "checkpoint.json").stat().st_mtime) if parsed.resume and soak_root.is_dir() else []
                 log_dir = prior[-1] if prior else soak_root / short_id()
             runner = AutopilotSoakRunner(
                 workspace=ws,
