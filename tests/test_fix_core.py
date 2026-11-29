@@ -1670,3 +1670,45 @@ async def test_anthropic_stream_cut_mid_tool_call_never_runs_the_tool_and_max_to
     assert not (tmp_path / "x.txt").exists()
     assert "Writing the file" in reply.content and "max_tokens" in reply.content
     assert not reply.tool_calls
+
+
+@pytest.mark.asyncio
+async def test_anthropic_stream_edge_cases(tmp_path: Path) -> None:
+    calls = {"n": 0}
+    bodies: list[dict[str, Any]] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        calls["n"] += 1
+        bodies.append(json.loads(request.content))
+        n = calls["n"]
+        if n == 1:  # overloaded error event before anything arrived: retried
+            return httpx.Response(200, headers={"content-type": "text/event-stream"}, content=_anthropic_sse(
+                [{"type": "error", "error": {"type": "overloaded_error", "message": "Overloaded"}}]))
+        if n == 2:  # connection closes after some text and an unclosed tool_use: no tool runs, a note is added
+            return httpx.Response(200, headers={"content-type": "text/event-stream"}, content=_anthropic_sse([
+                {"type": "message_start", "message": {"usage": {"input_tokens": 7, "cache_read_input_tokens": 3}}},
+                {"type": "content_block_start", "index": 0, "content_block": {"type": "text", "text": ""}},
+                {"type": "content_block_delta", "index": 0, "delta": {"type": "text_delta", "text": "Plan: do it"}},
+                {"type": "content_block_stop", "index": 0},
+                {"type": "content_block_start", "index": 1, "content_block": {"type": "tool_use", "id": "w", "name": "write", "input": {}}},
+            ]))
+        return httpx.Response(200, json={"content": [{"type": "text", "text": "ok"}]})
+
+    # a gateway host: caching is off in "auto" mode there
+    cfg = {"api_key": "k", "protocol": "anthropic", "api_base": "https://gateway.example/v1"}
+    engine = _engine(tmp_path, cfg, handler)
+    user = ChatMessage(id="u", role="user", content="go")
+
+    async def sink(_text: str) -> None:
+        return None
+
+    reply = await engine.run_turn(
+        Session(messages=[user]), user, "build", "anthropic/claude-sonnet-4-5", _noop, _noop, _noop, on_stream_chunk=sink
+    )
+    assert calls["n"] == 2  # retried once, then the cut stream ended the turn
+    assert "Plan: do it" in reply.content and "поток прерван" in reply.content
+    assert not reply.tool_calls and not (tmp_path / "x").exists()
+    assert isinstance(bodies[0]["system"], str) and "cache_control" not in json.dumps(bodies[0])
+    from rbit.agent import RETRYABLE_STATUS
+
+    assert 529 in RETRYABLE_STATUS

@@ -49,7 +49,7 @@ from .tools import (
 MAX_PARALLEL_TOOLS = 4
 HISTORY_UNITS = 24
 TOOL_HISTORY_CHARS = 2000
-RETRYABLE_STATUS = {408, 425, 429, 500, 502, 503, 504}
+RETRYABLE_STATUS = {408, 425, 429, 500, 502, 503, 504, 529}  # 529: Anthropic "overloaded"
 #: Upper bound for a server-requested `Retry-After` wait, in seconds.
 RETRY_AFTER_CAP = 60.0
 #: Safety ceiling for history units; the real limit is the model's token window.
@@ -1917,7 +1917,13 @@ class AgentEngine:
             tokens_in, tokens_out = count_tokens(request_text), count_tokens(response_text)
         self._turn_in += tokens_in
         self._turn_out += tokens_out
-        return tokens_in + tokens_out
+        billed_in = float(tokens_in)
+        if usage and "prompt_tokens" not in usage:
+            # Anthropic prices cache reads at ~10% and cache writes at ~125% of the input rate.
+            read = int(usage.get("cache_read_input_tokens") or 0)
+            created = int(usage.get("cache_creation_input_tokens") or 0)
+            billed_in = tokens_in - read - created + 0.1 * read + 1.25 * created
+        return int(billed_in + tokens_out)
 
     async def _run_native_calls(
         self,
@@ -2124,6 +2130,8 @@ class AgentEngine:
         last = messages[-1]
         content = last.get("content")
         if isinstance(content, str):
+            if not content.strip():
+                return messages  # the API rejects empty text blocks
             blocks: list[dict[str, Any]] = [{"type": "text", "text": content}]
         elif isinstance(content, list) and content:
             blocks = [dict(b) if isinstance(b, dict) else b for b in content]
@@ -2167,10 +2175,18 @@ class AgentEngine:
                         try:
                             data = json.loads(raw)
                         except ValueError:
+                            data = None
+                        if not isinstance(data, dict):
                             return "Anthropic error: malformed JSON response", [], None, ""
                         usage = data.get("usage") if isinstance(data.get("usage"), dict) else None
                         return None, data.get("content") or [], usage, str(data.get("stop_reason") or "")
-                    return await self._read_anthropic_sse(resp, on_text)
+                    result = await self._read_anthropic_sse(resp, on_text)
+                    if result[0] and "overloaded_error" in result[0] and not last_try:
+                        delay = self._retry_delay(attempt)
+                        await on_status(f"Anthropic перегружен — повтор {attempt}/{self.retry_attempts - 1} через {delay:.1f}s...")
+                        await asyncio.sleep(delay)
+                        continue
+                    return result
             except httpx.HTTPError as exc:
                 if last_try:
                     return f"Anthropic network error: {exc}", [], None, ""
@@ -2187,8 +2203,18 @@ class AgentEngine:
         blocks: dict[int, dict[str, Any]] = {}
         partial_json: dict[int, str] = {}
         usage: dict[str, Any] = {}
+        closed: set[int] = set()
         stop_reason = ""
         text_so_far = ""
+
+        def merge_usage(extra: Any) -> None:
+            if isinstance(extra, dict):
+                for key, value in extra.items():
+                    if value is None:
+                        continue  # a null must not erase what message_start reported
+                    old = usage.get(key)
+                    usage[key] = max(old, value) if isinstance(old, (int, float)) and isinstance(value, (int, float)) else value
+
         async for line in resp.aiter_lines():
             if not line.startswith("data:"):
                 continue
@@ -2198,7 +2224,7 @@ class AgentEngine:
                 continue
             kind = event.get("type")
             if kind == "message_start":
-                usage.update((event.get("message") or {}).get("usage") or {})
+                merge_usage((event.get("message") or {}).get("usage"))
             elif kind == "content_block_start":
                 block = dict(event.get("content_block") or {})
                 if block.get("type") == "tool_use":
@@ -2219,6 +2245,7 @@ class AgentEngine:
                     partial_json[index] = partial_json.get(index, "") + str(delta.get("partial_json") or "")
             elif kind == "content_block_stop":
                 index = int(event.get("index", 0))
+                closed.add(index)
                 done_block = blocks.get(index)
                 if done_block is not None and done_block.get("type") == "tool_use":
                     raw = partial_json.pop(index, "") or "{}"
@@ -2229,13 +2256,17 @@ class AgentEngine:
                         done_block["_invalid"] = True  # cut off mid-argument: must not be executed
             elif kind == "message_delta":
                 stop_reason = str((event.get("delta") or {}).get("stop_reason") or stop_reason)
-                usage.update(event.get("usage") or {})
+                merge_usage(event.get("usage"))
             elif kind == "error":
                 err = event.get("error") or {}
-                return f"Anthropic API error ({err.get('type', 'stream')}): {_one_paragraph(str(err.get('message', ''))[:300])}", [], None, ""
-        for index in partial_json:  # the stream ended inside a tool call
-            if index in blocks:
-                blocks[index]["_invalid"] = True
+                message = f"Anthropic API error ({err.get('type', 'stream')}): {_one_paragraph(str(err.get('message', ''))[:300])}"
+                if not blocks:
+                    return message, [], None, ""
+                stop_reason = "stream_error"  # keep what already arrived; the caller adds a note
+                break
+        for index, block in blocks.items():  # a tool call the stream never closed is incomplete
+            if block.get("type") == "tool_use" and index not in closed:
+                block["_invalid"] = True
         if not stop_reason:
             stop_reason = "stream_cut"
         return None, [b for _i, b in sorted(blocks.items())], usage or None, stop_reason
@@ -2323,8 +2354,8 @@ class AgentEngine:
             "Content-Type": "application/json",
             **(cfg.get("extra_headers") or {}),
         }
-        # Old Claude 3 models stop at 4096 output tokens; everything newer writes far more.
-        max_tokens = int(cfg.get("max_tokens") or (4096 if "claude-3" in model else 8192))
+        # Claude 3 Opus/Sonnet/Haiku stop at 4096 output tokens; everything newer writes far more.
+        max_tokens = int(cfg.get("max_tokens") or (4096 if re.search(r"claude-3-(opus|sonnet|haiku)", model.lower()) else 8192))
         client_ctx = self.http_client or _http_client(120.0)
         max_steps = self._step_limit(cfg, agent_mode)
         loop_guard = _LoopGuard()
@@ -2333,7 +2364,9 @@ class AgentEngine:
         cost_per_1k = get_model_info(model_id, self.extra_models).cost_per_1k
         spent = 0.0
         step_texts: list[str] = []
-        caching = str(cfg.get("prompt_caching", "auto")).lower() != "off"
+        mode = str(cfg.get("prompt_caching", "auto")).lower()
+        # "auto": only on Anthropic's own host (gateways may reject cache_control); "on" forces it, "off" disables it.
+        caching = mode == "on" or (mode != "off" and "anthropic.com" in base)
         streaming = bool(cfg.get("stream", True)) and on_stream_chunk is not None
         if caching and tools:
             tools = [*tools[:-1], {**tools[-1], "cache_control": {"type": "ephemeral"}}]
@@ -2363,15 +2396,22 @@ class AgentEngine:
                 text_parts = [block.get("text", "") for block in blocks if block.get("type") == "text"]
                 text = "".join(text_parts)
                 invalid = [block for block in blocks if block.get("_invalid")]
-                blocks = [{k: v for k, v in block.items() if k != "_invalid"} for block in blocks if not block.get("_invalid")]
+                blocks = [
+                    {k: v for k, v in block.items() if k != "_invalid"}
+                    for block in blocks
+                    if not block.get("_invalid") and not (block.get("type") == "text" and not str(block.get("text") or "").strip())
+                ]
                 tool_calls = [block for block in blocks if block.get("type") == "tool_use"]
                 step_tokens = self._account_native(
                     usage,
                     json.dumps(payload, ensure_ascii=False),
                     json.dumps(blocks, ensure_ascii=False),
                 )
-                if (stop_reason == "max_tokens" or invalid) and not tool_calls:
-                    text += "\n\n[! ответ оборван: достигнут лимит max_tokens]"
+                if not tool_calls:
+                    if stop_reason == "max_tokens":
+                        text += "\n\n[! ответ оборван: достигнут лимит max_tokens]"
+                    elif stop_reason in ("stream_cut", "stream_error") or invalid:
+                        text += "\n\n[! поток прерван: ответ или вызов инструмента получен не полностью]"
                 if not tool_calls:
                     full = _joined(text)
                     if on_stream_chunk is not None and full:
