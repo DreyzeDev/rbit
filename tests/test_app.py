@@ -961,7 +961,9 @@ async def test_commit_command_drafts_and_confirms(tmp_path: Path) -> None:
     assert app._pending_commit == ""
     subject = git("log", "-1", "--format=%s").stdout.strip()
     assert subject == draft.splitlines()[0]
-    assert git("status", "--porcelain").stdout.strip() == ""
+    # everything is committed except rbit's own state directory, which is never staged
+    leftover = [line for line in git("status", "--porcelain").stdout.splitlines() if line.strip()]
+    assert all(".rbit" in line for line in leftover)
 
 @pytest.mark.asyncio
 async def test_gitignore_respected_by_glob_grep_and_listing(tmp_path: Path) -> None:

@@ -125,8 +125,8 @@ def _write_clipboard(text: str) -> bool:
 
 # `@path` / `@"path with spaces"` attachment references (shared by the
 # autocomplete popup and prompt submission).
-_AT_TRAILING_RE = re.compile(r'@(?:"([^"]*)|([^\s"]*))$')
-_AT_REF_RE = re.compile(r'@(?:"([^"]+)"|([^\s"]+))')
+_AT_TRAILING_RE = re.compile(r'(?<!\S)@(?:"([^"]*)|([^\s"]*))$')  # `user@example.com` is not a reference
+_AT_REF_RE = re.compile(r'(?<!\S)@(?:"([^"]+)"|([^\s"]+))')
 
 
 def trailing_at_query(text: str) -> str | None:
@@ -145,7 +145,12 @@ def format_at_ref(path: str) -> str:
 
 def parse_at_refs(text: str) -> list[str]:
     """Extracts attachment references (without the leading `@` and quotes)."""
-    return [m.group(1) or m.group(2) for m in _AT_REF_RE.finditer(text)]
+    refs: list[str] = []
+    for m in _AT_REF_RE.finditer(text):
+        ref = m.group(1) or m.group(2).rstrip(".,;:!?)]}'")  # "@src/app.py, then ..." names src/app.py
+        if ref:
+            refs.append(ref)
+    return refs
 
 
 RBIT_TUI_CSS = """
@@ -545,9 +550,14 @@ class RbitApp(App[None]):
         self.workspace = (workspace or Path.cwd()).resolve()
         self.storage = StorageManager(self.workspace)
         self.config_data = self.storage.load_config()
+        # `--model` / `--effort` are for this run only: remember what the config had, so saving settings
+        # (which happens all the time) does not make them the permanent default.
+        self._cli_overrides: dict[str, tuple[Any, Any]] = {}
         if initial_model:
+            self._cli_overrides["model"] = (initial_model, self.config_data.get("model"))
             self.config_data["model"] = initial_model
         if initial_effort:
+            self._cli_overrides["effort"] = (initial_effort, self.config_data.get("effort"))
             self.config_data["effort"] = initial_effort
 
         self.session = initial_session or Session()
@@ -572,6 +582,7 @@ class RbitApp(App[None]):
         self._sidebar_override_on_home: bool = False
         self._tool_widgets: dict[str, ToolCallCard] = {}
         self._save_timer: Timer | None = None
+        self._save_timer_session: Session | None = None  # the session whose debounced save is pending
         self._completion_timer: Timer | None = None
         self._completion_query: str | None = None
         self._last_tick: float | None = None
@@ -851,7 +862,7 @@ class RbitApp(App[None]):
         models = self.engine.persistable_provider_models()
         if models:
             self.config_data["provider_models"] = models
-            self.storage.save_config(self.config_data)
+            self._save_config()
 
     def _discover_local_models(self) -> None:
         self._discover_models()
@@ -1098,7 +1109,7 @@ class RbitApp(App[None]):
             if prefix and prefix not in self.executor.allowed_bash_prefixes:
                 self.executor.allowed_bash_prefixes.append(prefix)
                 self.config_data["allowed_bash_prefixes"] = list(self.executor.allowed_bash_prefixes)
-                self.storage.save_config(self.config_data)
+                self._save_config()
             self.notify(tr("prefix_allowed", prefix=prefix), timeout=2.5)
             return True
         return choice == "once"
@@ -1193,7 +1204,7 @@ class RbitApp(App[None]):
         else:
             cur = bool(self.config_data.get("sidebar_visible", True))
             self.config_data["sidebar_visible"] = not cur
-            self.storage.save_config(self.config_data)
+            self._save_config()
         self._sync_ui()
 
     def action_interrupt_or_close(self) -> None:
@@ -1356,7 +1367,7 @@ class RbitApp(App[None]):
             item for item in self.config_data.get("palette_recents", []) if item != act_id
         ]
         self.config_data["palette_recents"] = recents[:keep]
-        self.storage.save_config(self.config_data)
+        self._save_config()
 
     @work
     async def action_open_models(self) -> None:
@@ -1371,7 +1382,7 @@ class RbitApp(App[None]):
         )
         if chosen:
             self.config_data["model"] = chosen
-            self.storage.save_config(self.config_data)
+            self._save_config()
             self._sync_ui()
         self.query_one("#prompt-input", Input).focus()
 
@@ -1381,7 +1392,7 @@ class RbitApp(App[None]):
             self.notify("Effort must be one of: auto, low, medium, high", severity="warning")
             return
         self.config_data["effort"] = effort
-        self.storage.save_config(self.config_data)
+        self._save_config()
         self._sync_ui()
         self.notify(f"Reasoning effort: {effort}", timeout=2.0)
 
@@ -1408,7 +1419,7 @@ class RbitApp(App[None]):
         mode = normalize_permission_mode(mode)
         self.config_data["permission_mode"] = mode
         if persist:
-            self.storage.save_config(self.config_data)
+            self._save_config()
         self._sync_ui()
         self.notify(f"Permissions: {mode_label(mode)}", timeout=2.5)
 
@@ -1418,7 +1429,7 @@ class RbitApp(App[None]):
         if chosen and chosen in self.available_themes:
             self.theme = chosen
             self.config_data["theme"] = chosen
-            self.storage.save_config(self.config_data)
+            self._save_config()
             self._sync_ui()
         self.query_one("#prompt-input", Input).focus()
 
@@ -1501,7 +1512,7 @@ class RbitApp(App[None]):
         if res is not None:
             self.config_data["api_base"] = res["api_base"]
             self.config_data["api_key"] = res["api_key"]
-            self.storage.save_config(self.config_data)
+            self._save_config()
             if self.config_data["api_key"]:
                 ok, message, models = await self.engine.fetch_provider_models(
                     self.config_data["api_base"], self.config_data["api_key"], timeout=15.0
@@ -1712,7 +1723,16 @@ class RbitApp(App[None]):
         scroll.mount(Static(text, classes="system-notice", markup=markup))
         self._smart_scroll_end()
 
+    def _budget_allows_background_calls(self) -> bool:
+        """Titles, memory and compaction are paid LLM calls too: they stop when the budget is spent."""
+        try:
+            return bool(self.budget.check(self.config_data.get("model", ""))[0])
+        except Exception:  # noqa: BLE001 - never let accounting break the UI
+            return True
+
     async def _auto_title(self, session: Session, first_user_text: str) -> None:
+        if not self._budget_allows_background_calls():
+            return
         derived = " ".join(first_user_text.split())[:40] or "New Session"
         title = await self.engine.generate_title(first_user_text) or derived
         if session.title not in ("New Session", "Новая сессия") and session.title != self._provisional_titles.get(session.id):
@@ -1723,6 +1743,8 @@ class RbitApp(App[None]):
         self._sync_ui()
 
     async def _auto_memory(self, session: Session) -> None:
+        if not self._budget_allows_background_calls():
+            return
         """Extracts durable facts from the last exchange into .rbit/memory.md."""
         try:
             last_user = next(
@@ -1833,7 +1855,7 @@ class RbitApp(App[None]):
         if meta.get("mode") in ("build", "plan"):
             self.agent_mode = meta["mode"]
         attach_refs = " ".join(
-            f"@{a.strip()}" for a in meta.get("attach", "").split(",") if a.strip()
+            format_at_ref(a.strip()) for a in meta.get("attach", "").split(",") if a.strip()
         )
         if attach_refs:
             prompt = f"{prompt}\n\n{attach_refs}"
@@ -1855,7 +1877,7 @@ class RbitApp(App[None]):
     def _resize_sidebar(self, delta: int) -> None:
         self._sidebar_width = max(24, min(60, self._sidebar_width + delta))
         self.config_data["sidebar_width"] = self._sidebar_width
-        self.storage.save_config(self.config_data)
+        self._save_config()
         self._update_layout_mode()
 
     def _cmd_mcp(self, arg: str) -> None:
@@ -1879,19 +1901,40 @@ class RbitApp(App[None]):
                 legacy.pop(name, None)
                 self.config_data["mcp"] = configs
                 self.config_data["mcp_servers"] = legacy
-                self.storage.save_config(self.config_data)
+                self._save_config()
                 self.notify(f"MCP server removed: {name}", timeout=2.0)
                 self._reload_mcp()
                 return
             rest = parts[2:]
-            if rest and rest[0] in ("--url", "-u"):
-                url = rest[1] if len(rest) > 1 else ""
+            if rest and rest[0] in ("--url", "-u", "--header", "-H"):
+                import shlex
+
+                try:  # quotes keep `-H "Authorization: Bearer x"` together
+                    tokens = shlex.split(arg.split(None, 2)[2]) if len(arg.split(None, 2)) > 2 else []
+                except ValueError:
+                    tokens = list(rest)
+                url = ""
+                headers: dict[str, str] = {}
+                index = 0
+                while index < len(tokens):
+                    token = tokens[index]
+                    if token in ("--url", "-u") and index + 1 < len(tokens):
+                        url = tokens[index + 1]
+                        index += 2
+                    elif token in ("--header", "-H") and index + 1 < len(tokens):
+                        key, _sep, value = tokens[index + 1].partition(":")
+                        if key.strip() and _sep:
+                            headers[key.strip()] = value.strip()
+                        index += 2
+                    elif not url and token.lower().startswith(("http://", "https://")):
+                        url = token
+                        index += 1
+                    else:
+                        index += 1
                 if not url:
                     self.notify(tr("usage_mcp_url"), severity="warning")
                     return
-                configs[name] = {"type": "remote", "url": url}
-            elif rest and rest[0] in ("--header", "-H") and len(rest) > 1:
-                configs[name] = {"type": "remote", "url": rest[1], "headers": {}}
+                configs[name] = {"type": "remote", "url": url, **({"headers": headers} if headers else {})}
             else:
                 command = " ".join(rest).strip()
                 if not command:
@@ -1899,7 +1942,7 @@ class RbitApp(App[None]):
                     return
                 configs[name] = {"type": "local", "command": command}
             self.config_data["mcp"] = configs
-            self.storage.save_config(self.config_data)
+            self._save_config()
             self.notify(tr("mcp_added", name=name), timeout=2.0)
             self._reload_mcp()
             return
@@ -1934,7 +1977,7 @@ class RbitApp(App[None]):
         lines.append("[#808080]/mcp add <name> <command…> · /mcp add <name> --url <url> · /mcp reload[/]")
         self._post_notice("\n".join(lines), markup=True)
 
-    @work(exclusive=True)
+    @work(exclusive=True, group="rbit-mcp-reload")
     async def _reload_mcp(self) -> None:
         await self.mcp.close()
         self.mcp = MCPManager.from_config(self.config_data, self.workspace)
@@ -1968,6 +2011,9 @@ class RbitApp(App[None]):
         self.notify("No assistant message to pin.", severity="warning")
 
     def _cmd_undo_turn(self) -> None:
+        if self.is_busy:
+            self.notify(tr("agent_busy"), severity="warning")
+            return
         mark = getattr(self, "_turn_undo_mark", 0)
         total = max(0, len(self.executor.undo_stack) - mark)
         n = self.executor.undo_to_count(mark)
@@ -2253,6 +2299,18 @@ class RbitApp(App[None]):
                 self.notify(f"{label} failed: {exc}", severity="error", timeout=5.0)
             except Exception:
                 pass
+
+    def _save_config(self) -> None:
+        """Saves the settings, minus the one-run CLI overrides the user did not change in the UI."""
+        to_save = dict(self.config_data)
+        for key, (override, original) in list(self._cli_overrides.items()):
+            if self.config_data.get(key) != override:
+                del self._cli_overrides[key]  # the user picked something else: that choice is theirs to keep
+            elif original is None:
+                to_save.pop(key, None)
+            else:
+                to_save[key] = original
+        self.storage.save_config(to_save)
 
     def _release_busy(self) -> bool:
         """Called by a finishing busy worker: marks the app idle unless a NEWER job has taken over (Esc
@@ -2547,13 +2605,24 @@ class RbitApp(App[None]):
 
     def _schedule_save_session(self, delay: float = 1.2) -> None:
         """Debounces session writes so streaming chunks do not rewrite disk constantly."""
+        session = self.session
+        pending = self._save_timer_session
         if self._save_timer is not None:
             self._save_timer.stop()
-        self._save_timer = self.set_timer(max(0.01, delay), self._flush_save_session)
+            if pending is not None and pending is not session:
+                # another session's last changes were waiting: write them now, never drop them
+                try:
+                    self.storage.save_session(pending)
+                except Exception:  # noqa: BLE001 - best effort; the normal path logs failures
+                    log_exc = logging.getLogger("rbit.app")
+                    log_exc.warning("could not save session %s", getattr(pending, "id", "?"), exc_info=True)
+        self._save_timer_session = session
+        self._save_timer = self.set_timer(max(0.01, delay), lambda: self._flush_save_session(session))
 
-    def _flush_save_session(self) -> None:
+    def _flush_save_session(self, session: Session | None = None) -> None:
         self._save_timer = None
-        self._write_session_bg(self.session)
+        self._save_timer_session = None
+        self._write_session_bg(session if session is not None else self.session)
 
     @work(thread=True, exclusive=True, group="save-session")
     def _write_session_bg(self, session: Session) -> None:
@@ -2911,6 +2980,9 @@ class RbitApp(App[None]):
         self._post_notice(report)
 
     def _cmd_undo(self) -> None:
+        if self.is_busy:  # reverting files under a running agent breaks its next edit
+            self.notify(tr("agent_busy"), severity="warning")
+            return
         msg = self.executor.undo_last()
         self.storage.save_session(self.session)
         if self._is_home_state:
@@ -2920,6 +2992,9 @@ class RbitApp(App[None]):
         self._sync_ui()
 
     def _cmd_redo(self) -> None:
+        if self.is_busy:
+            self.notify(tr("agent_busy"), severity="warning")
+            return
         msg = self.executor.redo_last()
         self.storage.save_session(self.session)
         if self._is_home_state:
@@ -3018,6 +3093,11 @@ class RbitApp(App[None]):
             self.notify(tr("nothing_retry"), severity="warning")
             return
         user_msg = msgs[idx]
+        allowed, budget_msg = self.budget.check(self.config_data.get("model", ""))
+        if not allowed:  # a retry is a paid turn like any other
+            self.notify(budget_msg, severity="error", timeout=8.0)
+            self._post_notice(f"Budget guard blocked this turn. {budget_msg}")
+            return
         self.session.messages = msgs[: idx + 1]
         self.storage.save_session(self.session)
         self._rebuild_chat_view()
@@ -3073,7 +3153,7 @@ class RbitApp(App[None]):
             return
         self._draft_commit()
 
-    @work(exclusive=True)
+    @work(exclusive=True, group="rbit-commit")
     async def _draft_commit(self) -> None:
         status = await self.engine._run_git("status", "--short")
         unstaged_stat = await self.engine._run_git("diff", "--stat")
@@ -3098,12 +3178,12 @@ class RbitApp(App[None]):
         )
         self._sync_ui()
 
-    @work(exclusive=True)
+    @work(exclusive=True, group="rbit-commit")
     async def _run_commit_apply(self) -> None:
         message = self._pending_commit
         if not message:
             return
-        code, out = await self.engine._run_git_full("add", "-A")
+        code, out = await self.engine._run_git_full("add", "-A", "--", ".", ":(exclude).rbit")  # never commit rbit's own state (config, sessions)
         if code != 0:
             self._post_notice(f"git add failed:\n```text\n{out[:500]}\n```")
             return

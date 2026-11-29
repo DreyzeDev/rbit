@@ -2522,3 +2522,12 @@ def test_synthesized_files_are_valid_for_more_formats() -> None:
     assert make("Dockerfile", "base").startswith("# ")
     assert make("data.csv", "rows") == ""
     assert "*/" not in make("s.css", "evil */ body{}").rstrip()[:-2]
+
+
+def test_at_references_ignore_emails_and_trailing_punctuation_and_quote_spaces() -> None:
+    from rbit.app import format_at_ref, parse_at_refs, trailing_at_query
+
+    assert parse_at_refs("review @rbit/app.py, then fix it. also @docs/x.md.") == ["rbit/app.py", "docs/x.md"]
+    assert parse_at_refs("mail me at user@example.com") == []
+    assert trailing_at_query("write to user@exam") is None and trailing_at_query("see @src/ap") == "src/ap"
+    assert parse_at_refs(format_at_ref("docs/My Notes.md")) == ["docs/My Notes.md"]
