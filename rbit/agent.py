@@ -2083,18 +2083,22 @@ class AgentEngine:
         finish = ""
         blocked = ""
         for chunk in chunks:
+            if not isinstance(chunk, dict):
+                continue
             if isinstance(chunk.get("usageMetadata"), dict):
                 meta = chunk["usageMetadata"]
             feedback = chunk.get("promptFeedback")
             if isinstance(feedback, dict) and feedback.get("blockReason"):
                 blocked = str(feedback["blockReason"])
-            candidates = chunk.get("candidates") or []
-            candidate = candidates[0] if candidates and isinstance(candidates[0], dict) else {}
+            candidates = chunk.get("candidates")
+            candidate = candidates[0] if isinstance(candidates, list) and candidates and isinstance(candidates[0], dict) else {}
             if candidate.get("finishReason"):
                 finish = str(candidate["finishReason"])
                 if finish not in ("STOP", "MAX_TOKENS", "STREAM_ERROR"):
                     blocked = blocked or finish
-            for part in (candidate.get("content") or {}).get("parts") or []:
+            content = candidate.get("content")
+            raw_parts = content.get("parts") if isinstance(content, dict) else None
+            for part in raw_parts if isinstance(raw_parts, list) else []:
                 if not isinstance(part, dict):
                     continue
                 if part.get("thought"):
@@ -2212,7 +2216,7 @@ class AgentEngine:
                 if error is not None:
                     return _joined(error)
                 text = "".join(str(part.get("text", "")) for part in parts if "text" in part)
-                calls = [part["functionCall"] for part in parts if "functionCall" in part]
+                calls = [part["functionCall"] for part in parts if isinstance(part.get("functionCall"), dict)]
                 usage = (
                     {
                         "prompt_tokens": meta.get("promptTokenCount") or 0,
@@ -2336,7 +2340,9 @@ class AgentEngine:
                         if not isinstance(data, dict):
                             return "Anthropic error: malformed JSON response", [], None, ""
                         usage = data.get("usage") if isinstance(data.get("usage"), dict) else None
-                        return None, data.get("content") or [], usage, str(data.get("stop_reason") or "")
+                        content = data.get("content")
+                        blocks_in = [b for b in content if isinstance(b, dict)] if isinstance(content, list) else []
+                        return None, blocks_in, usage, str(data.get("stop_reason") or "")
                     result = await self._read_anthropic_sse(resp, on_text)
                     if result[0] and "overloaded_error" in result[0] and not last_try:
                         delay = self._retry_delay(attempt)
@@ -2380,48 +2386,53 @@ class AgentEngine:
                     event = json.loads(line[5:].strip())
                 except ValueError:
                     continue
-                kind = event.get("type")
-                if kind == "message_start":
-                    merge_usage((event.get("message") or {}).get("usage"))
-                elif kind == "content_block_start":
-                    block = dict(event.get("content_block") or {})
-                    if block.get("type") == "tool_use":
-                        block["input"] = {}
-                    elif block.get("type") == "text":
-                        block["text"] = block.get("text") or ""
-                    blocks[int(event.get("index", len(blocks)))] = block
-                elif kind == "content_block_delta":
-                    index = int(event.get("index", 0))
-                    delta = event.get("delta") or {}
-                    block = blocks.setdefault(index, {"type": "text", "text": ""})
-                    if delta.get("type") == "text_delta":
-                        block["text"] = block.get("text", "") + str(delta.get("text") or "")
-                        text_so_far = "".join(str(b.get("text", "")) for _i, b in sorted(blocks.items()) if b.get("type") == "text")
-                        if on_text is not None:
-                            await on_text(text_so_far)
-                    elif delta.get("type") == "input_json_delta":
-                        partial_json[index] = partial_json.get(index, "") + str(delta.get("partial_json") or "")
-                elif kind == "content_block_stop":
-                    index = int(event.get("index", 0))
-                    closed.add(index)
-                    done_block = blocks.get(index)
-                    if done_block is not None and done_block.get("type") == "tool_use":
-                        raw = partial_json.pop(index, "") or "{}"
-                        try:
-                            parsed = json.loads(raw)
-                            done_block["input"] = parsed if isinstance(parsed, dict) else {}
-                        except ValueError:
-                            done_block["_invalid"] = True  # cut off mid-argument: must not be executed
-                elif kind == "message_delta":
-                    stop_reason = str((event.get("delta") or {}).get("stop_reason") or stop_reason)
-                    merge_usage(event.get("usage"))
-                elif kind == "error":
-                    err = event.get("error") or {}
-                    message = f"Anthropic API error ({err.get('type', 'stream')}): {_one_paragraph(str(err.get('message', ''))[:300])}"
-                    if not blocks:
-                        return message, [], None, ""
-                    stop_reason = "stream_error"  # keep what already arrived; the caller adds a note
-                    break
+                if not isinstance(event, dict):
+                    continue  # `data: null`, a bare number or a list is not an event
+                try:
+                    kind = event.get("type")
+                    if kind == "message_start":
+                        merge_usage((event.get("message") or {}).get("usage"))
+                    elif kind == "content_block_start":
+                        block = dict(event.get("content_block") or {})
+                        if block.get("type") == "tool_use":
+                            block["input"] = {}
+                        elif block.get("type") == "text":
+                            block["text"] = block.get("text") or ""
+                        blocks[int(event.get("index", len(blocks)))] = block
+                    elif kind == "content_block_delta":
+                        index = int(event.get("index", 0))
+                        delta = event.get("delta") or {}
+                        block = blocks.setdefault(index, {"type": "text", "text": ""})
+                        if delta.get("type") == "text_delta":
+                            block["text"] = block.get("text", "") + str(delta.get("text") or "")
+                            text_so_far = "".join(str(b.get("text", "")) for _i, b in sorted(blocks.items()) if b.get("type") == "text")
+                            if on_text is not None:
+                                await on_text(text_so_far)
+                        elif delta.get("type") == "input_json_delta":
+                            partial_json[index] = partial_json.get(index, "") + str(delta.get("partial_json") or "")
+                    elif kind == "content_block_stop":
+                        index = int(event.get("index", 0))
+                        closed.add(index)
+                        done_block = blocks.get(index)
+                        if done_block is not None and done_block.get("type") == "tool_use":
+                            raw = partial_json.pop(index, "") or "{}"
+                            try:
+                                parsed = json.loads(raw)
+                                done_block["input"] = parsed if isinstance(parsed, dict) else {}
+                            except ValueError:
+                                done_block["_invalid"] = True  # cut off mid-argument: must not be executed
+                    elif kind == "message_delta":
+                        stop_reason = str((event.get("delta") or {}).get("stop_reason") or stop_reason)
+                        merge_usage(event.get("usage"))
+                    elif kind == "error":
+                        err = event.get("error") or {}
+                        message = f"Anthropic API error ({err.get('type', 'stream')}): {_one_paragraph(str(err.get('message', ''))[:300])}"
+                        if not blocks:
+                            return message, [], None, ""
+                        stop_reason = "stream_error"  # keep what already arrived; the caller adds a note
+                        break
+                except (AttributeError, TypeError, ValueError, KeyError, IndexError):
+                    continue  # a malformed event is skipped, never fatal
         except httpx.HTTPError:
             if not blocks:
                 raise  # nothing arrived yet: the caller may retry

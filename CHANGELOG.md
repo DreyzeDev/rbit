@@ -33,6 +33,7 @@ Everything listed under "Fixed" and "Changed" of 1.7.0 below that was added afte
 - Pre-write secret guard: `write`/`edit`/`multi_edit` refuse content holding a real credential (private key block, AWS key id, GitHub/Anthropic/Slack token) unless the target is a credential file such as `.env` or `allow_secret_writes: true` (JSON content and `apply_patch` are scanned too, the AWS example key is ignored, a block is audited, an untrusted project config cannot disable the guard). The release workflow uses `scripts/check_versions.py` for the tag check. The loop guard has absolute caps (12 identical calls in a row, 14 of 16) so a timestamp in the output cannot defeat it.
 - Secret guard: an AWS example key can no longer hide a real credential after it, patches that only touch credential files (`.env`) are allowed, `allow_secret_writes` must be the boolean `true` (and is validated).
 - CI measures coverage on one job (`pytest-cov`, XML artifact and a table of the least-covered modules in the job summary).
+- Property-based tests (`hypothesis`) for parsers and sanitisers; they found that a malformed event in an Anthropic or Gemini stream (`data: null`, wrong field types) crashed the turn — such events are skipped now.
 - Subagent calls are checked against the daily / per-model budget; the context-overflow notice follows `locale`.
 - Scheduled (unattended) runs keep a 200-step cap unless `max_steps` is configured.
 - ACP reports `max_tokens`, `max_turn_requests` (step limit) and `refusal` (native provider errors) stop reasons.
