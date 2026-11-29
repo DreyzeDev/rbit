@@ -2728,3 +2728,14 @@ def test_versions_script_reports_agreement_and_mismatch(monkeypatch: pytest.Monk
     spec.loader.exec_module(module)
     assert module.main(["x"]) == 0
     assert module.main(["x", "v0.0.1"]) == 1  # a tag that is not the package version
+
+
+def test_config_validation_reports_wrong_types_and_choices_only() -> None:
+    from rbit.configcheck import validate_config
+
+    assert validate_config({"model": "x/y", "max_steps": 0, "stream": True, "shell_sandbox": "auto", "plugin_key": {"any": 1}}) == []
+    problems = validate_config({"max_steps": "50", "stream": "yes", "shell_sandbox": "maybe", "max_tokens": 0, "auto_compact_at": 5, "max_cost_usd": -1, "mcp": []})
+    text = "\n".join(problems)
+    for key in ("max_steps", "stream", "shell_sandbox", "max_tokens", "auto_compact_at", "max_cost_usd", "mcp"):
+        assert f"`{key}`" in text, key
+    assert validate_config({"max_steps": True})  # a bool is not an int here

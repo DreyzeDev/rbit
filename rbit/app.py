@@ -693,6 +693,11 @@ class RbitApp(App[None]):
         untrusted = self.storage.untrusted_notice()
         if untrusted:
             self.notify(untrusted, title="Project config", severity="warning", timeout=12.0)
+        from .configcheck import validate_config
+
+        bad = validate_config(self.config_data)
+        if bad:  # wrong types/choices would otherwise be silently ignored
+            self.notify(bad[0] + (f" (+{len(bad) - 1} more: `rbit doctor`)" if len(bad) > 1 else ""), title="Config", severity="warning", timeout=10.0)
         self._maybe_show_doctor_hint()
         # Config-driven keybindings: {"bindings": {"open_models": "ctrl+shift+m"}}. Textual has
         # already collected BINDINGS by now, so rebind in the live map: drop the action's default

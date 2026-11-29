@@ -693,6 +693,16 @@ async def _run_doctor(workspace: Path, *, fix_shim: bool = False) -> int:
     tbl.add_column("Details", style="#808080")
 
     tbl.add_row("Python Runtime", "OK", f"{sys.version.split()[0]} ({platform.system()} {platform.release()})")
+    from .configcheck import validate_config
+
+    config_problems = validate_config(cfg)
+    tbl.add_row(
+        "Config values",
+        "WARN" if config_problems else "OK",
+        markup_escape("; ".join(config_problems[:4]) + (f" (+{len(config_problems) - 4} more)" if len(config_problems) > 4 else ""))
+        if config_problems
+        else "all checked settings have valid types and choices",
+    )
     tbl.add_row("Workspace", "OK", str(workspace))
     tbl.add_row("Git Repository", "OK" if branch else "NONE", branch or "Not inside a Git repository (Checkpoints still active)")
     tbl.add_row("Default Model", "OK", str(cfg.get("model")))
