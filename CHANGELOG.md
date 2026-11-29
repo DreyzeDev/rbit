@@ -27,6 +27,10 @@ All notable changes to rbit are documented here. The format follows
   workspace is a symlink.
 - `rbit mobile` states that the connection is plain HTTP.
 
+### Changed
+
+- No colour emoji in the terminal UI: the pin, memory, test-gate and warning icons (`📌 🧠 🧪 ⚠`) are plain text now (`pinned`, `!`); the engine's "reply cut off" notes use `[!` instead of `[⚠` (sessions saved with the old form are still recognised). Remaining symbols (`✓ ✗ ✕ ✱`) are monochrome text glyphs.
+
 ### Fixed
 
 - Bug hunt, round 14 (`agent.py` leftovers): a provider error or the cost limit in a later step dropped everything the model said in earlier steps (now kept after the notice); a reply cut off by `max_tokens` without tool calls looked complete; light/heavy `model_routing` ids kept `#variant` / `opencode-go/` verbatim; files the smart-local agent writes escape the prompt (a `"""` or backslash broke Python files, HTML was injectable) and the generated calculator rejects `**`; a failed subagent (API/network error) was reported as a successful tool call. Follow-ups: every subagent error prefix is recognised, native error notices survive blank lines in the provider body, a routed model no longer inherits the original `#variant`, reasoning-only and stream-aborted replies are flagged as cut short, `image_generate` explains a withheld key, generated `.md` collapses the prompt to one line. Reviewed again: the native notice is the final paragraph again (the loops collapse blank lines in the provider body), so a reply that merely quotes `Gemini API error (429)` is not a failure; the recovered-stream marker no longer marks a finished turn as incomplete.

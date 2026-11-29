@@ -1964,7 +1964,7 @@ class RbitApp(App[None]):
                 msg.pinned = not msg.pinned
                 self.storage.save_session(self.session)
                 self._rebuild_chat_view()
-                self.notify("📌 Pinned." if msg.pinned else "Unpinned.", timeout=1.5)
+                self.notify("Pinned." if msg.pinned else "Unpinned.", timeout=1.5)
                 return
         self.notify("No assistant message to pin.", severity="warning")
 
@@ -2343,7 +2343,7 @@ class RbitApp(App[None]):
             if any(rel.endswith(code_exts) for rel in mutated):
                 test_cmd = detect_test_command(self.workspace)
                 if test_cmd:
-                    self.notify(f"🧪 Test gate: {test_cmd}", timeout=2.5)
+                    self.notify(f"Test gate: {test_cmd}", timeout=2.5)
                     res = await self.executor.execute("bash", {"command": test_cmd, "timeout": 300})
                     if not res.ok:
                         tail = "\n".join(res.output.splitlines()[-25:])
@@ -2351,7 +2351,7 @@ class RbitApp(App[None]):
         if not problems:
             return None
         self._post_notice(
-            "⚠ Self-check: проблемы в изменённых файлах — запускаю авто-фикс (1 круг):\n\n"
+            "! Self-check: проблемы в изменённых файлах — запускаю авто-фикс (1 круг):\n\n"
             + "\n\n".join(problems)
         )
         return ChatMessage(
@@ -3405,7 +3405,7 @@ class RbitApp(App[None]):
                     if len(session.messages) <= 8 or not self._is_context_overflow_error(exc):
                         raise
                     compact_retried = True
-                    self._post_notice("⚠ Контекст переполнен — компакция и один повтор…")
+                    self._post_notice("! Контекст переполнен — компакция и один повтор…")
                     older = list(session.messages[:-2])
                     if not older:
                         raise

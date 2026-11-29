@@ -291,7 +291,10 @@ _CUT_SHORT_PREFIXES = (
     "Достигнут лимит", "Gemini turn stopped", "Anthropic turn stopped",
 )
 #: ... and notes appended AFTER the model's own text.
-_CUT_SHORT_MARKERS = ("[Loop guard]", "[Max steps]", "[⚠ ответ оборван", "[⚠ поток прерван")
+_CUT_SHORT_MARKERS = (
+    "[Loop guard]", "[Max steps]", "[! ответ оборван", "[! поток прерван",
+    "[⚠ ответ оборван", "[⚠ поток прерван",  # the same notes in sessions saved by older versions
+)
 #: The native Gemini / Anthropic loops append their notice (as its own last paragraph) after the text of
 #: earlier steps. Only that paragraph counts: a reply that merely quotes such an error is a normal answer.
 _NATIVE_NOTICE_RE = re.compile(
@@ -2425,7 +2428,7 @@ class AgentEngine:
                         return (
                             True,
                             "".join(full_text)
-                            + f"\n\n[⚠ поток прерван ошибкой провайдера: {stream_error[:200]}]",
+                            + f"\n\n[! поток прерван ошибкой провайдера: {stream_error[:200]}]",
                             [],
                         )
                     return (
@@ -2447,17 +2450,17 @@ class AgentEngine:
                         entry["length_truncated"] = True
                 text = "".join(full_text)
                 if finish_reason == "length" and not ordered_tcs and text.strip():
-                    text += "\n\n[⚠ ответ оборван: достигнут лимит max_tokens]"
+                    text += "\n\n[! ответ оборван: достигнут лимит max_tokens]"
                 if not text and not ordered_tcs:
                     text = "".join(reasoning_text)
                     if finish_reason == "length" and text.strip():
-                        text += "\n\n[⚠ ответ оборван: достигнут лимит max_tokens]"
+                        text += "\n\n[! ответ оборван: достигнут лимит max_tokens]"
                 if (
                     not finish_reason
                     and not saw_done
                     and any(self._tool_args_invalid(tc["function"]["arguments"]) for tc in ordered_tcs)
                 ):
-                    text += "\n\n[⚠ поток оборван до завершения: часть вызовов инструментов неполная]"
+                    text += "\n\n[! поток оборван до завершения: часть вызовов инструментов неполная]"
                 self._step_usage = usage_chunk
                 return True, text, ordered_tcs
             except httpx.HTTPError as exc:
@@ -2473,7 +2476,7 @@ class AgentEngine:
                     # Broken stream after partial output: hand back what arrived, marked.
                     # Calls with incomplete JSON arguments are rejected by the dispatcher.
                     partial = "".join(full_text)
-                    note = f"[⚠ ответ оборван: {type(exc).__name__}]"
+                    note = f"[! ответ оборван: {type(exc).__name__}]"
                     return (
                         True,
                         (partial + "\n\n" + note) if partial else note,
@@ -2573,7 +2576,7 @@ class AgentEngine:
             content = choice.get("content") or ""
             tool_calls = choice.get("tool_calls") or []
             if choices[0].get("finish_reason") == "length" and not tool_calls and str(content).strip():
-                content = f"{content}\n\n[⚠ ответ оборван: достигнут лимит max_tokens]"
+                content = f"{content}\n\n[! ответ оборван: достигнут лимит max_tokens]"
             self._step_usage = data.get("usage") if isinstance(data.get("usage"), dict) else None
             for tc in tool_calls:
                 if isinstance(tc, dict) and not tc.get("id"):

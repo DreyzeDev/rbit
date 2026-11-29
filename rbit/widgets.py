@@ -799,7 +799,7 @@ class AssistantMessageCard(Vertical):
             suffix = ""
         meta.append(f"{self.msg.agent.capitalize()} · {info.name}{suffix}", style="#808080")
         if self.msg.pinned:
-            meta.append(" 📌", style="#f5a742")
+            meta.append(" pinned", style="#f5a742")
         if self.msg.tokens and info.cost_per_1k:
             meta.append(f" · ${self.msg.tokens / 1000 * info.cost_per_1k:.4f}", style="#808080")
         if self.msg.interrupted:

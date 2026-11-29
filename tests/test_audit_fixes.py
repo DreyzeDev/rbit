@@ -2176,4 +2176,4 @@ def test_native_notice_is_the_final_paragraph_and_quoted_errors_are_not_failures
     assert AgentEngine._is_failover_error(f"Looked at a.py.\n\nGemini API error (429): {body}")
     quoted = "Here is what happens:\n\nGemini API error (429) is returned when quota is exhausted.\n\nTo fix it, wait."
     assert not AgentEngine._is_failover_error(quoted) and not _reply_was_cut_short(quoted)
-    assert not _reply_was_cut_short("Step text [⚠ поток оборван до завершения: часть вызовов неполная]")
+    assert not _reply_was_cut_short("Step text [! поток оборван до завершения: часть вызовов неполная]")
