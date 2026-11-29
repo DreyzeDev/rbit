@@ -56,6 +56,21 @@ def _as_float(value: Any) -> float:
     return number if number == number and abs(number) != float("inf") else 0.0
 
 
+def _as_bool(value: Any) -> bool:
+    if isinstance(value, str):
+        return value.strip().lower() not in ("", "0", "false", "no", "off", "none")
+    return bool(value)
+
+
+def infer_priced(cost_per_1k: float, provider: str = "", api_base: str = "") -> bool:
+    """Whether a listed model's price is a known fact: a positive price, or a local model (Ollama, a localhost
+    endpoint), which costs nothing. Anything else with no price is unknown."""
+    if cost_per_1k > 0:
+        return True
+    local_base = any(host in (api_base or "").lower() for host in ("localhost", "127.0.0.1", "[::1]"))
+    return "ollama" in provider.lower() or local_base
+
+
 @dataclass
 class TodoItem:
     id: str
@@ -290,7 +305,7 @@ class ModelInfo:
         cost = _as_float(data.get("cost_per_1k"))
         # A model with no price is unpriced (no cost may be invented, strict budgets refuse it) unless it is
         # local (Ollama) or the entry says `"priced": true` — a deliberately free model.
-        priced = bool(data["priced"]) if "priced" in data else (cost > 0 or "ollama" in provider.lower())
+        priced = _as_bool(data["priced"]) if "priced" in data else infer_priced(cost, provider)
         return cls(
             id=str(data.get("id", "")),
             name=str(data.get("name") or data.get("id", "")),

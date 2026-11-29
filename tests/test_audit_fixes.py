@@ -2654,3 +2654,12 @@ def test_discovered_models_without_a_price_are_unpriced_and_price_overrides_fix_
     # a positive catalog price is corrected by the override; a free model is never charged
     assert estimate_cost({"input": 1000}, 0.003, {"price_overrides": {"per_1k": 0.01}}, known_price=True) == (0.01, True)
     assert estimate_cost({"input": 1000}, 0.0, {"price_overrides": {"per_1k": 0.01}}, known_price=True) == (0.0, True)
+
+
+def test_priced_inference_covers_local_endpoints_and_string_flags() -> None:
+    from rbit.models import ModelInfo, infer_priced
+
+    assert infer_priced(0.0, "Custom", "http://localhost:11434/v1") and infer_priced(0.0, "Ollama")
+    assert not infer_priced(0.0, "Acme", "https://api.acme.ai/v1") and infer_priced(0.001, "Acme")
+    assert not ModelInfo.from_dict({"id": "a", "provider": "x", "priced": "false"}).priced
+    assert ModelInfo.from_dict({"id": "a", "provider": "x", "priced": "true"}).priced

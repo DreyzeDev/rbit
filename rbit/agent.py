@@ -28,6 +28,7 @@ from .models import (
     ToolCallRecord,
     count_tokens,
     get_model_info,
+    infer_priced,
     short_id,
 )
 from .router import apply_live_route, failover_candidates, role_models, router_enabled
@@ -848,7 +849,7 @@ class AgentEngine:
                     provider=provider,
                     context_window=context_window,
                     cost_per_1k=cost_per_1k,
-                    priced=cost_per_1k > 0,  # the provider listed no price: unknown, not free
+                    priced=infer_priced(cost_per_1k, provider, base),  # no price listed: unknown, unless the model is local
                 )
             )
         count = len(models)

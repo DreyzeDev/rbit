@@ -346,10 +346,16 @@ class StorageManager:
             return  # load_config() runs constantly: one backup per version of the corrupt file, not one per call
         bak = self.config_path.with_name(self.config_path.name + ".bak")
         try:
-            existing = [p for p in self.config_path.parent.glob(self.config_path.name + "*.bak") if p.is_file()]
-            if digest and any(hashlib.sha256(p.read_bytes()).hexdigest() == digest for p in existing):
+            def same_bytes(path: Path) -> bool:
+                try:
+                    return path.is_file() and hashlib.sha256(path.read_bytes()).hexdigest() == digest
+                except OSError:
+                    return False  # an unreadable stale .bak must not stop the real backup
+
+            if digest and any(same_bytes(p) for p in self.config_path.parent.glob(self.config_path.name + "*.bak")):
                 self._backed_up_configs.add(digest)  # an earlier run already kept these exact bytes
                 self.config_warning = f"config.json is unreadable ({exc}); original already kept as a .bak file, using defaults."
+                log.warning(self.config_warning)
                 return
             if bak.exists():
                 bak = self.config_path.with_name(f"{self.config_path.name}.{int(time.time())}.bak")
@@ -1024,7 +1030,10 @@ class StorageManager:
                         tmp.write_bytes(data)
                         os.replace(tmp, target)
                     else:
-                        os.utime(target)  # reused: refresh its age so another rbit's cleanup leaves it alone
+                        try:
+                            os.utime(target)  # reused: refresh its age so another rbit's cleanup leaves it alone
+                        except OSError:
+                            target.write_bytes(data)  # it vanished (or is not ours to touch): store it again
                     names[rel] = digest
                 # the sidecar (small) lets pruning find what a checkpoint holds without parsing its JSON
                 self._atomic_write_json(

@@ -5483,6 +5483,7 @@ def _run_serve(
                         "provider": m.provider,
                         "context_window": m.context_window,
                         "cost_per_1k": m.cost_per_1k,
+                        "priced": m.priced,
                     }
                     for m in pool
                 ]
@@ -5498,6 +5499,7 @@ def _run_serve(
                                     "provider": m.provider,
                                     "context_window": m.context_window,
                                     "cost_per_1k": m.cost_per_1k,
+                                    "priced": m.priced,
                                 }
                             )
                             seen.add(m.id)
