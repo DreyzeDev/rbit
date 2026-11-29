@@ -467,6 +467,14 @@ class BudgetGuard:
             return True, f"Token warning: {status.tokens:,}/{status.limit_tokens:,} used today."
         return True, ""
 
+    def has_cap(self, model: str = "") -> bool:
+        """True when a daily or per-model money cap is configured (an unpriced call cannot be checked against it)."""
+        try:
+            status = self.ledger.status(self.config, model=model)
+            return status.limit_usd > 0 or status.model_limit_usd > 0
+        except Exception:  # noqa: BLE001
+            return False
+
     def unpriced_decision(self, model: str) -> tuple[bool, str]:
         """Blueprint: in strict mode an unpriced call must not be sent silently."""
         if self.mode != "strict":

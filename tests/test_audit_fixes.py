@@ -2629,3 +2629,14 @@ def test_sqlite_backend_works_in_a_fresh_workspace(tmp_path: Path) -> None:
     session = Session(id="s1", title="t")
     storage.save_session(session)
     assert [s.id for s in storage.list_sessions()] == ["s1"]
+
+
+def test_strict_budget_refuses_unpriced_models_only_when_a_cap_exists(tmp_path: Path) -> None:
+    from rbit.usage import BudgetGuard, UsageLedger
+
+    ledger = UsageLedger(tmp_path)
+    no_cap = BudgetGuard(ledger, {"budget_mode": "strict"})
+    assert not no_cap.has_cap("x/y")
+    capped = BudgetGuard(ledger, {"budget_mode": "strict", "daily_budget_usd": 5})
+    assert capped.has_cap("x/y") and capped.unpriced_decision("x/y")[0] is False
+    assert BudgetGuard(ledger, {"budget_mode": "warn", "daily_budget_usd": 5}).unpriced_decision("x/y")[0] is True

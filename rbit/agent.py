@@ -921,7 +921,11 @@ class AgentEngine:
         cfg = self.get_config()
         # Daily cap / per-model caps / token cap: checked here so that headless runs, the
         # server and ACP are bound too (the TUI also checks earlier to show a notice).
-        allowed, guard_msg = BudgetGuard(self.usage, cfg).check(model_id)
+        guard = BudgetGuard(self.usage, cfg)
+        allowed, guard_msg = guard.check(model_id)
+        if allowed and not get_model_info(model_id, self.extra_models).priced and guard.has_cap(model_id):
+            # strict mode: a model without a known price cannot be held to the cap, so it is not sent
+            allowed, guard_msg = guard.unpriced_decision(model_id)
         if not allowed:
             return ChatMessage(
                 id=short_id(),
