@@ -27,7 +27,7 @@ _TYPES: dict[str, tuple[tuple[type, ...], str]] = {
     "allow_secret_reads": ((bool,), "true or false"),
     "allow_outside_paths": ((bool,), "true or false"),
     "bash_sandbox": ((bool,), "true or false"),
-    "auto_compact_at": ((int, float), "a percentage between 10 and 99"),
+    "auto_compact_at": ((int, float), "a percentage between 1 and 100"),
     "permissions": ((list, dict), "a list of rules or an object"),
     "mcp": ((dict,), "an object of server definitions"),
     "profiles": ((dict,), "an object of named overlays"),
@@ -39,7 +39,7 @@ _CHOICES: dict[str, tuple[str, ...]] = {
     "shell_sandbox": ("off", "auto", "strict"),
     "prompt_caching": ("auto", "on", "off"),
     "locale": ("auto", "ru", "en"),
-    "budget_mode": ("off", "warn", "strict"),
+    "budget_mode": ("off", "none", "warn", "strict"),  # (`none` is an alias of off in usage.py)
     "effort": ("auto", "low", "medium", "high"),
     "prompt_profile": ("default", "fast", "careful", "reviewer", "docs"),
 }
@@ -62,7 +62,7 @@ def validate_config(cfg: dict[str, Any]) -> list[str]:
             problems.append(f"`{key}` is {value}; expected {description}.")
         elif key in ("max_cost_usd", "budget_usd", "daily_budget_usd") and isinstance(value, (int, float)) and value < 0:
             problems.append(f"`{key}` is {value}; expected {description}.")
-        elif key == "auto_compact_at" and isinstance(value, (int, float)) and not 10 <= value <= 99:
+        elif key == "auto_compact_at" and isinstance(value, (int, float)) and not 1 <= value <= 100:
             problems.append(f"`{key}` is {value}; expected {description}.")
     for key, allowed in _CHOICES.items():
         value = cfg.get(key)

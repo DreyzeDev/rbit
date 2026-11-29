@@ -43,11 +43,7 @@ jobs:
 
       - name: Check tag matches package version
         run: |
-          pkg_version="$(python -c "import tomllib; print(tomllib.load(open('pyproject.toml','rb'))['project']['version'])")"
-          if [ "v${pkg_version}" != "${GITHUB_REF_NAME}" ]; then
-            echo "Tag ${GITHUB_REF_NAME} does not match pyproject version ${pkg_version}" >&2
-            exit 1
-          fi
+          python scripts/check_versions.py "${GITHUB_REF_NAME}"
 
       - uses: actions/setup-python@v5
         with:

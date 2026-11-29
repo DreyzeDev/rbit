@@ -393,6 +393,12 @@ class _LoopGuard:
         self._digests.append(None)
         del self._recent[:-16]
         del self._digests[:-16]
+        # Absolute caps, whatever the output looks like (a timestamp or a duration in it is not progress):
+        # twelve identical calls in a row, or fourteen of the last sixteen steps.
+        if len(self._recent) >= 12 and len(set(self._recent[-12:])) == 1:
+            return True
+        if self._recent.count(signature) >= 14:
+            return True
         if len(self._recent) >= 4 and len(set(self._recent[-4:])) == 1:
             known = {d for d in self._digests[-4:-1] if d is not None}  # results of the earlier repeats
             if len(known) <= 1:
@@ -407,7 +413,9 @@ class _LoopGuard:
         if self._digests:
             import hashlib
 
-            self._digests[-1] = hashlib.sha1(result_text.encode("utf-8", "replace")).hexdigest()[:12]
+            # head and tail: a log that only grows at the end still changes the digest
+            sample = result_text if len(result_text) <= 4000 else result_text[:2000] + result_text[-2000:]
+            self._digests[-1] = hashlib.sha1(sample.encode("utf-8", "replace")).hexdigest()[:12]
 
 
 class AgentEngine:
@@ -1739,7 +1747,7 @@ class AgentEngine:
                     invoke_tool=invoke_tool,
                     on_status=on_status,
                 )
-                loop_guard.note("\n".join(str(m.get("content") or "")[:2000] for m in api_messages[-max(1, len(tool_calls)):]))
+                loop_guard.note("\n".join(str(m.get("content") or "") for m in api_messages[-max(1, len(tool_calls)):]))
                 spent_usd += (
                     sum(count_tokens(str(m.get("content") or "")) for m in api_messages) / 1000.0
                 ) * cost_per_1k
@@ -2260,7 +2268,7 @@ class AgentEngine:
                         ],
                     }
                 )
-                loop_guard.note("\n".join(body_text[:2000] for _cid, _res, body_text in results))
+                loop_guard.note("\n".join(body_text for _cid, _res, body_text in results))
                 spent += step_tokens / 1000.0 * cost_per_1k
                 if max_cost is not None and spent >= max_cost:
                     return _joined(f"Достигнут лимит стоимости (${max_cost:.2f}, оценка ${spent:.2f}).")
@@ -2601,7 +2609,7 @@ class AgentEngine:
                         ],
                     }
                 )
-                loop_guard.note("\n".join(body_text[:2000] for _cid, _res, body_text in native_results))
+                loop_guard.note("\n".join(body_text for _cid, _res, body_text in native_results))
                 spent += step_tokens / 1000.0 * cost_per_1k
                 if max_cost is not None and spent >= max_cost:
                     return _joined(f"Достигнут лимит стоимости (${max_cost:.2f}, оценка ${spent:.2f}).")

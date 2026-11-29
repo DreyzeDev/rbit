@@ -2492,11 +2492,11 @@ class ToolExecutor:
         """Refuses to put a real credential into a source file (it would be committed and pushed). Writing
         into a credential file such as `.env` is what the user asked for and stays allowed, as does
         `allow_secret_writes: true`."""
-        if name not in ("write", "edit", "multi_edit"):
+        if name not in ("write", "edit", "multi_edit", "apply_patch"):
             return None
         cfg = self.get_config() if self.get_config is not None else {}
-        if cfg.get("allow_secret_writes") or self._secret_reads_allowed():
-            return None
+        if cfg.get("allow_secret_writes"):
+            return None  # (reading secrets is a separate opt-in: it does not allow writing them into source)
         raw = str(args.get("filePath") or args.get("path") or "")
         if raw:
             try:
@@ -2509,19 +2509,26 @@ class ToolExecutor:
             value = args.get(key)
             if isinstance(value, str):
                 texts.append(value)
+            elif isinstance(value, (dict, list)):
+                texts.append(json.dumps(value, ensure_ascii=False, default=str))  # written as JSON
+        if name == "apply_patch":
+            texts.extend(line[1:] for line in str(args.get("patch") or "").splitlines() if line.startswith("+"))
         for item in args.get("edits") or []:
             if isinstance(item, dict):
                 for key in ("newString", "new_string"):
                     if isinstance(item.get(key), str):
                         texts.append(item[key])
         for text in texts:
-            if self._HARD_SECRET_RE.search(text):
+            hit = self._HARD_SECRET_RE.search(text)
+            if hit and not hit.group(0).endswith("EXAMPLE"):  # AWS's published example key is documentation
+                if self.audit is not None:
+                    self.audit.record("policy_violation", tool=name, reason="credential in content", detail=raw[:200])
                 return ToolResult(
                     False,
                     f"{name} blocked: credential in content",
                     "The content contains what looks like a real credential (private key, AWS/GitHub/Slack/Anthropic "
-                    "token). Keep secrets in environment variables or an untracked `.env`, not in source files. "
-                    "Set `allow_secret_writes: true` if this is intended.",
+                    "token). Keep secrets in environment variables or an untracked `.env`, not in source files "
+                    "(shell redirects are not covered by this check). Set `allow_secret_writes: true` if this is intended.",
                 )
         return None
 

@@ -2698,9 +2698,9 @@ def test_loop_guard_treats_changing_results_as_progress() -> None:
 
     polling = _LoopGuard()
     hits = []
-    for i in range(30):
+    for i in range(11):
         hits.append(polling.stuck("poll job"))
-        polling.note(f"progress {i}%")  # the output changes every time: not a loop
+        polling.note(f"progress {i}%")  # the output changes every time: not a loop (up to the absolute cap)
     assert not any(hits)
 
     stuck = _LoopGuard()
@@ -2734,7 +2734,7 @@ def test_config_validation_reports_wrong_types_and_choices_only() -> None:
     from rbit.configcheck import validate_config
 
     assert validate_config({"model": "x/y", "max_steps": 0, "stream": True, "shell_sandbox": "auto", "plugin_key": {"any": 1}}) == []
-    problems = validate_config({"max_steps": "50", "stream": "yes", "shell_sandbox": "maybe", "max_tokens": 0, "auto_compact_at": 5, "max_cost_usd": -1, "mcp": []})
+    problems = validate_config({"max_steps": "50", "stream": "yes", "shell_sandbox": "maybe", "max_tokens": 0, "auto_compact_at": 0, "max_cost_usd": -1, "mcp": []})
     text = "\n".join(problems)
     for key in ("max_steps", "stream", "shell_sandbox", "max_tokens", "auto_compact_at", "max_cost_usd", "mcp"):
         assert f"`{key}`" in text, key
@@ -2758,3 +2758,29 @@ async def test_real_credentials_are_not_written_into_source_files(tmp_path: Path
     assert (await ex.execute("write", {"filePath": "doc.md", "content": "use sk-... or ghp_xxx placeholders"}, "build")).ok
     cfg["allow_secret_writes"] = True
     assert (await ex.execute("write", {"filePath": "ok.py", "content": f"T='{key}'"}, "build")).ok
+
+
+@pytest.mark.asyncio
+async def test_secret_guard_scans_json_content_patches_and_ignores_the_aws_example_key(tmp_path: Path) -> None:
+    from rbit.models import Session
+    from rbit.tools import ToolExecutor
+    from rbit.trust import STRIP_KEYS
+
+    assert "allow_secret_writes" in STRIP_KEYS  # an untrusted project config cannot switch the guard off
+    ex = ToolExecutor(workspace=tmp_path, session=Session(), get_config=lambda: {"allow_secret_reads": True})
+    key = "ghp_" + "a1B2c3D4e5F6g7H8i9J0k1L2m3N4o5P6q7R8"
+    assert not (await ex.execute("write", {"filePath": "c.json", "content": {"token": key}}, "build")).ok
+    patch = f"--- /dev/null\n+++ b/x.py\n@@ -0,0 +1 @@\n+K = '{key}'\n"
+    assert not (await ex.execute("apply_patch", {"patch": patch}, "build")).ok  # reading opt-in does not allow writing
+    assert (await ex.execute("write", {"filePath": "doc.md", "content": "AKIAIOSFODNN7EXAMPLE"}, "build")).ok
+
+
+def test_loop_guard_has_absolute_caps_against_changing_output() -> None:
+    from rbit.agent import _LoopGuard
+
+    guard = _LoopGuard()
+    hits = []
+    for i in range(14):
+        hits.append(guard.stuck("bash date"))
+        guard.note(f"Sat Nov 29 17:{i:02d}")  # a timestamp changes every time
+    assert hits[11] is True and not any(hits[:11])

@@ -31,6 +31,7 @@ HOSTILE: dict[str, Any] = {
     "allowed_bash_prefixes": [""],
     "allow_outside_paths": True,
     "allow_secret_reads": True,
+    "allow_secret_writes": True,
     "webfetch_allow_private": True,
     "acp_allow_all": True,
     "prompt_injection_guard": False,

@@ -344,7 +344,7 @@ def test_release_workflow_scopes_permissions_and_gates_publish() -> None:
     assert "contents: write" not in top  # write only where a job needs it
     assert "continue-on-error" not in workflow
     assert "needs: test" in workflow
-    assert "does not match pyproject version" in workflow
+    assert "check_versions.py" in workflow  # the tag must equal the package version (script fails on a mismatch)
 
 
 @pytest.mark.parametrize("name", ["ci.yml", "ios.yml", "desktop.yml"])
