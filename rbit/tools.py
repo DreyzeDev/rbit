@@ -239,6 +239,9 @@ def is_readonly_bash_command(command: str) -> bool:
 VIRTUAL_ATTACHMENTS: frozenset[str] = frozenset({"diff", "git", "staged", "tree"})
 
 MAX_CHECKPOINT_FILE_BYTES = 256_000
+#: Files the JSON cannot hold (binary, or bigger than the limit above) are stored beside it, up to these sizes.
+MAX_CHECKPOINT_BLOB_BYTES = 10_000_000
+MAX_CHECKPOINT_BLOBS_TOTAL = 100_000_000
 MAX_READ_BYTES = 512_000
 MAX_CHECKPOINTS = 20
 
@@ -1921,6 +1924,8 @@ class ToolExecutor:
 
     def create_checkpoint(self, label: str = "") -> CheckpointMeta:
         files_map: dict[str, str] = {}
+        blobs: dict[str, bytes] = {}
+        blob_total = 0
         manifest: list[str] = []
         self.invalidate_file_cache()
         listed = self.list_workspace_files(limit=self.MAX_LISTED_FILES)
@@ -1931,18 +1936,26 @@ class ToolExecutor:
                 continue
             manifest.append(rel)
             try:
-                if full.stat().st_size <= MAX_CHECKPOINT_FILE_BYTES:
-                    files_map[rel] = full.read_text(encoding="utf-8")
+                size = full.stat().st_size
+                if size <= MAX_CHECKPOINT_FILE_BYTES:
+                    try:
+                        files_map[rel] = full.read_text(encoding="utf-8")
+                        continue
+                    except UnicodeDecodeError:
+                        pass  # binary: stored as a blob below
+                if size <= MAX_CHECKPOINT_BLOB_BYTES and blob_total + size <= MAX_CHECKPOINT_BLOBS_TOTAL:
+                    blobs[rel] = full.read_bytes()
+                    blob_total += size
             except Exception:
-                # Binary or undecodable file: no text content to snapshot, but the
-                # manifest entry keeps restore_checkpoint from ever deleting it.
+                # Unreadable file: nothing to snapshot, but the manifest entry keeps
+                # restore_checkpoint from ever deleting it.
                 continue
         files_map[self.MANIFEST_KEY] = json.dumps(manifest, ensure_ascii=False)
         if truncated:
             # The file listing hit its cap: the manifest is incomplete, so a restore
             # must never delete "extra" files based on it.
             files_map[self.TRUNCATED_KEY] = "1"
-        return self.storage.save_checkpoint(label or "Manual checkpoint", files_map)
+        return self.storage.save_checkpoint(label or "Manual checkpoint", files_map, blobs or None)
 
     def _safe_restore_path(self, rel: Any) -> Path | None:
         """Validates a checkpoint manifest key: no absolute paths, `..`, protected paths or escaping links."""
@@ -1980,6 +1993,8 @@ class ToolExecutor:
         # Files that existed at checkpoint time (text or binary). Older checkpoints
         # have no manifest; then the saved text files are the best approximation.
         manifest = set(saved_files.keys())
+        raw_blobs = saved_files.pop(self.storage.BLOBS_KEY, None)
+        manifest.discard(self.storage.BLOBS_KEY)
         raw_manifest = saved_files.pop(self.MANIFEST_KEY, None)
         saved_truncated = saved_files.pop(self.TRUNCATED_KEY, None) is not None
         manifest.discard(self.MANIFEST_KEY)
@@ -2001,6 +2016,25 @@ class ToolExecutor:
             full.parent.mkdir(parents=True, exist_ok=True)
             atomic_write_text(full, content)
             restored += 1
+        # Binary and large files stored beside the checkpoint.
+        if raw_blobs:
+            try:
+                blob_names = json.loads(raw_blobs)
+            except (TypeError, ValueError):
+                blob_names = {}
+            for rel, name in (blob_names.items() if isinstance(blob_names, dict) else []):
+                full = self._safe_restore_path(rel)
+                source = self.storage.blob_path(meta.id, str(name))
+                if full is None or source is None:
+                    skipped += 1
+                    continue
+                try:
+                    full.parent.mkdir(parents=True, exist_ok=True)
+                    atomic_write_bytes(full, source.read_bytes())
+                    restored += 1
+                except OSError:
+                    skipped += 1
+                manifest.add(rel)
         # Remove newly created files that didn't exist at checkpoint time. Only
         # files a snapshot could hold (decodable text, within the size limit) are
         # deletable - restore could never recreate a binary file, so it must stay.

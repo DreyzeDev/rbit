@@ -7,6 +7,7 @@ import json
 import logging
 import os
 import re
+import shutil
 import time
 from pathlib import Path
 from typing import Any
@@ -912,13 +913,41 @@ class StorageManager:
         return commands
 
     # --- Workspace Checkpoints (Git-independent time travel) ---
-    def save_checkpoint(self, label: str, files_map: dict[str, str]) -> CheckpointMeta:
+    BLOBS_KEY = "__blobs__"
+
+    def _blob_dir(self, cid: str) -> Path:
+        return self.checkpoints_dir / f"{cid}.blobs"
+
+    def blob_path(self, cid: str, name: str) -> Path | None:
+        """The stored file for one blob of a checkpoint (names are `b<n>`: nothing else is ever opened)."""
+        if not _SAFE_ID_RE.match(str(cid or "")) or not re.fullmatch(r"b\d+", str(name or "")):
+            return None
+        path = self._blob_dir(cid) / name
+        return path if path.is_file() else None
+
+    def save_checkpoint(
+        self, label: str, files_map: dict[str, str], blobs: dict[str, bytes] | None = None
+    ) -> CheckpointMeta:
+        """Stores a checkpoint. `blobs` holds files the JSON cannot (binary, or too big for it): they go
+        next to it in `<id>.blobs/` and `files_map[BLOBS_KEY]` maps each path to its blob name."""
         self.ensure_dirs()
         # only labels in the automatic form ("auto" / "auto: ...") rotate with the auto checkpoints:
         # a manual "automation setup" must not be pruned along with them
         is_auto = re.match(r"^auto(?:$|:|-)", str(label or "").strip().lower()) is not None
         cid = ("auto-" if is_auto else "") + short_id()
         created = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        if blobs:
+            names: dict[str, str] = {}
+            try:
+                blob_dir = self._blob_dir(cid)
+                blob_dir.mkdir(parents=True, exist_ok=True)
+                for index, (rel, data) in enumerate(blobs.items()):
+                    (blob_dir / f"b{index}").write_bytes(data)
+                    names[rel] = f"b{index}"
+                files_map = {**files_map, self.BLOBS_KEY: json.dumps(names, ensure_ascii=False)}
+            except OSError:
+                log.warning("could not store binary files in checkpoint %s", cid, exc_info=True)
+                shutil.rmtree(self._blob_dir(cid), ignore_errors=True)
         payload = {
             "id": cid,
             "label": label or f"Checkpoint {cid}",
@@ -959,6 +988,7 @@ class StorageManager:
                 removed += 1
             except OSError:
                 continue
+            shutil.rmtree(self._blob_dir(path.stem), ignore_errors=True)
         if removed:
             self.invalidate_checkpoint_cache()
         return removed

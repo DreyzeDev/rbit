@@ -2212,3 +2212,36 @@ def test_acp_stop_reasons_cover_truncation_step_limit_loop_guard_and_errors() ->
     assert reason("did things\n\nGemini API error (401): bad key") == "refusal"
     assert reason("**Budget guard:** spend reached") == "refusal"
     assert reason("It mentions Anthropic API error (503) in prose.\n\nDone.") == "end_turn"
+
+
+def test_checkpoints_restore_binary_and_large_files(tmp_path: Path) -> None:
+    from rbit.models import Session
+    from rbit.storage import StorageManager
+    from rbit.tools import MAX_CHECKPOINT_FILE_BYTES, ToolExecutor
+
+    storage = StorageManager(workspace=tmp_path)
+    executor = ToolExecutor(workspace=tmp_path, session=Session(), storage=storage, get_config=lambda: {})
+    binary = bytes(range(256)) * 20  # not UTF-8
+    big = ("line of text\n" * 40_000).encode("utf-8")  # bigger than the JSON limit
+    assert len(big) > MAX_CHECKPOINT_FILE_BYTES
+    (tmp_path / "logo.bin").write_bytes(binary)
+    (tmp_path / "big.txt").write_bytes(big)
+    (tmp_path / "small.txt").write_text("v1", encoding="utf-8")
+    meta = executor.create_checkpoint("with blobs")
+
+    (tmp_path / "logo.bin").write_bytes(b"changed")
+    (tmp_path / "big.txt").write_text("edited", encoding="utf-8")
+    (tmp_path / "small.txt").write_text("v2", encoding="utf-8")
+    result = executor.restore_checkpoint(meta.id)
+    assert (tmp_path / "logo.bin").read_bytes() == binary
+    assert (tmp_path / "big.txt").read_bytes() == big
+    assert (tmp_path / "small.txt").read_text(encoding="utf-8") == "v1"
+    assert "restored" in result
+    assert not (tmp_path / "__blobs__").exists()
+
+    # the blob directory goes away with its checkpoint, and a hostile name opens nothing
+    assert storage.blob_path(meta.id, "../x") is None
+    storage.prune_checkpoints(keep=1)
+    for _ in range(25):
+        executor.create_checkpoint("more")
+    assert not storage._blob_dir(meta.id).exists()
