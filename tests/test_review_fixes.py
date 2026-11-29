@@ -121,9 +121,13 @@ async def test_notice_with_brackets_is_shown_literally_and_does_not_crash(tmp_pa
 
 
 @pytest.mark.asyncio
-async def test_permission_modal_shows_command_verbatim_and_ignores_early_keys(tmp_path: Path) -> None:
+async def test_permission_modal_shows_command_verbatim_and_ignores_early_keys(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     from rbit.app import RbitApp
     from rbit.modals import PermissionModal
+
+    monkeypatch.setattr(PermissionModal, "ARM_DELAY", 1.5)  # a loaded CI machine must not outrun the delay
 
     app = RbitApp(workspace=tmp_path)
     results: list[str] = []
