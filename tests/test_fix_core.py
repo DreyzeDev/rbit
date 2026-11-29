@@ -1557,3 +1557,35 @@ async def test_git_tool_github_issues_and_prs_wrapped_untrusted(
     assert res.ok is True
     assert '<untrusted_web_content source="github:issue_view">' in res.output
     assert "potential prompt-injection markers detected" in res.output
+
+
+@pytest.mark.asyncio
+async def test_native_loops_send_image_attachments_and_virtual_attachments(tmp_path: Path) -> None:
+    (tmp_path / "shot.png").write_bytes(b"\x89PNG\r\n\x1a\nfake")
+    (tmp_path / "a.py").write_text("one\ntwo\nthree\nfour\n", encoding="utf-8")
+    seen: dict[str, dict[str, Any]] = {}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content)
+        if "anthropic" in str(request.url):
+            seen["anthropic"] = body
+            return httpx.Response(200, json={"content": [{"type": "text", "text": "ok"}]})
+        seen["gemini"] = body
+        return httpx.Response(200, json={"candidates": [{"content": {"parts": [{"text": "ok"}]}}]})
+
+    for protocol, base, model in (
+        ("anthropic", "https://api.anthropic.com/v1", "anthropic/claude-sonnet-4-5"),
+        ("gemini", "https://generativelanguage.googleapis.com/v1beta", "gemini/gemini-2.5-pro"),
+    ):
+        cfg = {"api_key": "k", "protocol": protocol, "api_base": base}
+        engine = _engine(tmp_path, cfg, handler)
+        user = ChatMessage(id="u", role="user", content="look", attachments=["shot.png", "a.py#L2-L3"])
+        await engine.run_turn(Session(messages=[user]), user, "build", model, _noop, _noop, _noop)
+
+    anthropic_content = seen["anthropic"]["messages"][-1]["content"]
+    assert any(b.get("type") == "image" and b["source"]["media_type"] == "image/png" for b in anthropic_content)
+    text = "".join(b.get("text", "") for b in anthropic_content)
+    assert "two" in text and "three" in text and "four" not in text  # the #L2-L3 range, not the first 160 lines
+    gemini_parts = seen["gemini"]["contents"][-1]["parts"]
+    assert any("inlineData" in part and part["inlineData"]["mimeType"] == "image/png" for part in gemini_parts)
+    assert "two" in gemini_parts[0]["text"] and "four" not in gemini_parts[0]["text"]

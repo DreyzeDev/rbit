@@ -582,14 +582,34 @@ class AgentEngine:
             "skills_section": f"\n{skills_text}\n" if skills_text else "",
         }
 
+    _IMAGE_MIME = {".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".webp": "image/webp", ".gif": "image/gif"}
+
+    def _image_attachment(self, rel: str) -> tuple[str, str] | None:
+        """(mime, base64) for an image attachment the native loops can send, or None."""
+        actual, _offset, _limit = self._attachment_spec(rel)
+        mime = self._IMAGE_MIME.get(Path(actual).suffix.lower())
+        if mime is None or not self.get_config().get("send_images", True):
+            return None
+        try:
+            path = self.executor.resolve_path(actual)
+            if not path.is_file() or path.stat().st_size > 5 * 1024 * 1024:
+                return None
+            import base64
+
+            return mime, base64.b64encode(path.read_bytes()).decode("ascii")
+        except Exception:  # noqa: BLE001 - an unreadable image is just not sent
+            logger.debug("image attachment failed: %s", rel, exc_info=True)
+            return None
+
     async def _text_attachment(self, rel: str, agent_mode: str) -> str:
         """An attachment as a text block: `@diff`-style virtual items and `path#L10-L40` ranges work
         like on the OpenAI path (images are not forwarded by the native loops)."""
         if rel in VIRTUAL_ATTACHMENTS:
             return await self._virtual_attachment(rel)
         actual, offset, limit = self._attachment_spec(rel)
-        if Path(actual).suffix.lower() in (".png", ".jpg", ".jpeg", ".webp", ".gif"):
-            return f"(image attachment {rel} was not sent: this protocol path does not forward images)"
+        if Path(actual).suffix.lower() in self._IMAGE_MIME:
+            sent = self._image_attachment(rel) is not None
+            return f"(image attached: {rel})" if sent else f"(image attachment {rel} was not sent: too large, unreadable or images are off)"
         res = await self.executor.execute(
             "read", {"filePath": actual, "offset": offset, "limit": limit}, agent_mode=agent_mode
         )
@@ -1958,7 +1978,13 @@ class AgentEngine:
                 if message is user_msg and message.attachments:
                     attached = [await self._text_attachment(rel, agent_mode) for rel in message.attachments]
                     text = "\n\n".join(attached) + "\n\n" + text
-                contents.append({"role": "user", "parts": [{"text": text}]})
+                user_parts: list[dict[str, Any]] = [{"text": text}]
+                if message is user_msg:
+                    for rel in message.attachments:
+                        image = self._image_attachment(rel)
+                        if image is not None:
+                            user_parts.append({"inlineData": {"mimeType": image[0], "data": image[1]}})
+                contents.append({"role": "user", "parts": user_parts})
             elif message.role == "assistant":
                 parts: list[dict[str, Any]] = []
                 if message.content:
@@ -2144,9 +2170,12 @@ class AgentEngine:
                 if results:
                     messages.append({"role": "user", "content": results})
         if user_msg.attachments:
-            blocks = [
-                {"type": "text", "text": await self._text_attachment(rel, agent_mode)} for rel in user_msg.attachments
-            ]
+            blocks = []
+            for rel in user_msg.attachments:
+                blocks.append({"type": "text", "text": await self._text_attachment(rel, agent_mode)})
+                image = self._image_attachment(rel)
+                if image is not None:
+                    blocks.append({"type": "image", "source": {"type": "base64", "media_type": image[0], "data": image[1]}})
             if messages and messages[-1]["role"] == "user":
                 last = messages[-1]["content"]
                 tail = last if isinstance(last, list) else [{"type": "text", "text": str(last)}]
