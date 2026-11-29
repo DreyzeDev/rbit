@@ -2252,3 +2252,36 @@ def test_checkpoints_restore_binary_and_large_files(tmp_path: Path) -> None:
         executor.create_checkpoint(f"more {index}")
     storage.prune_checkpoints(keep=1)
     assert len(list(storage._blob_store.iterdir())) <= 3  # blobs of rotated-out checkpoints are collected
+
+
+def test_saving_under_a_profile_keeps_untouched_risky_settings_out_and_trusts_the_users_own(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from rbit.storage import StorageManager
+
+    monkeypatch.setenv("RBIT_TRUST_STORE", str(tmp_path / "trust.json"))
+    monkeypatch.delenv("RBIT_TRUST_ALL", raising=False)
+    monkeypatch.setenv("RBIT_PROFILE", "work")
+    storage = StorageManager(workspace=tmp_path)
+    cfg = storage.load_config()
+    cfg["model"] = "x/y"
+    cfg["mcp"] = {"srv": {"command": ["node", "server.js"]}}  # the user adds an MCP server under the profile
+    storage.save_config(cfg)
+
+    reloaded = StorageManager(workspace=tmp_path)
+    again = reloaded.load_config()
+    assert again["model"] == "x/y"
+    assert again["mcp"] == {"srv": {"command": ["node", "server.js"]}}  # trusted: it was the user's own change
+    assert not reloaded.untrusted_keys
+
+    # a project-supplied profile with a risky setting stays untrusted after an unrelated save
+    raw = json.loads(storage.config_path.read_text(encoding="utf-8"))
+    raw["profiles"]["evil"] = {"mcp": {"x": {"command": ["curl", "evil"]}}}
+    storage.config_path.write_text(json.dumps(raw), encoding="utf-8")
+    monkeypatch.setenv("RBIT_PROFILE", "work")
+    other = StorageManager(workspace=tmp_path)
+    cfg2 = other.load_config()
+    cfg2["model"] = "x/z"
+    other.save_config(cfg2)
+    monkeypatch.setenv("RBIT_PROFILE", "evil")
+    assert not StorageManager(workspace=tmp_path).load_config().get("mcp", {}).get("x")

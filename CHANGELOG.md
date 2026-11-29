@@ -15,6 +15,7 @@ Everything listed under "Fixed" and "Changed" of 1.7.0 below that was added afte
 
 - **No default limit on tool steps.** `max_steps` used to stop every turn after 50 steps; it is now unlimited unless set to a positive number (`0` or unset = no limit). A stuck model is stopped by the loop guard, which now also runs in the native Anthropic and Gemini loops and catches circles (the same call 4 times in a row, or 8 times in the last 16 steps), not only straight repeats. `max_cost_usd` still caps spend, Esc stops a turn, and the step-limit notice says how to continue.
 - Checkpoints now snapshot binary files and text files over 256 KB (up to 10 MB each, 100 MB per checkpoint) in a content-addressed `blobs/` store beside the JSON (identical files are kept once, unreferenced ones are collected when checkpoints rotate out), so `/rewind` restores them instead of leaving them as they were.
+- Saving settings under `RBIT_PROFILE`: untouched risky settings are no longer copied into the profile overlay (which got the whole profile distrusted and the user's change dropped), and risky settings the user set themselves are trusted; a project-supplied profile is never trusted by that save.
 - Scheduled (unattended) runs keep a 200-step cap unless `max_steps` is configured.
 - ACP reports `max_tokens`, `max_turn_requests` (step limit) and `refusal` (native provider errors) stop reasons.
 

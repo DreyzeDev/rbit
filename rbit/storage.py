@@ -19,6 +19,7 @@ from .trust import (
     PERMISSION_KEYS,
     STRIP_KEYS,
     TrustStore,
+    _profile_dangers,
     fingerprint,
     risky_settings,
     split_config,
@@ -453,12 +454,30 @@ class StorageManager:
             profiles = raw.get("profiles")
             if not isinstance(profiles, dict):
                 profiles = {}
-            profiles[profile] = {k: v for k, v in cfg.items() if k != "profiles"}
+            old_dangers = _profile_dangers(profiles)
+            overlay = {k: v for k, v in cfg.items() if k != "profiles"}
+            if not trust_all_requested():
+                # A risky setting the user did not touch is inherited from the base file: copying it into
+                # the overlay would change the profile's fingerprint and get the whole profile distrusted.
+                shown = self.load_config()
+                for key in (*STRIP_KEYS, *PERMISSION_KEYS):
+                    if key in overlay and overlay[key] == shown.get(key):
+                        overlay.pop(key)
+            profiles[profile] = overlay
             raw["profiles"] = profiles
             self._atomic_write_json(
                 self.config_path,
                 json.dumps(raw, ensure_ascii=False, indent=2),
             )
+            new_dangers = _profile_dangers(profiles)
+            if new_dangers != old_dangers and not trust_all_requested():
+                # The user just chose this profile's risky settings: trust them, but only when nothing else
+                # in `profiles` changed and what was there before was already trusted (never launder a
+                # project-supplied profile through this save).
+                others_same = all(new_dangers.get(n) == old_dangers.get(n) for n in {*new_dangers, *old_dangers} if n != profile)
+                trusted = self.trust_store.trusted_for(self.workspace).get("profiles")
+                if others_same and (not old_dangers or trusted == fingerprint(old_dangers)):
+                    self.trust_store.trust(self.workspace, {"profiles": fingerprint(new_dangers)})
         else:
             to_write, trust_updates = self._apply_trust_on_save(cfg)
             self._atomic_write_json(
