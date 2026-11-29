@@ -3661,7 +3661,8 @@ class AgentEngine:
         if effective_model != model_id:
             effective_model, api_base, api_key = self._normalise_model_override(effective_model, api_base, api_key)
         # The daily / per-model caps bind a subagent's calls too (the turn's own check ran before it started).
-        budget_ok, budget_msg = BudgetGuard(self.usage, cfg).check(effective_model)
+        has_budget = any(cfg.get(key) for key in ("daily_budget_usd", "model_budgets", "daily_token_limit"))
+        budget_ok, budget_msg = BudgetGuard(self.usage, cfg).check(effective_model) if has_budget else (True, "")
         if not budget_ok:
             return ToolResult(False, "subagent blocked: budget", f"Budget guard: {budget_msg}")
         max_subagents = max(1, int(cfg.get("max_subagents_per_turn", 8) or 8))
