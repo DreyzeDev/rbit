@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import copy
 import difflib
 import logging
 import os
@@ -604,6 +605,11 @@ class RbitApp(App[None]):
         self._last_tick: float | None = None
         self._lag_events: list[tuple[float, float]] = []
         self._live_card: AssistantMessageCard | None = None
+        # Text written before each tool call is sealed into its own card, so the log reads in the order
+        # things happened: text, tools, text, tools, final answer.
+        self._turn_parts: list[AssistantMessageCard] = []
+        self._sealed_text = ""   # cumulative stream text already shown in sealed cards
+        self._cum_text = ""      # cumulative stream text received so far
         self._thinking: ThinkingIndicator | None = None
         self._reasoning_acc: str = ""
         self._interrupted_turn: bool = False
@@ -2511,26 +2517,40 @@ class RbitApp(App[None]):
         """Renders the finished answer: finalizes the live card or mounts a fresh one."""
         live_card = self._live_card
         self._live_card = None
+        shown = reply
+        if self._turn_parts:
+            # earlier stretches of the answer are already on screen in their own cards: show only the rest
+            content = reply.content or ""
+            if self._sealed_text and content.startswith(self._sealed_text):
+                shown = copy.copy(reply)
+                shown.content = content[len(self._sealed_text):].lstrip("\n")
+            for part in self._turn_parts:
+                part.part_of = reply.id
+        self._turn_parts = []
         if live_card is not None:
-            await live_card.finalize(reply)
+            live_card.part_of = reply.id
+            await live_card.finalize(shown)
             if scroll.children and scroll.children[-1] is not live_card:
                 scroll.move_child(live_card, after=scroll.children[-1])
-        else:
-            await scroll.mount(AssistantMessageCard(reply, self.engine.extra_models))
+        elif shown is reply or shown.content.strip():
+            final_card = AssistantMessageCard(shown, self.engine.extra_models)
+            final_card.part_of = reply.id
+            await scroll.mount(final_card)
 
     @staticmethod
     def _reply_is_rendered(scroll: ChatScroll, reply: ChatMessage) -> bool:
         """True when a mounted card on screen already shows the whole reply text."""
-        expected = (reply.content or "").strip()
+        expected = " ".join((reply.content or "").split())
+        texts: list[str] = []
         for card in scroll.children:
-            if not isinstance(card, AssistantMessageCard) or card.msg.id != reply.id:
+            if not isinstance(card, AssistantMessageCard) or (card.msg.id != reply.id and card.part_of != reply.id):
                 continue
             try:
-                shown = (getattr(card.query_one(Markdown), "_markdown", "") or "").strip()
+                texts.append(getattr(card.query_one(Markdown), "_markdown", "") or "")
             except NoMatches:
                 return False
-            return shown == expected
-        return False
+        # the answer may sit in several cards (text between tool calls): together they must show all of it
+        return bool(texts) and " ".join(" ".join(texts).split()) == expected
 
     def _ensure_reply_rendered(self, reply: ChatMessage, attempt: int = 0) -> None:
         """Rebuilds the chat log when the finished answer never reached the screen.
@@ -2624,9 +2644,22 @@ class RbitApp(App[None]):
         self._mark_running_cards_interrupted()
         card = self._live_card
         self._live_card = None
+        parts, self._turn_parts = self._turn_parts, []
+        if card is None and parts and self._cum_text.strip():
+            # stopped between a tool call and the next sentence: keep what was already written
+            pending = ChatMessage(
+                id=short_id(), role="assistant", content=self._cum_text, agent=self.agent_mode,
+                model=self.config_data.get("model", "rbit/smart-local"), duration_s=0.0,
+            )
+            pending.interrupted = True
+            self.session.messages.append(pending)
+            self._schedule_save_session()
+            return True
         if card is None or not card.msg.content.strip():
             return False
         pending = card.msg
+        if parts and self._sealed_text:
+            pending.content = self._cum_text or pending.content  # the saved answer is the whole text, not the tail
         pending.interrupted = True
         self.session.messages.append(pending)
         try:
@@ -3467,6 +3500,9 @@ class RbitApp(App[None]):
         self._files_at_turn_start = dict(session.modified_files)
         model_id = self.config_data.get("model", "rbit/smart-local")
         self._live_card = None
+        self._turn_parts = []
+        self._sealed_text = ""
+        self._cum_text = ""
         self._interrupted_turn = False
         session.finished = False
         self._schedule_save_session(delay=0.05)
@@ -3480,16 +3516,16 @@ class RbitApp(App[None]):
                 return
             card = ToolCallCard(rec)
             self._tool_widgets[rec.id] = card
-            # Insert *above* the live answer card so the reply keeps growing at the
-            # bottom of the log. Mounting at the end would place every tool card
-            # after the answer: the model usually writes a sentence before calling
-            # a tool, which mounts the answer card first, so after a dozen reads
-            # the reply sat dozens of rows above the tools. The user then scrolled
-            # to the bottom and saw only tool cards and the file recap — the answer
-            # looked missing entirely.
+            # Chronological log: whatever the model wrote before this call is sealed in place, and the
+            # tool card goes below it. The next sentence starts a new card under the tools, so text
+            # never jumps above or below the work it belongs to.
             if self._live_card is not None:
-                await scroll.mount(card, before=self._live_card)
-            elif self._thinking is not None:
+                sealed = self._live_card
+                self._live_card = None
+                await sealed.seal()
+                self._turn_parts.append(sealed)
+                self._sealed_text = self._cum_text
+            if self._thinking is not None:
                 await scroll.mount(card, before=self._thinking)
             else:
                 await scroll.mount(card)
@@ -3520,6 +3556,12 @@ class RbitApp(App[None]):
             ind.set_reasoning(self._reasoning_acc)
 
         async def on_stream_chunk(partial_md: str) -> None:
+            self._cum_text = partial_md
+            # the stream text is cumulative over all steps: this card shows only what came after the last seal
+            if self._sealed_text and partial_md.startswith(self._sealed_text):
+                partial_md = partial_md[len(self._sealed_text):].lstrip("\n")
+            if self._live_card is None and not partial_md.strip():
+                return
             if self._live_card is None:
                 self._settle_thinking()
                 draft = ChatMessage(

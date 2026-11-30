@@ -577,10 +577,14 @@ async def test_answer_stays_below_tool_cards_in_a_real_turn(app_workspace: Path)
 
         scroll = app.query_one("#chat-scroll", ChatScroll)
         kids = list(scroll.children)
-        answer_idx = next(
-            (i for i, k in enumerate(kids) if isinstance(k, AssistantMessageCard)), -1
-        )
-        assert answer_idx >= 0, "the answer card was never mounted"
+        # Chronological log: the sentence written before the tools sits above them, the answer that
+        # follows them is the LAST text card and must have no tool card after it.
+        text_idx = [i for i, k in enumerate(kids) if isinstance(k, AssistantMessageCard)]
+        assert len(text_idx) == 2, "expected the opening sentence and the final answer as two cards"
+        first_tool = next(i for i, k in enumerate(kids) if isinstance(k, ToolCallCard))
+        assert text_idx[0] < first_tool < text_idx[1]
+        answer_idx = text_idx[-1]
+        assert "КОНЕЦ_ОТВЕТА" in str(kids[answer_idx].query_one("Markdown")._markdown)
         assert len([k for k in kids if isinstance(k, ToolCallCard)]) >= 10
 
         tools_after = sum(1 for k in kids[answer_idx + 1:] if isinstance(k, ToolCallCard))

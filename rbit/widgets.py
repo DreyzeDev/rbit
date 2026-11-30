@@ -797,6 +797,7 @@ class AssistantMessageCard(Vertical):
         self.extra_models = extra_models
         self._live = live
         self._stream_timer: Any = None
+        self.part_of = ""  # id of the reply this card shows a stretch of (see RbitApp._show_reply)
 
     def compose(self) -> ComposeResult:
         yield Markdown(self.msg.content, classes="assistant-md")
@@ -894,6 +895,23 @@ class AssistantMessageCard(Vertical):
                 scroll.pin_to_end(force=True)
         except Exception:
             pass
+
+    async def seal(self, attempt: int = 0) -> None:
+        """Freezes this card as one finished stretch of the answer (text written before a tool call): its
+        text is rendered as it stands, with no footer; the next stretch gets a new card below the tools."""
+        self._live = False
+        if self._stream_timer is not None:
+            self._stream_timer.stop()
+            self._stream_timer = None
+        try:
+            md = self.query_one(Markdown)
+            meta = self.query_one(".assistant-meta", Static)
+        except NoMatches:
+            if attempt < 20:  # not composed yet: try again after the next frame
+                self.set_timer(0.1, lambda: self._run_coro_safely(self.seal(attempt + 1)))
+            return
+        await md.update(self.msg.content)
+        meta.display = False
 
     async def _finalize_retry(self, attempt: int = 0) -> None:
         """Further attempts at rendering the final answer after a late compose.

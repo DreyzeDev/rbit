@@ -165,3 +165,69 @@ async def test_plans_command_lists_and_opens_saved_plans_and_execute_uses_the_ne
         app._submit_prompt = sent.append  # type: ignore[method-assign]
         app._cmd_execute("")
         assert "20260102-1000-new.md" in sent[0] and "action=read" in sent[0]
+
+
+@pytest.mark.asyncio
+async def test_text_written_during_work_stays_between_the_tool_cards_in_order(tmp_path: Path) -> None:
+    from rbit.models import ChatMessage
+    from rbit.widgets import AssistantMessageCard, ToolCallCard
+
+    app = RbitApp(workspace=tmp_path)
+    app.config_data["model"] = "rbit/smart-local"
+    full = "Looking at the config.\n\nNow the tests.\n\nAll done."
+
+    async def fake_run_turn(**kw):
+        def rec(i):
+            return ToolCallRecord(id=f"t{i}", name="read", arguments={"filePath": f"f{i}.py"}, status="success", summary="ok")
+
+        await kw["on_stream_chunk"]("Looking at the config.")
+        await kw["on_tool_start"](rec(1))
+        await kw["on_tool_end"](rec(1))
+        await kw["on_stream_chunk"]("Looking at the config.\n\nNow the tests.")
+        await kw["on_tool_start"](rec(2))
+        await kw["on_tool_end"](rec(2))
+        await kw["on_stream_chunk"](full)
+        return ChatMessage(id="a1", role="assistant", content=full, agent="build", model="m", duration_s=0.1)
+
+    app.engine.run_turn = fake_run_turn
+    async with app.run_test(size=(120, 40)) as pilot:
+        await pilot.pause()
+        user = ChatMessage(id="u1", role="user", content="go")
+        app.session.messages.append(user)
+        app._execute_agent_turn(user)
+        for _ in range(300):
+            await pilot.pause()
+            if not app.is_busy:
+                break
+        await pilot.pause(0.5)
+        scroll = app.query_one("#chat-scroll")
+        order = []
+        for child in scroll.children:
+            if isinstance(child, ToolCallCard):
+                order.append("tool:" + child.record.name)
+            elif isinstance(child, AssistantMessageCard):
+                order.append("text:" + " ".join(str(child.query_one("Markdown")._markdown).split()))
+        mine = [o for o in order if o.startswith("tool:") or "config" in o or "tests" in o or "done" in o]
+        assert mine == [
+            "text:Looking at the config.", "tool:read", "text:Now the tests.", "tool:read", "text:All done.",
+        ], order
+        # the saved answer is the whole text, and the screen counts it as rendered
+        assert app.session.messages[-1].content == full
+        assert app._reply_is_rendered(scroll, app.session.messages[-1])
+
+
+@pytest.mark.asyncio
+async def test_interrupt_between_tool_and_next_sentence_keeps_the_text_written_so_far(tmp_path: Path) -> None:
+    from rbit.models import ChatMessage
+
+    app = RbitApp(workspace=tmp_path)
+    async with app.run_test(size=(120, 40)) as pilot:
+        await pilot.pause()
+        app._cum_text = "First step text."
+        app._sealed_text = "First step text."
+        app._turn_parts = [object()]  # type: ignore[list-item]  # one sealed card
+        app._live_card = None
+        assert app._finalize_interrupted() is True
+        saved = app.session.messages[-1]
+        assert saved.content == "First step text." and saved.interrupted
+        assert isinstance(saved, ChatMessage)
