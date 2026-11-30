@@ -2,7 +2,7 @@
 
 Страница создаётся скриптом `scripts/gen_tool_docs.py` из схем инструментов; не правьте её вручную.
 
-Всего встроенных инструментов: **30**. Инструменты MCP и навыки добавляются поверх них.
+Всего встроенных инструментов: **31**. Инструменты MCP и навыки добавляются поверх них.
 
 ## `apply_patch`
 
@@ -196,6 +196,15 @@ Run commands in Docker containers or over SSH (docker_ps, docker_exec, ssh_exec)
 | `port` | `integer` |  | Optional SSH port. |
 | `identity_file` | `string` |  | Optional SSH identity file. |
 | `timeout` | `number` |  | Timeout in seconds (default 60). |
+
+## `repo_map`
+
+Ranked map of the repository: source files ordered by how many others import them, with the classes/functions each defines. Use it first to find where to work instead of repeated grep.
+
+| Параметр | Тип | Обязателен | Описание |
+|---|---|---|---|
+| `path` | `string` |  | Only files under this directory prefix. |
+| `budget` | `integer` |  | Max characters of output (default 4000, max 20000). |
 
 ## `risk_review`
 

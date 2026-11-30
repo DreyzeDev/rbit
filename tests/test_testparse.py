@@ -308,3 +308,39 @@ def test_engine_accepts_repaired_arguments_and_still_flags_truncated_ones():
     assert AgentEngine._parse_tool_args('{"a": 1,}') == {"a": 1}
     assert not AgentEngine._tool_args_invalid('```json\n{"a": 1}\n```')
     assert AgentEngine._tool_args_invalid('{"a": "cut')
+
+
+def test_repo_map_ranks_the_most_imported_files_first():
+    from rbit.repomap import build_repo_map
+
+    src = {
+        "pkg/core.py": "class Engine:\n    def run(self): ...\n    def stop(self): ...\n\ndef helper(): ...\n",
+        "pkg/__init__.py": "",
+        "pkg/a.py": "from .core import Engine\nimport pkg.core\n",
+        "pkg/b.py": "from pkg import core\ndef b(): ...\n",
+        "pkg/leaf.py": "def lonely(): ...\n",
+        "tests/test_core.py": "from pkg.core import Engine\ndef test_x(): ...\n",
+        "web/util.ts": "export function fmt() {}\nexport const X = 1\n",
+        "web/app.ts": "import { fmt } from './util'\nexport class App {}\n",
+        "web/page.tsx": "import { fmt } from './util.js'\nimport App from './app'\nexport default function Page() {}\n",
+        "broken.py": "def (:\n",
+    }
+    out = build_repo_map(sorted(src), lambda p: src.get(p), budget_chars=4000)
+    lines = out.splitlines()
+    assert lines[0].startswith("pkg/core.py (imported by 3)") and "class Engine(run, stop)" in lines[0] and "def helper" in lines[0]
+    assert any(ln.startswith("web/util.ts (imported by 2)") and "export fmt" in ln for ln in lines)
+    assert lines.index(next(ln for ln in lines if ln.startswith("tests/test_core.py"))) > lines.index(
+        next(ln for ln in lines if ln.startswith("pkg/leaf.py")))
+    assert not any(ln.startswith("broken.py") for ln in lines)
+    narrow = build_repo_map(sorted(src), lambda p: src.get(p), prefix="web/")
+    assert "pkg/" not in narrow and narrow.startswith("web/util.ts")
+    tiny = build_repo_map(sorted(src), lambda p: src.get(p), budget_chars=60)
+    assert "more file(s)" in tiny
+
+
+def test_repo_map_tool_skips_secret_files_and_respects_prefix(tmp_path):
+    (tmp_path / "m.py").write_text("def visible(): ...\n")
+    (tmp_path / "secrets.py").write_text("API_KEY = 'x'\ndef leaked_name(): ...\n")
+    (tmp_path / ".env").write_text("TOKEN=abc\n")
+    res = asyncio.run(_ex(tmp_path).execute("repo_map", {}))
+    assert res.ok and "def visible" in res.output and ".env" not in res.output

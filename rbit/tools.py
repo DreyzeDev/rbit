@@ -89,7 +89,7 @@ READONLY_BASH_PREFIXES = (
 )
 
 READONLY_TOOLS: frozenset[str] = frozenset(
-    {"read", "glob", "grep", "webfetch", "websearch", "diagnostics", "lint", "symbols", "git", "list_changes", "skill", "risk_review", "read_many_files", "lsp", "sql"}
+    {"read", "glob", "grep", "webfetch", "websearch", "diagnostics", "lint", "symbols", "git", "list_changes", "skill", "risk_review", "read_many_files", "lsp", "sql", "repo_map"}
 )
 
 MUTATING_TOOLS: frozenset[str] = frozenset({"write", "edit", "multi_edit", "apply_patch"})
@@ -2362,6 +2362,8 @@ class ToolExecutor:
                 res = await self._tool_webfetch(args)
             elif name == "websearch":
                 res = await self._tool_websearch(args)
+            elif name == "repo_map":
+                res = await asyncio.to_thread(self._tool_repo_map, args)
             elif name == "sql":
                 res = await asyncio.to_thread(self._tool_sql, args)
             elif name == "job":
@@ -3559,6 +3561,29 @@ class ToolExecutor:
                 if match:
                     found.append(f"{rel}:{lineno}: {match.group(1)} {match.group(2).strip()[:90]}")
         return found
+
+    def _tool_repo_map(self, args: dict[str, Any]) -> ToolResult:
+        """Ranked overview of the source files (most imported first) with what each defines."""
+        from .repomap import MAX_FILE_BYTES, build_repo_map
+
+        prefix = str(args.get("path") or "").strip().lstrip("./")
+        try:
+            budget = max(500, min(int(args.get("budget") or 4000), 20000))
+        except (TypeError, ValueError):
+            budget = 4000
+
+        def read(rel: str) -> str | None:
+            full = self.workspace / rel
+            try:
+                if is_secret_file(full) or full.stat().st_size > MAX_FILE_BYTES:
+                    return None
+                return full.read_text(encoding="utf-8", errors="replace")
+            except OSError:
+                return None
+
+        files = self.list_workspace_files(limit=self.MAX_LISTED_FILES)
+        text = build_repo_map(files, read, budget_chars=budget, prefix=prefix)
+        return ToolResult(True, f"repo map · {len(text.splitlines())} line(s)", redact_secrets(text))
 
     SQL_MAX_ROWS = 200
 
@@ -5828,6 +5853,20 @@ OPENAI_TOOLS_SCHEMA: list[dict[str, Any]] = [
                     "timeout": {"type": "number", "description": "Timeout in seconds (default 60)."},
                 },
                 "required": ["action"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "repo_map",
+            "description": "Ranked map of the repository: source files ordered by how many others import them, with the classes/functions each defines. Use it first to find where to work instead of repeated grep.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "path": {"type": "string", "description": "Only files under this directory prefix."},
+                    "budget": {"type": "integer", "description": "Max characters of output (default 4000, max 20000)."},
+                },
             },
         },
     },
