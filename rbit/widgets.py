@@ -1234,10 +1234,13 @@ class AutocompletePopup(OptionList):
         self.values = [cmd for cmd, _ in matches]
         self.clear_options()
         for cmd, desc in matches[:10]:
-            label = Text()
-            label.append(f"{cmd:<14}", style="bold #eeeeee")
-            label.append(desc, style="#808080")
-            self.add_option(Option(label, id=cmd))
+            # two columns: a long description is cut with an ellipsis instead of wrapping under the command,
+            # and it is italic (not grey) so it stays readable on the orange highlight
+            row = Table.grid(expand=True)
+            row.add_column(width=15, no_wrap=True)
+            row.add_column(ratio=1, no_wrap=True, overflow="ellipsis")
+            row.add_row(Text(cmd, style="bold"), Text(desc, style="italic"))
+            self.add_option(Option(row, id=cmd))
         self.highlighted = 0
         self.display = True
 

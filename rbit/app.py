@@ -309,7 +309,7 @@ Screen {
     height: auto;
 }
 
-.oc-modal-list, #palette-list {
+.oc-modal-list, #palette-list, #autocomplete-popup, #help-scroll, #diff-scroll, #plan-scroll {
     scrollbar-size-vertical: 1;
     scrollbar-background: transparent;
     scrollbar-background-hover: transparent;

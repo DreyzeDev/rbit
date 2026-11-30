@@ -189,7 +189,11 @@ async def test_custom_command_overriding_builtin_does_not_duplicate_ids(tmp_path
         popup = app.query_one(AutocompletePopup)
         assert popup.display is True
         assert popup.values.count("/help") == 1
-        assert "My help" in str(popup.get_option("/help").prompt)
+        from rich.console import Console
+
+        console = Console(width=100, record=True, file=open("/dev/null", "w"))
+        console.print(popup.get_option("/help").prompt)  # the row is a two-column table: render it
+        assert "My help" in console.export_text()
 
 
 # 5. search modal: several hits in one message ------------------------------

@@ -339,3 +339,22 @@ async def test_status_line_says_what_is_being_done_not_a_second_thinking(tmp_pat
         assert "Reading files..." in left_text()
         line.update_state(True, "x" * 200, "build")
         assert "…" in left_text() and "x" * 80 not in left_text()
+
+
+@pytest.mark.asyncio
+async def test_slash_popup_rows_are_two_columns_with_cut_descriptions(tmp_path: Path) -> None:
+    from rich.console import Console
+
+    from rbit.widgets import AutocompletePopup
+
+    app = RbitApp(workspace=tmp_path)
+    async with app.run_test(size=SIZE) as pilot:
+        await pilot.pause()
+        popup = app.query_one(AutocompletePopup)
+        popup.show_slash("/perm")
+        await pilot.pause(0.2)
+        option = popup.get_option_at_index(0)
+        console = Console(width=60, record=True, file=open("/dev/null", "w"))
+        console.print(option.prompt)
+        rows = console.export_text().splitlines()
+        assert len(rows) == 1 and rows[0].startswith("/permissions") and len(rows[0]) <= 60
