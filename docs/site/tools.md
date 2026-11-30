@@ -2,7 +2,7 @@
 
 Страница создаётся скриптом `scripts/gen_tool_docs.py` из схем инструментов; не правьте её вручную.
 
-Всего встроенных инструментов: **32**. Инструменты MCP и навыки добавляются поверх них.
+Всего встроенных инструментов: **33**. Инструменты MCP и навыки добавляются поверх них.
 
 ## `apply_patch`
 
@@ -40,6 +40,17 @@ Run syntax diagnostics on a file or directory (.py, .json, .toml, .xml, .svg).
 | Параметр | Тип | Обязателен | Описание |
 |---|---|---|---|
 | `filePath` | `string` |  |  |
+
+## `diagram`
+
+Mermaid diagrams: action `imports` draws the repository's real file-level import graph (optionally under `path`, capped by `max_nodes`); action `check` sanity-checks a Mermaid `source` before you show it. Paste the result in a ```mermaid block or write it to a .mmd/.md file.
+
+| Параметр | Тип | Обязателен | Описание |
+|---|---|---|---|
+| `action` | `imports` \| `check` |  |  |
+| `path` | `string` |  | imports: only files under this directory prefix. |
+| `max_nodes` | `integer` |  | imports: files to draw (default 40, max 120). |
+| `source` | `string` |  | check: the Mermaid source. |
 
 ## `edit`
 

@@ -89,7 +89,7 @@ READONLY_BASH_PREFIXES = (
 )
 
 READONLY_TOOLS: frozenset[str] = frozenset(
-    {"read", "glob", "grep", "webfetch", "websearch", "diagnostics", "lint", "symbols", "git", "list_changes", "skill", "risk_review", "read_many_files", "lsp", "sql", "repo_map", "search"}
+    {"read", "glob", "grep", "webfetch", "websearch", "diagnostics", "lint", "symbols", "git", "list_changes", "skill", "risk_review", "read_many_files", "lsp", "sql", "repo_map", "search", "diagram"}
 )
 
 MUTATING_TOOLS: frozenset[str] = frozenset({"write", "edit", "multi_edit", "apply_patch"})
@@ -2363,6 +2363,8 @@ class ToolExecutor:
                 res = await self._tool_webfetch(args)
             elif name == "websearch":
                 res = await self._tool_websearch(args)
+            elif name == "diagram":
+                res = await asyncio.to_thread(self._tool_diagram, args)
             elif name == "search":
                 res = await asyncio.to_thread(self._tool_search, args)
             elif name == "repo_map":
@@ -3564,6 +3566,40 @@ class ToolExecutor:
                 if match:
                     found.append(f"{rel}:{lineno}: {match.group(1)} {match.group(2).strip()[:90]}")
         return found
+
+    def _tool_diagram(self, args: dict[str, Any]) -> ToolResult:
+        """`imports`: Mermaid import graph of the repository; `check`: sanity-check a Mermaid source."""
+        from .diagram import check_mermaid, imports_to_mermaid
+        from .repomap import MAX_FILE_BYTES, import_graph
+
+        action = str(args.get("action") or "imports").lower()
+        if action == "check":
+            problems = check_mermaid(str(args.get("source") or ""))
+            if problems:
+                return ToolResult(False, f"{len(problems)} problem(s) in the diagram", "\n".join(problems))
+            return ToolResult(True, "diagram looks valid", "No structural problems found (this is not a full render).")
+        if action != "imports":
+            return ToolResult(False, "bad action", "action must be `imports` or `check`.")
+        prefix = str(args.get("path") or "").strip()
+        while prefix.startswith("./"):
+            prefix = prefix[2:]
+        try:
+            max_nodes = max(3, min(int(args.get("max_nodes") or 40), 120))
+        except (TypeError, ValueError):
+            max_nodes = 40
+
+        def read(rel: str) -> str | None:
+            full = self.workspace / rel
+            try:
+                if is_secret_file(full) or full.stat().st_size > MAX_FILE_BYTES:
+                    return None
+                return full.read_text(encoding="utf-8", errors="replace")
+            except OSError:
+                return None
+
+        _defs, edges = import_graph(self.list_workspace_files(limit=self.MAX_LISTED_FILES), read)
+        text = imports_to_mermaid(edges, prefix=prefix, max_nodes=max_nodes)
+        return ToolResult(True, f"mermaid import graph · {len(text.splitlines())} line(s)", text)
 
     def _tool_search(self, args: dict[str, Any]) -> ToolResult:
         """BM25-ranked code search over the workspace (see `search_index`)."""
@@ -5900,6 +5936,22 @@ OPENAI_TOOLS_SCHEMA: list[dict[str, Any]] = [
                     "timeout": {"type": "number", "description": "Timeout in seconds (default 60)."},
                 },
                 "required": ["action"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "diagram",
+            "description": "Mermaid diagrams: action `imports` draws the repository's real file-level import graph (optionally under `path`, capped by `max_nodes`); action `check` sanity-checks a Mermaid `source` before you show it. Paste the result in a ```mermaid block or write it to a .mmd/.md file.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "action": {"type": "string", "enum": ["imports", "check"]},
+                    "path": {"type": "string", "description": "imports: only files under this directory prefix."},
+                    "max_nodes": {"type": "integer", "description": "imports: files to draw (default 40, max 120)."},
+                    "source": {"type": "string", "description": "check: the Mermaid source."},
+                },
             },
         },
     },

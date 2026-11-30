@@ -400,3 +400,34 @@ def test_search_ranks_definitions_and_refreshes_incrementally(tmp_path):
     assert "late.py" not in search("widget factory").output
     assert not search("").ok
     assert "other.py" not in search("request", path="retry").output  # prefix narrows
+
+
+def test_mermaid_import_graph_and_checker():
+    from rbit.diagram import check_mermaid, imports_to_mermaid
+
+    edges = {("pkg/a.py", "pkg/core.py"), ("pkg/b.py", "pkg/core.py"), ("web/app.ts", "web/util.ts"), ("x.py", "pkg/core.py")}
+    out = imports_to_mermaid(edges)
+    assert out.startswith("flowchart LR") and 'subgraph n_pkg["pkg/"]' in out
+    assert "n_pkg_a_py --> n_pkg_core_py" in out and check_mermaid(out) == []
+    narrow = imports_to_mermaid(edges, prefix="web/")
+    assert "pkg" not in narrow and "n_web_app_ts --> n_web_util_ts" in narrow
+    small = imports_to_mermaid(edges, max_nodes=2)
+    assert "omitted" in small
+    assert "no imports" in imports_to_mermaid(set())
+    assert check_mermaid("```mermaid\nflowchart LR\n```")[0].startswith("remove the code fence")
+    assert "unknown diagram type" in check_mermaid("flow A-->B")[0]
+    assert any("unbalanced" in p for p in check_mermaid('flowchart LR\n  A["x --> B'))
+    assert any("subgraph" in p for p in check_mermaid("flowchart LR\n  subgraph a\n  A --> B"))
+    assert check_mermaid("sequenceDiagram\n  A->>B: hi") == []
+
+
+def test_diagram_tool_draws_the_real_imports(tmp_path):
+    (tmp_path / "pkg").mkdir()
+    (tmp_path / "pkg" / "core.py").write_text("def f(): ...\n")
+    (tmp_path / "pkg" / "a.py").write_text("from .core import f\n")
+    ex = _ex(tmp_path)
+    res = asyncio.run(ex.execute("diagram", {"action": "imports"}))
+    assert res.ok and "n_pkg_a_py --> n_pkg_core_py" in res.output
+    bad = asyncio.run(ex.execute("diagram", {"action": "check", "source": "flowchart LR\n  A[\"x"}))
+    assert not bad.ok
+    assert not asyncio.run(ex.execute("diagram", {"action": "nope"})).ok

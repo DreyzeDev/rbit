@@ -52,14 +52,8 @@ def _py_info(text: str) -> tuple[list[str], list[str]]:
     return defs, imports
 
 
-def build_repo_map(
-    files: list[str],
-    read: Callable[[str], str | None],
-    *,
-    budget_chars: int = 4000,
-    prefix: str = "",
-) -> str:
-    """Returns the map text, highest-ranked files first, within `budget_chars`."""
+def import_graph(files: list[str], read: Callable[[str], str | None]) -> tuple[dict[str, list[str]], set[tuple[str, str]]]:
+    """(definitions per file, edges `(importer, imported)` between files of the repository)."""
     py_keys: dict[str, str] = {}
     for f in files:
         if f.endswith(".py"):
@@ -67,11 +61,11 @@ def build_repo_map(
                 py_keys.setdefault(key, f)
     file_set = set(files)
     defs_by_file: dict[str, list[str]] = {}
-    in_degree: dict[str, int] = {}
+    edges: set[tuple[str, str]] = set()
 
     def link(src: str, dst: str | None) -> None:
         if dst and dst != src:
-            in_degree[dst] = in_degree.get(dst, 0) + 1
+            edges.add((src, dst))
 
     for f in files:
         if not f.endswith(".py") and not f.endswith(_JS_EXT):
@@ -115,6 +109,21 @@ def build_repo_map(
                         break
         for dst in targets:
             link(f, dst)
+    return defs_by_file, edges
+
+
+def build_repo_map(
+    files: list[str],
+    read: Callable[[str], str | None],
+    *,
+    budget_chars: int = 4000,
+    prefix: str = "",
+) -> str:
+    """Returns the map text, highest-ranked files first, within `budget_chars`."""
+    defs_by_file, edges = import_graph(files, read)
+    in_degree: dict[str, int] = {}
+    for _src, dst in edges:
+        in_degree[dst] = in_degree.get(dst, 0) + 1
 
     def score(f: str) -> tuple[int, int, str]:
         is_test = f.startswith("tests/") or "/tests/" in f or "/test_" in f or posixpath.basename(f).startswith("test_")
