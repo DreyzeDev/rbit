@@ -11,9 +11,13 @@ key is worse than no audit log.
 
 from __future__ import annotations
 
+import contextlib
+import hashlib
 import json
 import os
 import re
+import sys
+from collections.abc import Iterator
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -99,8 +103,69 @@ def _clip(value: Any, limit: int = MAX_FIELD_CHARS, *, redacting: bool = False) 
     return _clip(text_value, limit, redacting=redacting)  # Path, bytes, exceptions…: redact their text too
 
 
+def _line_hash(line: str) -> str:
+    return hashlib.sha256(line.encode("utf-8")).hexdigest()
+
+
+@contextlib.contextmanager
+def _file_lock(fh: Any) -> Iterator[None]:
+    """Advisory exclusive lock on an open file (POSIX `flock`, Windows `msvcrt`); best effort: when
+    locking is unavailable the write still happens (the chain may then show a false break)."""
+    locked = False
+    try:
+        if sys.platform == "win32":
+            import msvcrt
+
+            fh.seek(0)
+            msvcrt.locking(fh.fileno(), msvcrt.LK_LOCK, 1)
+            locked = True
+        else:
+            import fcntl
+
+            fcntl.flock(fh.fileno(), fcntl.LOCK_EX)
+            locked = True
+    except (OSError, ImportError):
+        pass
+    try:
+        yield
+    finally:
+        if locked:
+            try:
+                if sys.platform == "win32":
+                    import msvcrt
+
+                    fh.seek(0)
+                    msvcrt.locking(fh.fileno(), msvcrt.LK_UNLCK, 1)
+                else:
+                    import fcntl
+
+                    fcntl.flock(fh.fileno(), fcntl.LOCK_UN)
+            except OSError:
+                pass
+
+
+def _last_line(path: Path) -> str:
+    """The last non-empty line of a file ('' when none), read from the end."""
+    try:
+        with path.open("rb") as fh:
+            fh.seek(0, os.SEEK_END)
+            size = fh.tell()
+            chunk = min(size, 65536)
+            fh.seek(size - chunk)
+            data = fh.read().decode("utf-8", "replace")
+    except OSError:
+        return ""
+    lines = [ln for ln in data.splitlines() if ln.strip()]
+    return lines[-1] if lines else ""
+
+
 class AuditLog:
-    """Writes one JSON line per agent action; disabled when `enabled` is false."""
+    """Writes one JSON line per agent action; disabled when `enabled` is false.
+
+    Every entry carries `prev`: the SHA-256 of the previous line (also across day files), so editing or
+    deleting a line breaks the next one's link and `verify()` / `rbit audit verify` reports where.
+    Cutting the end of the newest file cannot be seen from the file alone: note the head hash that
+    `verify` prints, or export it, to anchor the log."""
 
     def __init__(self, workspace: Path, enabled: bool = True) -> None:
         self.workspace = Path(workspace)
@@ -131,10 +196,65 @@ class AuditLog:
             entry[key] = _clip(value, redacting=True)
         try:
             self.dir.mkdir(parents=True, exist_ok=True)
-            with self._path_for(now).open("a", encoding="utf-8", newline="\n") as fh:
-                fh.write(json.dumps(entry, ensure_ascii=False, default=str) + "\n")
+            target = self._path_for(now)
+            with target.open("a+", encoding="utf-8", newline="\n") as fh:
+                with _file_lock(fh):
+                    last = _last_line(target)
+                    if not last:  # a new day's file chains onto the newest earlier one
+                        earlier = sorted(p for p in self.dir.glob("*.jsonl") if p != target and p.name < target.name)
+                        last = _last_line(earlier[-1]) if earlier else ""
+                    entry["prev"] = _line_hash(last) if last else ""
+                    fh.write(json.dumps(entry, ensure_ascii=False, default=str) + "\n")
         except (OSError, TypeError, ValueError):
             return
+
+    def verify(self) -> dict[str, Any]:
+        """Walks all day files in order and checks every `prev` link.
+
+        `{ok, entries, chained, legacy, head, problems}`; entries written before the chain existed
+        (no `prev`) are counted as legacy and accepted only before the first chained entry."""
+        paths = sorted(self.dir.glob("*.jsonl")) if self.dir.exists() else []
+        previous = ""
+        entries = chained = legacy = 0
+        problems: list[str] = []
+        started = False
+        for path in paths:
+            try:
+                lines = path.read_text(encoding="utf-8").splitlines()
+            except OSError as exc:
+                problems.append(f"{path.name}: unreadable ({exc})")
+                continue
+            for number, line in enumerate(lines, 1):
+                if not line.strip():
+                    continue
+                entries += 1
+                try:
+                    entry = json.loads(line)
+                except ValueError:
+                    problems.append(f"{path.name}:{number}: not valid JSON")
+                    previous = line
+                    continue
+                has_prev = isinstance(entry, dict) and "prev" in entry
+                if not has_prev:
+                    if started:
+                        problems.append(f"{path.name}:{number}: entry without a chain link after the chain began")
+                    else:
+                        legacy += 1
+                else:
+                    started = True
+                    chained += 1
+                    expected = _line_hash(previous) if previous else ""
+                    if entry.get("prev") != expected:
+                        problems.append(f"{path.name}:{number}: chain broken (a line before it was changed, removed or inserted)")
+                previous = line
+        return {
+            "ok": not problems,
+            "entries": entries,
+            "chained": chained,
+            "legacy": legacy,
+            "head": _line_hash(previous) if previous else "",
+            "problems": problems[:50],
+        }
 
     def tool_call(
         self,

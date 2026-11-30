@@ -61,6 +61,7 @@ Everything listed under "Fixed" and "Changed" of 1.7.0 below that was added afte
 - Review fix: the project-config secret warning stays quiet outside a git repository.
 - Config `parallel_tool_calls: false` asks for at most one tool call per step (Anthropic `tool_choice.disable_parallel_tool_use`, OpenAI-compatible `parallel_tool_calls`); unset keeps the default. Gemini has no such switch. Read-only calls of one step already ran in parallel for all three protocols.
 - Subagent calls are checked against the daily / per-model budget; the context-overflow notice follows `locale`.
+- The audit log is tamper-evident: every entry carries `prev`, the SHA-256 of the previous line (across day files; written under a file lock so parallel clients do not fork it), and `rbit audit verify` (or `AuditLog.verify()`) reports the first broken link, an edited, deleted or inserted line, and prints the head hash to note down, because a cut-off end of the newest file cannot be detected from the file alone. Entries from before the chain are accepted as legacy only at the start. Export and signing are still open.
 - Scheduled (unattended) runs keep a 200-step cap unless `max_steps` is configured.
 - ACP reports `max_tokens`, `max_turn_requests` (step limit) and `refusal` (native provider errors) stop reasons.
 

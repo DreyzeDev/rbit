@@ -565,3 +565,66 @@ def test_project_secret_warning_is_quiet_outside_a_git_repository(tmp_path):
     (tmp_path / ".rbit").mkdir()
     (tmp_path / ".rbit" / "config.json").write_text(json.dumps({"api_key": "sk-live-1234567890"}))
     assert project_secret_warnings(tmp_path) == []
+
+
+def test_audit_log_is_hash_chained_and_verify_finds_tampering(tmp_path):
+    import json
+
+    from rbit.audit import AuditLog
+
+    log = AuditLog(tmp_path)
+    for i in range(5):
+        log.tool_call("read", {"n": i}, ok=True, summary=f"step {i}")
+    report = log.verify()
+    assert report["ok"] and report["entries"] == 5 and report["chained"] == 5 and report["head"]
+    day = next(log.dir.glob("*.jsonl"))
+    lines = day.read_text().splitlines()
+    assert json.loads(lines[0])["prev"] == "" and json.loads(lines[1])["prev"]
+
+    edited = [*lines[:2], lines[2].replace('"ok": true', '"ok": false').replace('"ok":true', '"ok":false'), *lines[3:]]
+    day.write_text("\n".join(edited) + "\n")
+    broken = log.verify()
+    assert not broken["ok"] and any(":4:" in p for p in broken["problems"])  # the line AFTER the edit
+
+    day.write_text("\n".join(lines[:2] + lines[3:]) + "\n")  # a deleted line
+    assert not log.verify()["ok"]
+    day.write_text("\n".join(lines[:3] + ['{"event": "forged"}'] + lines[3:]) + "\n")  # an inserted line
+    assert not log.verify()["ok"]
+    day.write_text("\n".join(lines) + "\n")
+    assert log.verify()["ok"]
+
+
+def test_audit_chain_spans_day_files_and_accepts_legacy_entries(tmp_path):
+    import json
+
+    from rbit.audit import AuditLog, _line_hash
+
+    log = AuditLog(tmp_path)
+    log.dir.mkdir(parents=True)
+    old = json.dumps({"ts": "2020-01-01T00:00:00.000+00:00", "event": "tool", "tool": "read"})
+    (log.dir / "2020-01-01.jsonl").write_text(old + "\n")  # written before the chain existed
+    log.tool_call("write", {}, ok=True)
+    report = log.verify()
+    assert report["ok"] and report["legacy"] == 1 and report["chained"] == 1
+    newest = next(p for p in log.dir.glob("*.jsonl") if p.name != "2020-01-01.jsonl")
+    assert json.loads(newest.read_text().splitlines()[0])["prev"] == _line_hash(old)
+    (log.dir / "2020-01-01.jsonl").write_text(old.replace("read", "bash") + "\n")  # legacy line edited afterwards
+    assert not log.verify()["ok"]
+    assert AuditLog(tmp_path / "none").verify() == {"ok": True, "entries": 0, "chained": 0, "legacy": 0, "head": "", "problems": []}
+
+
+def test_audit_verify_command(tmp_path, capsys):
+    import json
+
+    from rbit.audit import AuditLog
+    from rbit.cli import _run_audit
+
+    log = AuditLog(tmp_path)
+    for i in range(3):
+        log.tool_call("read", {"n": i}, ok=True)
+    assert _run_audit(tmp_path, "verify", day=None, lines=40, as_json=True) == 0
+    assert json.loads(capsys.readouterr().out)["ok"] is True
+    day = next(log.dir.glob("*.jsonl"))
+    day.write_text(day.read_text().replace('"read"', '"bash"', 1))
+    assert _run_audit(tmp_path, "verify", day=None, lines=40, as_json=True) == 1
+    assert json.loads(capsys.readouterr().out)["ok"] is False

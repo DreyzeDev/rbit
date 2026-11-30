@@ -2581,7 +2581,7 @@ def main(argv: list[str] | None = None) -> int:
 
         if sub == "audit":
             p = argparse.ArgumentParser(prog="rbit audit", description="Inspect the agent action log")
-            p.add_argument("action", nargs="?", default="summary", choices=["summary", "tail", "path", "clear"])
+            p.add_argument("action", nargs="?", default="summary", choices=["summary", "tail", "path", "clear", "verify"])
             p.add_argument("--day", help="Restrict to YYYY-MM-DD")
             p.add_argument("-n", "--lines", type=int, default=40, help="Entries for `tail`")
             p.add_argument("--json", action="store_true", help="Machine-readable output")
@@ -4387,6 +4387,21 @@ def _run_audit(
     if action == "path":
         print(str(log.dir))
         return 0
+
+    if action == "verify":
+        report = log.verify()
+        if as_json:
+            print(json.dumps(report, ensure_ascii=False, indent=2))
+        else:
+            colour = "green" if report["ok"] else "red"
+            console.print(
+                f"[{colour}]{'chain intact' if report['ok'] else 'CHAIN BROKEN'}[/] · {report['entries']} entries "
+                f"({report['chained']} chained, {report['legacy']} written before the chain existed)"
+            )
+            for problem in report["problems"]:
+                console.print(f"  {markup_escape(problem)}")
+            console.print(f"Head hash (note it somewhere safe to detect a cut-off end): {report['head']}")
+        return 0 if report["ok"] else 1
 
     if action == "clear":
         if not _confirm(console, f"delete the audit log in {log.dir}", assume_yes):
