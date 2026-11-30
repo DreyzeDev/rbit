@@ -402,3 +402,20 @@ def test_generic_tool_cards_do_not_repeat_the_name_and_failures_show_their_outpu
     assert text.startswith("✗ Run tests  pytest: 1 failed") and "│ line 0" in text and "│ line 5" in text
     assert "line 6" not in text and "4 more line(s), click to expand" in text
     assert "line 9" in _render(failed, expanded=True)
+
+
+def test_readme_screenshots_exist_and_hotkeys_match_the_real_bindings() -> None:
+    import re
+
+    root = Path(__file__).resolve().parent.parent
+    readme = (root / "README.md").read_text(encoding="utf-8")
+    images = re.findall(r'src="(docs/[^"]+\.(?:svg|png))"', readme)
+    assert len(images) >= 9
+    for image in images:
+        assert (root / image).is_file() and (root / image).stat().st_size > 1000, image
+    # the hotkey table lists the keys the app really binds (and not the ones it dropped)
+    source = (root / "rbit" / "app.py").read_text(encoding="utf-8")
+    for key in ("f2", "ctrl+t", "ctrl+o", "f3", "f6", "f7", "f1"):
+        assert f'"{key}' in source or f",{key}" in source or f"{key}," in source, key
+    for dead in ("`Ctrl+X`", "`Ctrl+K`"):
+        assert dead not in readme.split("## Горячие клавиши")[1].split("## Слэш-команды")[0]

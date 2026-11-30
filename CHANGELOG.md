@@ -73,6 +73,7 @@ Everything listed under "Fixed" and "Changed" of 1.7.0 below that was added afte
 - Terminal UI, third pass: the slash-command menu shows commands and descriptions in two columns (a long description is cut with an ellipsis instead of wrapping under the command, and it stays readable on the highlighted row); the Help, plan and diff viewers and the completion menu use the same one-column scrollbar as the other lists.
 - Sidebar: the file name in "Modified Files" gives way to the `+N -M` counts, so a long name with big counts no longer touches the right edge or wraps.
 - Terminal UI: cards for every other tool (search, run_tests, job, sql, diagram, codemod, repo_map, profile, MCP tools) read `• Search  3 hit(s)` instead of `• search: search · 3 hit(s)`; a click shows the output and a failed call shows its first lines at once.
+- README: a screenshot gallery of the real terminal UI (`scripts/gen_screenshots.py` regenerates it on a demo project; the landing-page images were refreshed too), an up-to-date feature table (tools, plans as files, providers, reliability, security), the real hotkeys and slash commands, `rbit audit`, the module map and the roadmap.
 - Scheduled (unattended) runs keep a 200-step cap unless `max_steps` is configured.
 - ACP reports `max_tokens`, `max_turn_requests` (step limit) and `refusal` (native provider errors) stop reasons.
 
