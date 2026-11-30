@@ -34,14 +34,14 @@ def _attr(value: str) -> str:
 
 def stop_reason_for(content: str) -> str:
     """The ACP stop reason for a finished reply, read from the notices the engine puts in it."""
-    from .agent import _native_notice
+    from .errors import parse_provider_error
 
     tail = content[-200:]
     if "лимит max_tokens" in tail or ("max_tokens" in content[:200] and "cut off" in content[:400]):
         return "max_tokens"
     if content.startswith("**[Max steps]**") or "step limit (" in tail or "[Loop guard]" in tail:
         return "max_turn_requests"  # the step cap, or the loop guard that ends a turn without one
-    if content.startswith(("Ошибка API", "**Budget guard", "**[Error]**")) or _native_notice(content) is not None:
+    if content.startswith(("Ошибка API", "**Budget guard", "**[Error]**")) or parse_provider_error(content) is not None:
         return "refusal"  # a provider error, a network failure or a cost limit: nothing useful was produced
     return "end_turn"
 

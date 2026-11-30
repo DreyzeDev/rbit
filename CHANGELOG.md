@@ -37,6 +37,7 @@ Everything listed under "Fixed" and "Changed" of 1.7.0 below that was added afte
 - Tool reference page (`docs/site/tools.md`) generated from the tool schemas (`scripts/gen_tool_docs.py`); a test fails when it is stale.
 - Review follow-ups: a patch is exempt from the secret guard only when every header it carries is a credential file; a malformed Gemini function call yields an "empty response" error instead of a blank reply; the loop-guard digest does bounded work on huge outputs; the budget key list is shared between `usage.py` and the engine.
 - Review follow-ups: a patch header is a `+++ ` line right after a `--- ` line (an added `++ x` line no longer blocks a `.env` patch); a malformed Gemini function call is stripped even when its text merges into the previous part.
+- Provider failures are read from reply text in one place (`rbit/errors.py`: `parse_provider_error` -> status, kind, failover / unavailable), used by failover, the "model unavailable" fallback and ACP stop reasons instead of three prefix matchers.
 - Subagent calls are checked against the daily / per-model budget; the context-overflow notice follows `locale`.
 - Scheduled (unattended) runs keep a 200-step cap unless `max_steps` is configured.
 - ACP reports `max_tokens`, `max_turn_requests` (step limit) and `refusal` (native provider errors) stop reasons.

@@ -31,6 +31,7 @@ from .models import (
     infer_priced,
     short_id,
 )
+from .errors import parse_provider_error
 from .router import apply_live_route, failover_candidates, role_models, router_enabled
 from .rules import load_rules
 from . import sandbox
@@ -3838,25 +3839,13 @@ class AgentEngine:
 
     @staticmethod
     def _is_model_unavailable(content: str) -> bool:
-        if content.startswith(("Ошибка API (401", "Ошибка API (404")):
-            return True
-        native = _native_notice(content)
-        return bool(native and native.group("status") in ("401", "404"))
+        error = parse_provider_error(content)
+        return error is not None and error.model_unavailable
 
     @staticmethod
     def _is_failover_error(content: str) -> bool:
-        native = _native_notice(content)
-        if native and native.group("status") in ("404", "429", "502", "503", "504"):
-            return True
-        return content.startswith(
-            (
-                "Ошибка API (404",
-                "Ошибка API (429",
-                "Ошибка API (502",
-                "Ошибка API (503",
-                "Ошибка API (504",
-            )
-        )
+        error = parse_provider_error(content)
+        return error is not None and error.failover
 
     @staticmethod
     def _transcript_for_summary(messages: list[ChatMessage]) -> str:

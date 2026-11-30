@@ -2870,3 +2870,17 @@ def test_gemini_merge_strips_malformed_calls_even_when_text_merges() -> None:
         [{"candidates": [{"content": {"parts": [{"text": "a"}]}}]}, {"candidates": [{"content": {"parts": [{"text": "b", "functionCall": "x"}]}}]}]
     )
     assert text == "ab" and all("functionCall" not in p for p in parts)
+
+
+def test_provider_errors_are_parsed_once_and_drive_failover_and_unavailability() -> None:
+    from rbit.errors import parse_provider_error
+
+    e = parse_provider_error("Ошибка API (503): boom\n\nhint")
+    assert e and e.status == 503 and e.kind == "server" and e.failover and not e.model_unavailable
+    e = parse_provider_error("did work\n\nAnthropic API error (401): bad key")
+    assert e and e.provider == "Anthropic" and e.kind == "auth" and e.model_unavailable and not e.failover
+    e = parse_provider_error("text\n\nGemini network error: timeout")
+    assert e and e.kind == "network" and e.status is None and not e.failover
+    assert parse_provider_error("It returns Gemini API error (429) when quota runs out.\n\nDone.") is None
+    assert parse_provider_error("All fine.") is None
+    assert parse_provider_error("x\n\nAnthropic turn stopped: step limit (5) reached.").kind == "stopped"
