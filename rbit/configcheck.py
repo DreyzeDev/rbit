@@ -22,6 +22,7 @@ _TYPES: dict[str, tuple[tuple[type, ...], str]] = {
     "daily_budget_usd": ((int, float), "a positive number"),
     "daily_token_limit": ((int,), "a positive integer"),
     "stream": ((bool,), "true or false"),
+    "parallel_tool_calls": ((bool,), "true or false (false = at most one tool call per model step)"),
     "send_images": ((bool,), "true or false"),
     "auto_title": ((bool,), "true or false"),
     "auto_compact": ((bool,), "true or false"),

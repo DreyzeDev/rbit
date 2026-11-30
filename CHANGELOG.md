@@ -59,6 +59,7 @@ Everything listed under "Fixed" and "Changed" of 1.7.0 below that was added afte
 - The TUI warns at startup when `.rbit/config.json` holds a plain-text credential and git would commit it (a git-ignored file, a missing file or `warn_plaintext_secrets: false` stay quiet); the message names the key, never the value.
 - Anthropic extended thinking: config `thinking_budget` (tokens, min 1024) sends `thinking: {type: enabled, budget_tokens}` and raises `max_tokens` above it; the stream reader now assembles `thinking` text and `signature` deltas and keeps `redacted_thinking`, the signed blocks go back unchanged in front of the tool calls within the turn, and a thinking block cut off before its signature is dropped. Gemini `thinkingConfig` and OpenAI reasoning effort are still open.
 - Review fix: the project-config secret warning stays quiet outside a git repository.
+- Config `parallel_tool_calls: false` asks for at most one tool call per step (Anthropic `tool_choice.disable_parallel_tool_use`, OpenAI-compatible `parallel_tool_calls`); unset keeps the default. Gemini has no such switch. Read-only calls of one step already ran in parallel for all three protocols.
 - Subagent calls are checked against the daily / per-model budget; the context-overflow notice follows `locale`.
 - Scheduled (unattended) runs keep a 200-step cap unless `max_steps` is configured.
 - ACP reports `max_tokens`, `max_turn_requests` (step limit) and `refusal` (native provider errors) stop reasons.

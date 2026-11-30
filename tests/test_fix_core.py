@@ -1977,3 +1977,39 @@ def test_thinking_budget_helper_and_validation() -> None:
     assert AgentEngine._thinking_budget({"thinking_budget": "x"}) == 0
     assert AgentEngine._thinking_budget({"thinking_budget": 8000}) == 8000
     assert validate_config({"thinking_budget": 500}) and not validate_config({"thinking_budget": 4000})
+
+
+@pytest.mark.asyncio
+async def test_parallel_tool_calls_false_reaches_anthropic_and_openai_requests(tmp_path: Path) -> None:
+    seen: list[dict[str, Any]] = []
+
+    def anthropic_handler(request: httpx.Request) -> httpx.Response:
+        seen.append(json.loads(request.content))
+        events = [
+            {"type": "content_block_start", "index": 0, "content_block": {"type": "text", "text": ""}},
+            {"type": "content_block_delta", "index": 0, "delta": {"type": "text_delta", "text": "ok"}},
+            {"type": "content_block_stop", "index": 0},
+            {"type": "message_delta", "delta": {"stop_reason": "end_turn"}, "usage": {"output_tokens": 1}},
+        ]
+        return httpx.Response(200, headers={"content-type": "text/event-stream"}, content=_anthropic_sse(events))
+
+    base = {"api_key": "k", "protocol": "anthropic", "api_base": "https://api.anthropic.com/v1"}
+    for cfg, expected in (({**base, "parallel_tool_calls": False}, True), (base, False)):
+        seen.clear()
+        engine = _engine(tmp_path, cfg, anthropic_handler)
+        user = ChatMessage(id="u", role="user", content="hi")
+        await engine.run_turn(Session(messages=[user]), user, "build", "anthropic/claude-sonnet-4-5", _noop, _noop, _noop)
+        assert ("tool_choice" in seen[0]) is expected
+        if expected:
+            assert seen[0]["tool_choice"] == {"type": "auto", "disable_parallel_tool_use": True}
+
+    def openai_handler(request: httpx.Request) -> httpx.Response:
+        seen.append(json.loads(request.content))
+        return httpx.Response(200, json={"choices": [{"message": {"role": "assistant", "content": "ok"}, "finish_reason": "stop"}]})
+
+    for cfg, expected in (({"api_key": "k", "stream": False, "parallel_tool_calls": False}, True), ({"api_key": "k", "stream": False}, False)):
+        seen.clear()
+        engine = _engine(tmp_path, cfg, openai_handler)
+        user = ChatMessage(id="u", role="user", content="hi")
+        await engine.run_turn(Session(messages=[user]), user, "build", "openai/gpt-4o", _noop, _noop, _noop)
+        assert seen and (seen[0].get("parallel_tool_calls") is False) is expected

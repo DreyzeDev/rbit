@@ -2630,6 +2630,8 @@ class AgentEngine:
                 }
                 if tools:  # plan mode too: the executor enforces read-only, and the history may hold tool blocks
                     payload["tools"] = tools
+                    if cfg.get("parallel_tool_calls") is False:
+                        payload["tool_choice"] = {"type": "auto", "disable_parallel_tool_use": True}
                 budget = self._thinking_budget(cfg)
                 if budget:
                     # extended thinking: the budget must stay below max_tokens, and the signed thinking
@@ -2734,6 +2736,8 @@ class AgentEngine:
         if model_supports_tools(model_id, self.get_config()):
             payload["tools"] = self._tools_for_payload()
             payload["tool_choice"] = "auto"
+            if (self.get_config() or {}).get("parallel_tool_calls") is False:
+                payload["parallel_tool_calls"] = False  # one call per step for models that chain dependent calls
         payload["stream"] = True
         # Ask OpenAI-compatible providers for a final usage chunk (real input tokens).
         payload["stream_options"] = {"include_usage": True}
@@ -3004,6 +3008,8 @@ class AgentEngine:
         if model_supports_tools(model_id, self.get_config()):
             payload["tools"] = self._tools_for_payload()
             payload["tool_choice"] = "auto"
+            if (self.get_config() or {}).get("parallel_tool_calls") is False:
+                payload["parallel_tool_calls"] = False  # one call per step for models that chain dependent calls
         effort = self._reasoning_effort(model_id)
         if effort is not None:
             payload["reasoning_effort"] = effort
