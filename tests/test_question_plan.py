@@ -284,3 +284,58 @@ async def test_permission_dialog_is_plain_and_untrusted_has_no_standing_yes(tmp_
         await pilot.press("escape")
         await pilot.pause(0.2)
         assert results == ["deny"]
+
+
+def test_format_notice_styles_titles_bold_and_code_without_showing_markers() -> None:
+    from rbit.app import format_notice
+
+    text = format_notice("# Saved plans:\n  1. .rbit/plans/a.md\n**Plan mode.** Save to `.rbit/plans/` [id] now")
+    assert text.plain == "Saved plans:\n  1. .rbit/plans/a.md\nPlan mode. Save to .rbit/plans/ [id] now"
+    styles = {text.plain[s.start:s.end]: str(s.style) for s in text.spans}
+    assert "bold" in styles["Saved plans:"] and "bold" in styles["Plan mode."] and styles[".rbit/plans/"] == "#fab283"
+    assert format_notice("plain\n\nlines").plain == "plain\n\nlines"
+
+
+@pytest.mark.asyncio
+async def test_notices_have_no_side_bar_block_and_diff_viewer_is_coloured(tmp_path: Path) -> None:
+    from rich.console import Console
+
+    from rbit.modals import DiffViewerModal
+
+    app = RbitApp(workspace=tmp_path)
+    async with app.run_test(size=SIZE) as pilot:
+        await pilot.pause()
+        app._post_notice("# Title\nbody `code`")
+        await pilot.pause(0.2)
+        notice = app.query(".system-notice").last()
+        assert str(notice.styles.border_left[0]) in ("", "none")  # no thick bar
+        assert "Title" in str(notice.render())
+        app.push_screen(DiffViewerModal("a.py", "--- a/a.py\n+++ b/a.py\n@@ -1 +1 @@\n-old\n+new\n"))
+        await pilot.pause(0.3)
+        shown = app.screen.query_one("#diff-content").render()
+        console = Console(width=80, record=True, file=open("/dev/null", "w"), force_terminal=True, color_system="truecolor")
+        console.print(shown)
+        ansi = console.export_text(styles=True)
+        assert "\x1b[" in ansi and "old" in ansi and "new" in ansi  # styled, not a plain block
+
+
+@pytest.mark.asyncio
+async def test_status_line_says_what_is_being_done_not_a_second_thinking(tmp_path: Path) -> None:
+    from rbit.widgets import PromptSubHints
+
+    app = RbitApp(workspace=tmp_path)
+    async with app.run_test(size=SIZE) as pilot:
+        await pilot.pause()
+        line = app.query(PromptSubHints).first()
+
+        def left_text() -> str:
+            console = Console(width=100, record=True, file=open("/dev/null", "w"))
+            console.print(line.render())
+            return console.export_text()
+
+        line.update_state(True, "Thinking...", "build")
+        assert "Working…" in left_text() and "Thinking" not in left_text()
+        line.update_state(True, "Reading files...", "build")
+        assert "Reading files..." in left_text()
+        line.update_state(True, "x" * 200, "build")
+        assert "…" in left_text() and "x" * 80 not in left_text()

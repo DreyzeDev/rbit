@@ -232,7 +232,11 @@ class PromptSubHints(Static):
             spin = SPINNER_FRAMES[self._frame % len(SPINNER_FRAMES)]
             accent = agent_accent(self._mode)
             left.append(f" {spin} ", style=f"bold {accent}")
-            left.append("Thinking...", style="#808080")
+            shown = " ".join(self._status.split())
+            # the model's own "Thinking..." is already the live line in the chat: say what is being done instead
+            if not shown or shown.lower().startswith("thinking"):
+                shown = "Working…"
+            left.append(shown[:70] + ("…" if len(shown) > 70 else ""), style="#808080")
             if self._busy_since is not None:
                 import time
 

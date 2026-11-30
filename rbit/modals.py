@@ -293,10 +293,12 @@ class DiffViewerModal(ModalScreen[None]):
         body = self.diff_text
         if len(body) > self.MAX_DIFF_CHARS:
             body = body[: self.MAX_DIFF_CHARS] + "\n… (diff truncated)"
+        from .widgets import _render_unified_diff  # the same coloured gutter as the chat card
+
         with Vertical(classes="oc-modal help-modal"):
             yield Static(_modal_header(f"Diff — {self.rel}"), classes="oc-modal-header")
             with VerticalScroll(id="diff-scroll"):
-                yield Markdown(markdown_diff_block(body), id="diff-content")
+                yield Static(_render_unified_diff(body), id="diff-content")
             yield Label("esc close", classes="oc-modal-foot")
 
     def action_close(self) -> None:

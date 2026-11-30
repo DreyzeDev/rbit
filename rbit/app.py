@@ -17,6 +17,7 @@ from pathlib import Path
 from typing import Any, cast
 
 from textual import events, on, work
+from rich.text import Text
 from textual.app import App, ComposeResult
 from textual.binding import Binding
 from textual.containers import Horizontal, Vertical
@@ -301,12 +302,21 @@ Screen {
 }
 
 .system-notice {
-    background: $surface;
-    border-left: thick #5c9cf5;
-    color: $foreground;
-    padding: 1 2;
+    background: transparent;
+    color: #a8a8a8;
+    padding: 0 2;
     margin: 1 0;
     height: auto;
+}
+
+.oc-modal-list, #palette-list {
+    scrollbar-size-vertical: 1;
+    scrollbar-background: transparent;
+    scrollbar-background-hover: transparent;
+    scrollbar-background-active: transparent;
+    scrollbar-color: #3a3a3a;
+    scrollbar-color-hover: #5a5a5a;
+    scrollbar-color-active: #fab283;
 }
 
 /* --- Prompt Component --- */
@@ -563,6 +573,28 @@ OptionList > .option-list--option-highlighted {
 
 
 logger = logging.getLogger("rbit.app")
+
+
+def format_notice(text: str) -> Text:
+    """Plain notice text -> tidy Rich text: a leading `# ` line becomes a bold title, `**bold**` and `` `code` ``
+    are styled instead of shown with their markers, list bullets are kept as they are."""
+    out = Text()
+    for index, line in enumerate(text.split("\n")):
+        if index:
+            out.append("\n")
+        if line.startswith("# "):
+            out.append(line[2:], style="bold #eeeeee")
+            continue
+        position = 0
+        for found in re.finditer(r"\*\*(.+?)\*\*|`([^`\n]+)`", line):
+            out.append(line[position:found.start()])
+            if found.group(1) is not None:
+                out.append(found.group(1), style="bold #eeeeee")
+            else:
+                out.append(found.group(2), style="#fab283")
+            position = found.end()
+        out.append(line[position:])
+    return out
 
 class RbitApp(App[None]):
     """rbit — Next-Gen Full-Screen Terminal AI Coding Agent."""
@@ -1800,7 +1832,8 @@ class RbitApp(App[None]):
         self._has_inline_notices = True
         self._update_layout_mode()
         scroll = self.query_one("#chat-scroll", ChatScroll)
-        scroll.mount(Static(text, classes="system-notice", markup=markup))
+        content: Any = text if markup else format_notice(text)
+        scroll.mount(Static(content, classes="system-notice", markup=markup))
         self._smart_scroll_end()
 
     def _budget_allows_background_calls(self) -> bool:
