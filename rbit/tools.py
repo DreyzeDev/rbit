@@ -1331,6 +1331,9 @@ class ToolExecutor:
         self._websearch_cache: dict[str, tuple[float, str]] = {}
         self._file_cache: tuple[float, list[str]] | None = None
         self._search_index: Any = None
+        self._tainted = False
+        self._taint_source = ""
+        self._taint_acknowledged = False
         self.session_readonly: bool = False
         self.extra_roots: list[Path] = []
         self._listing_truncated: bool = False
@@ -2250,6 +2253,9 @@ class ToolExecutor:
                 output="Plan mode is read-only. Press Tab to switch to Build mode to modify files.",
                 duration_ms=int((time.perf_counter() - t0) * 1000),
             )
+        taint_block = await self._taint_gate(name, args)
+        if taint_block is not None:
+            return taint_block
         schedule_mutation = name == "schedule" and str(args.get("action") or "list").strip().lower() in (
             "create",
             "add",
@@ -2444,6 +2450,7 @@ class ToolExecutor:
                 {"type": "tool.result", "tool": name, "ok": res.ok, "agent_mode": agent_mode},
             )
         res.duration_ms = int((time.perf_counter() - t0) * 1000)
+        self._note_untrusted(name, args, is_mcp)
         if self.audit is not None:
             self.audit.tool_call(
                 name,
@@ -2454,6 +2461,57 @@ class ToolExecutor:
                 agent_mode=agent_mode,
             )
         return res
+
+    #: Tools whose results come from outside the workspace and may carry instructions aimed at the model.
+    UNTRUSTED_SOURCES = frozenset({"webfetch", "websearch", "browser"})
+    #: What the untrusted-content gate guards: anything that changes files or runs commands.
+    TAINT_GUARDED = frozenset({"write", "edit", "multi_edit", "apply_patch", "notebook", "bash", "terminal", "run_tests", "profile"})
+
+    def reset_taint(self) -> None:
+        """A new user message starts clean: the user's own words are trusted."""
+        self._tainted = False
+        self._taint_source = ""
+        self._taint_acknowledged = False
+
+    def _note_untrusted(self, name: str, args: dict[str, Any], is_mcp: bool) -> None:
+        github = name == "git" and str(args.get("action") or "").startswith(("issue_", "pr_"))
+        if name in self.UNTRUSTED_SOURCES or is_mcp or github:
+            self._tainted = True
+            self._taint_source = name
+            self._taint_acknowledged = False  # new outside content: ask again before the next change
+
+    async def _taint_gate(self, name: str, args: dict[str, Any]) -> ToolResult | None:
+        """After web/MCP/issue content entered the turn, the next file change or command needs a fresh yes.
+
+        `untrusted_content_policy`: `confirm` (default; asks when a confirmation channel exists, otherwise does
+        nothing so headless runs keep working), `deny` (refuses without a human yes) or `off`. Read-only
+        commands pass. One approval covers the rest of the turn until new outside content arrives."""
+        if not self._tainted or name not in self.TAINT_GUARDED:
+            return None
+        policy = str((self._config_or_empty().get("untrusted_content_policy") or "confirm")).lower()
+        if policy == "off":
+            return None
+        if name in ("bash", "terminal") and is_readonly_bash_command(str(args.get("command") or "")):
+            return None
+        if self._taint_acknowledged:
+            return None
+        detail = str(args.get("command") or args.get("filePath") or args.get("path") or name)[:120]
+        if policy == "confirm" and self.permission_cb is None:
+            return None
+        if policy == "confirm" and self.permission_cb is not None:
+            approved = await self.permission_cb(
+                "untrusted", f"{name}: {detail} - after content from {self._taint_source} (it may contain instructions aimed at the model)"
+            )
+            if approved:
+                self._taint_acknowledged = True
+                return None
+        return ToolResult(
+            False,
+            f"blocked: {name} after untrusted content",
+            f"`{name}` was blocked because this turn read content from `{self._taint_source}`, which can carry "
+            "instructions aimed at the model, and no fresh approval was given "
+            "(`untrusted_content_policy`: confirm | deny | off). Ask the user, or continue with read-only tools.",
+        )
 
     def mcp_tool_risk(self, name: str) -> str:
         """Risk class for an exposed MCP tool name (read/write/destructive)."""

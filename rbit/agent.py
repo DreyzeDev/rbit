@@ -993,6 +993,7 @@ class AgentEngine:
     ) -> ChatMessage:
         t0 = time.perf_counter()
         cfg = self.get_config()
+        self.executor.reset_taint()  # the user's new message is trusted; outside content taints from here on
         # Daily cap / per-model caps / token cap: checked here so that headless runs, the
         # server and ACP are bound too (the TUI also checks earlier to show a notice).
         guard = BudgetGuard(self.usage, cfg)

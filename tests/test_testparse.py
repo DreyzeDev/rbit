@@ -727,3 +727,65 @@ def test_security_workflow_audits_dependencies_and_publishes_an_sbom():
     for needle in ("pip-audit", "cyclonedx-py environment", "upload-artifact", "schedule:", "workflow_dispatch"):
         assert needle in text
     assert "contents: read" in text and "contents: write" not in text
+
+
+def test_untrusted_content_gate_asks_once_per_taint_and_spares_read_only_work(tmp_path):
+    asked: list[tuple[str, str]] = []
+    answer = {"ok": True}
+
+    async def cb(action: str, resource: str) -> bool:
+        asked.append((action, resource))
+        return answer["ok"]
+
+    cfg: dict = {}
+    ex = ToolExecutor(workspace=tmp_path, session=Session(), storage=StorageManager(tmp_path),
+                      get_config=lambda: cfg, permission_cb=cb)
+    ex.always_allow_bash = True
+
+    def run(name, args):
+        return asyncio.run(ex.execute(name, args))
+
+    assert run("write", {"filePath": "a.txt", "content": "1"}).ok and not asked  # nothing tainted yet
+    ex._note_untrusted("webfetch", {}, False)
+    assert run("bash", {"command": "ls"}).ok and not asked  # read-only commands pass
+    assert run("bash", {"command": "echo hi > b.txt"}).ok and [a for a, _ in asked] == ["untrusted"]
+    assert run("write", {"filePath": "c.txt", "content": "2"}).ok and len(asked) == 1  # one yes covers the turn
+    ex._note_untrusted("websearch", {}, False)  # new outside content: ask again
+    answer["ok"] = False
+    blocked = run("write", {"filePath": "d.txt", "content": "3"})
+    assert not blocked.ok and "untrusted content" in blocked.summary and not (tmp_path / "d.txt").exists()
+    ex.reset_taint()  # a new user message
+    answer["ok"] = True
+    assert run("write", {"filePath": "d.txt", "content": "3"}).ok and len(asked) == 2
+
+
+def test_untrusted_content_policy_deny_off_and_headless_confirm(tmp_path):
+    def make(policy, cb=None):
+        cfg = {"untrusted_content_policy": policy} if policy else {}
+        ex = ToolExecutor(workspace=tmp_path, session=Session(), storage=StorageManager(tmp_path),
+                          get_config=lambda: cfg, permission_cb=cb)
+        ex.always_allow_bash = True
+        ex._note_untrusted("mcp_tool", {}, True)
+        return ex
+
+    async def yes(*_a):
+        return True
+
+    run = lambda ex: asyncio.run(ex.execute("write", {"filePath": "x.txt", "content": "1"}))  # noqa: E731
+    assert not run(make("deny", yes)).ok  # deny never asks
+    assert run(make("off", yes)).ok
+    assert run(make("confirm", None)).ok  # headless: no confirmation channel, nothing changes
+    (tmp_path / "x.txt").unlink()
+    assert not run(make("deny")).ok
+    from rbit.configcheck import validate_config
+
+    assert validate_config({"untrusted_content_policy": "sometimes"}) and not validate_config({"untrusted_content_policy": "deny"})
+
+
+def test_a_real_webfetch_call_taints_the_turn(tmp_path):
+    ex = ToolExecutor(workspace=tmp_path, session=Session(), storage=StorageManager(tmp_path), get_config=lambda: {})
+    assert not ex._tainted
+    asyncio.run(ex.execute("webfetch", {"url": "http://127.0.0.1:9/never"}))  # fails, but the call itself taints
+    assert ex._tainted and ex._taint_source == "webfetch"
+    ex.reset_taint()
+    assert not ex._tainted

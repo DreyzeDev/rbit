@@ -42,6 +42,7 @@ _TYPES: dict[str, tuple[tuple[type, ...], str]] = {
 }
 
 _CHOICES: dict[str, tuple[str, ...]] = {
+    "untrusted_content_policy": ("confirm", "deny", "off"),
     "shell_sandbox": ("off", "auto", "strict"),
     "prompt_caching": ("auto", "on", "off"),
     "locale": ("auto", "ru", "en"),
