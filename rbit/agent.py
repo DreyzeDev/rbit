@@ -389,6 +389,7 @@ class _LoopGuard:
     def __init__(self) -> None:
         self._recent: list[str] = []
         self._digests: list[str | None] = []
+        self._idle = 0
 
     def stuck(self, signature: str) -> bool:
         self._recent.append(signature)
@@ -409,6 +410,25 @@ class _LoopGuard:
             seen = {d for sig, d in zip(self._recent, self._digests, strict=True) if sig == signature and d is not None}
             return len(seen) <= 2
         return False
+
+    #: Tools that change files: a step with none of them is a step without visible progress.
+    CHANGE_TOOLS = frozenset({"write", "edit", "multi_edit", "apply_patch", "notebook"})
+    IDLE_NUDGE_EVERY = 30
+
+    def progress(self, tool_names: list[str]) -> str:
+        """Counts steps that changed no file; every 30th such step returns a note for the model (empty
+        otherwise). It is advice, not a stop: reading code for a long time can be legitimate."""
+        if any(name in self.CHANGE_TOOLS for name in tool_names):
+            self._idle = 0
+            return ""
+        self._idle += 1
+        if self._idle % self.IDLE_NUDGE_EVERY:
+            return ""
+        return (
+            f"\n\n[Progress check] {self._idle} steps in a row changed no file. If you are still exploring on "
+            "purpose, carry on. If you are stuck or going in circles, stop, say what you know and what blocks you, "
+            "and ask the user (question tool) instead of exploring further."
+        )
 
     def note(self, result_text: str) -> None:
         """Records what the latest step's calls returned."""
@@ -1750,6 +1770,11 @@ class AgentEngine:
                     on_status=on_status,
                 )
                 loop_guard.note("\n".join(str(m.get("content") or "") for m in api_messages[-max(1, len(tool_calls)):]))
+                hint = "" if self._active_profile_readonly else loop_guard.progress(
+                    [str((tc.get("function") or {}).get("name") or "") for tc in tool_calls]
+                )
+                if hint and api_messages and api_messages[-1].get("role") == "tool":
+                    api_messages[-1]["content"] = str(api_messages[-1].get("content") or "") + hint
                 spent_usd += (
                     sum(count_tokens(str(m.get("content") or "")) for m in api_messages) / 1000.0
                 ) * cost_per_1k
@@ -2272,6 +2297,10 @@ class AgentEngine:
                     }
                 )
                 loop_guard.note("\n".join(body_text for _cid, _res, body_text in results))
+                hint = "" if self._active_profile_readonly else loop_guard.progress([str(call.get("name") or "") for call in calls])
+                if hint and results:
+                    last_resp = contents[-1]["parts"][-1]["functionResponse"]["response"]
+                    last_resp["content"] = str(last_resp.get("content") or "") + hint
                 spent += step_tokens / 1000.0 * cost_per_1k
                 if max_cost is not None and spent >= max_cost:
                     return _joined(f"Достигнут лимит стоимости (${max_cost:.2f}, оценка ${spent:.2f}).")
@@ -2620,6 +2649,10 @@ class AgentEngine:
                     }
                 )
                 loop_guard.note("\n".join(body_text for _cid, _res, body_text in native_results))
+                hint = "" if self._active_profile_readonly else loop_guard.progress([name for _cid, name, _args in calls])
+                if hint and native_results:
+                    last_block = messages[-1]["content"][-1]
+                    last_block["content"] = str(last_block.get("content") or "") + hint
                 spent += step_tokens / 1000.0 * cost_per_1k
                 if max_cost is not None and spent >= max_cost:
                     return _joined(f"Достигнут лимит стоимости (${max_cost:.2f}, оценка ${spent:.2f}).")

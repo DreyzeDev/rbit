@@ -385,3 +385,49 @@ async def test_terminate_background_kills_process_tree(tmp_path: Path) -> None:
     if sys.platform != "win32":
         with pytest.raises(ProcessLookupError):
             os.kill(pid, 0)
+
+
+def test_progress_note_every_thirty_steps_without_a_file_change() -> None:
+    from rbit.agent import _LoopGuard
+
+    guard = _LoopGuard()
+    notes = [guard.progress(["read"]) for _ in range(61)]
+    assert [i + 1 for i, n in enumerate(notes) if n] == [30, 60]
+    assert "30 steps in a row changed no file" in notes[29] and "question tool" in notes[29]
+    guard.progress(["read"] * 1)
+    assert guard.progress(["edit"]) == "" and guard._idle == 0  # a change resets the count
+    assert not any(guard.progress(["grep"]) for _ in range(29))
+
+
+@pytest.mark.asyncio
+async def test_long_read_only_run_gets_a_progress_note_in_the_tool_result(tmp_path: Path) -> None:
+    for i in range(40):
+        (tmp_path / f"f{i}.py").write_text(f"V = {i}\n", encoding="utf-8")
+    storage = StorageManager(workspace=tmp_path)
+    session = Session(id="s_idle", title="idle", messages=[])
+    user = ChatMessage(id="u1", role="user", content="explore")
+    session.messages.append(user)
+    executor = ToolExecutor(workspace=tmp_path, session=session, storage=storage, get_config=lambda: {})
+    engine = AgentEngine(workspace=tmp_path, executor=executor, get_config=lambda: {"api_key": "k"}, storage=storage)
+    seen: list[str] = []
+    calls = {"n": 0}
+
+    async def step(**kwargs: Any) -> tuple[bool, str, list[dict[str, Any]]]:
+        messages = kwargs["messages"]
+        if messages and messages[-1].get("role") == "tool":
+            seen.append(str(messages[-1].get("content")))
+        calls["n"] += 1
+        if calls["n"] > 32:
+            return True, "done", []
+        return True, "", [{"id": f"c{calls['n']}", "type": "function",
+                           "function": {"name": "read", "arguments": json.dumps({"filePath": f"f{calls['n']}.py"})}}]
+
+    engine._non_stream_chat_step = step  # type: ignore[method-assign]
+
+    async def noop(*_a: Any, **_kw: Any) -> None:
+        return None
+
+    await engine.run_turn(session=session, user_msg=user, agent_mode="build", model_id="openai/gpt-4o",
+                          on_tool_start=noop, on_tool_end=noop, on_status=noop, on_stream_chunk=None)
+    flagged = [i for i, text in enumerate(seen) if "[Progress check]" in text]
+    assert flagged == [29]
