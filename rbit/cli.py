@@ -703,6 +703,16 @@ async def _run_doctor(workspace: Path, *, fix_shim: bool = False) -> int:
         if config_problems
         else "all checked settings have valid types and choices",
     )
+    from .configcheck import plaintext_secret_warnings
+
+    plain = plaintext_secret_warnings(cfg)
+    tbl.add_row(
+        "Secrets in config",
+        "WARN" if plain else "OK",
+        markup_escape("; ".join(plain[:3]) + (f" (+{len(plain) - 3} more)" if len(plain) > 3 else ""))
+        if plain
+        else "no plain-text credentials in the config",
+    )
     tbl.add_row("Workspace", "OK", str(workspace))
     tbl.add_row("Git Repository", "OK" if branch else "NONE", branch or "Not inside a Git repository (Checkpoints still active)")
     tbl.add_row("Default Model", "OK", str(cfg.get("model")))

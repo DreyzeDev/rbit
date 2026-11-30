@@ -3,6 +3,7 @@ instead of being silently ignored or crashing later. Unknown keys are not errors
 
 from __future__ import annotations
 
+import re
 from typing import Any
 
 #: key -> (accepted types, human description)
@@ -70,3 +71,40 @@ def validate_config(cfg: dict[str, Any]) -> list[str]:
         if isinstance(value, str) and value.strip() and value.strip().lower() not in allowed:
             problems.append(f"`{key}` is {value!r}; expected one of: {', '.join(allowed)}.")
     return problems
+
+
+_SECRET_KEY_RE = re.compile(r"(api[_-]?key|token|secret|password|passwd|authorization|credential)", re.I)
+
+
+def _is_reference(value: str) -> bool:
+    v = value.strip()
+    return not v or v == "keyring" or v.startswith(("$", "env:", "${", "keyring:", "%"))
+
+
+def plaintext_secret_warnings(cfg: dict[str, Any]) -> list[str]:
+    """Where the config holds a credential in plain text instead of `keyring` or an environment reference.
+
+    A key in `.rbit/config.json` is easy to commit by accident; `rbit login` stores it in the OS keyring.
+    The values themselves are never put in the message."""
+    found: list[str] = []
+
+    def walk(node: Any, path: str, depth: int) -> None:
+        if depth > 6:
+            return
+        if isinstance(node, dict):
+            for key, value in node.items():
+                where = f"{path}.{key}" if path else str(key)
+                if isinstance(value, str):
+                    if _SECRET_KEY_RE.search(str(key)) and not _is_reference(value) and len(value.strip()) >= 8:
+                        found.append(where)
+                else:
+                    walk(value, where, depth + 1)
+        elif isinstance(node, list):
+            for i, item in enumerate(node[:50]):
+                walk(item, f"{path}[{i}]", depth + 1)
+
+    walk(cfg, "", 0)
+    return [
+        f"`{where}` holds a credential in plain text; store it with `rbit login` (keyring) or reference an environment variable."
+        for where in found
+    ]

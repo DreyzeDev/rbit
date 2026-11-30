@@ -262,3 +262,20 @@ def test_sql_tool_is_read_only(tmp_path):
     assert not (tmp_path / "copy.db").exists() and not (tmp_path / "x.db").exists()
     missing = asyncio.run(ex.execute("sql", {"database": "nope.db", "query": "select 1"}))
     assert not missing.ok and "not found" in missing.summary
+
+
+def test_plaintext_secret_warnings_name_the_key_but_never_the_value():
+    from rbit.configcheck import plaintext_secret_warnings
+
+    cfg = {
+        "api_key": "sk-live-1234567890",
+        "profiles": {"work": {"api_key": "keyring"}, "alt": {"token": "abcdefghijkl"}},
+        "mcp": {"srv": {"env": {"GITHUB_TOKEN": "$GITHUB_TOKEN"}, "headers": {"Authorization": "Bearer aaaaaaaaaaaa"}}},
+        "model": "x",
+    }
+    warns = plaintext_secret_warnings(cfg)
+    joined = "\n".join(warns)
+    assert "`api_key`" in joined and "profiles.alt.token" in joined and "mcp.srv.headers.Authorization" in joined
+    assert "keyring" not in joined.replace("(keyring)", "") and "GITHUB_TOKEN" not in joined
+    assert "sk-live" not in joined and "abcdefghijkl" not in joined and "aaaaaaaa" not in joined
+    assert plaintext_secret_warnings({"api_key": "keyring", "x": [1, {"y": 2}]}) == []

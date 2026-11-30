@@ -45,6 +45,7 @@ Everything listed under "Fixed" and "Changed" of 1.7.0 below that was added afte
 - `git` tool gains read-only `conflicts` (every unmerged file with each conflict block: line range, ours and theirs, diff3 aware), `branches`, `stash_list` and `reflog`; stash/rebase/merge stay with `bash` and its approvals.
 - `normalize_shell_statement` reaches a fixpoint: a lone `\` or quote token ahead of `sudo`/`env` no longer hides the wrapper from deny rules in the first pass (found by the property test).
 - New read-only `sql` tool for SQLite files in the workspace: opened `mode=ro`, `query_only`, an authorizer that allows only SELECT/READ/FUNCTION (no writes, ATTACH, PRAGMA or `VACUUM INTO`), one statement, at most 200 rows, cells clipped, secrets redacted, result wrapped as untrusted data. Other databases and confirmed writes are still open.
+- `rbit doctor` has a "Secrets in config" row: it names every credential held in plain text in the config (top-level, profiles, MCP env/headers, `extra_headers`) without printing the value, and points to `rbit login` (keyring) or an environment reference.
 - Subagent calls are checked against the daily / per-model budget; the context-overflow notice follows `locale`.
 - Scheduled (unattended) runs keep a 200-step cap unless `max_steps` is configured.
 - ACP reports `max_tokens`, `max_turn_requests` (step limit) and `refusal` (native provider errors) stop reasons.
