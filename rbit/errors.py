@@ -11,7 +11,9 @@ import re
 from dataclasses import dataclass
 
 #: HTTP statuses that mean "try another model" (the model, the quota or the host is the problem, not the request).
-FAILOVER_STATUSES = frozenset({404, 429, 502, 503, 504})
+#: Transient statuses (what the retry loop retries) plus 404: once retries are exhausted, another model may work.
+RETRYABLE_STATUSES = frozenset({408, 425, 429, 500, 502, 503, 504, 529})  # 529: Anthropic "overloaded"
+FAILOVER_STATUSES = RETRYABLE_STATUSES | {404}
 #: Statuses after which the built-in Smart agent takes over (the key or the model is wrong).
 UNAVAILABLE_STATUSES = frozenset({401, 404})
 

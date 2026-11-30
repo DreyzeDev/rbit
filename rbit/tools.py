@@ -3061,6 +3061,7 @@ class ToolExecutor:
         for old_start, _old_len, hunk_lines in hunks:
             old_block = [ln[1:] for ln in hunk_lines if ln[0] in (" ", "-")]
             new_block = [ln[1:] for ln in hunk_lines if ln[0] in (" ", "+")]
+            hunk_loose = False
             numbered = old_start >= 0
             if numbered:
                 # `-N,0` means "insert after line N"; otherwise N is the first old line.
@@ -3095,6 +3096,7 @@ class ToolExecutor:
                     if len(loose) == 1:
                         candidates = loose
                         loose_hunks += 1
+                        hunk_loose = True
                 if not candidates:
                     at = min(hint, len(output))
                     mismatch = 0
@@ -3124,6 +3126,13 @@ class ToolExecutor:
                 pos = min(candidates, key=lambda p: abs(p - hint))
             # Context lines keep the file's own text: they matched ignoring trailing whitespace, and
             # the copy in the patch must not strip it from lines the patch does not change.
+            shift = 0
+            if old_block and hunk_loose:
+                # the patch lost (or gained) indentation: carry the difference over to the lines it adds
+                for k, patch_line in enumerate(old_block):
+                    if patch_line.strip():
+                        shift = (len(output[pos + k]) - len(output[pos + k].lstrip())) - (len(patch_line) - len(patch_line.lstrip()))
+                        break
             new_block = []
             old_index = 0
             for hunk_line in hunk_lines:
@@ -3133,7 +3142,12 @@ class ToolExecutor:
                 elif hunk_line[0] == "-":
                     old_index += 1
                 else:
-                    new_block.append(hunk_line[1:])
+                    new_line = hunk_line[1:]
+                    if shift > 0 and new_line.strip():
+                        new_line = " " * shift + new_line
+                    elif shift < 0 and new_line.strip():
+                        new_line = new_line[min(-shift, len(new_line) - len(new_line.lstrip())):]
+                    new_block.append(new_line)
             output[pos : pos + len(old_block)] = new_block
             delta += len(new_block) - len(old_block)
             cursor = pos + len(new_block)

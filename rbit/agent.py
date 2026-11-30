@@ -31,7 +31,7 @@ from .models import (
     infer_priced,
     short_id,
 )
-from .errors import parse_provider_error
+from .errors import RETRYABLE_STATUSES, parse_provider_error
 from .router import apply_live_route, failover_candidates, role_models, router_enabled
 from .rules import load_rules
 from . import sandbox
@@ -51,7 +51,7 @@ from .tools import (
 MAX_PARALLEL_TOOLS = 4
 HISTORY_UNITS = 24
 TOOL_HISTORY_CHARS = 2000
-RETRYABLE_STATUS = {408, 425, 429, 500, 502, 503, 504, 529}  # 529: Anthropic "overloaded"
+RETRYABLE_STATUS = set(RETRYABLE_STATUSES)  # one list for the retry loop and failover (rbit/errors.py)
 #: Upper bound for a server-requested `Retry-After` wait, in seconds.
 RETRY_AFTER_CAP = 60.0
 #: Safety ceiling for history units; the real limit is the model's token window.

@@ -2900,3 +2900,24 @@ async def test_apply_patch_accepts_a_single_indentation_drift_but_not_an_ambiguo
     (tmp_path / "b.py").write_text("if a:\n    y = 1\nif b:\n    y = 1\n", encoding="utf-8")
     amb = "--- a/b.py\n+++ b/b.py\n@@ -1,1 +1,1 @@\n-y = 1\n+y = 2\n"
     assert not (await ex.execute("apply_patch", {"patch": amb}, "build")).ok  # two places match: refuse, never guess
+
+
+@pytest.mark.asyncio
+async def test_apply_patch_reindents_added_lines_when_the_whole_patch_lost_its_indent(tmp_path: Path) -> None:
+    from rbit.models import Session
+    from rbit.tools import ToolExecutor
+
+    ex = ToolExecutor(workspace=tmp_path, session=Session(), get_config=lambda: {})
+    (tmp_path / "c.py").write_text("class A:\n    def f(self):\n        a = 1\n        return a\n", encoding="utf-8")
+    patch = "--- a/c.py\n+++ b/c.py\n@@ -1,2 +1,3 @@\n a = 1\n-return a\n+b = a + 1\n+return b\n"  # indentation gone everywhere
+    res = await ex.execute("apply_patch", {"patch": patch}, "build")
+    assert res.ok
+    assert (tmp_path / "c.py").read_text(encoding="utf-8") == "class A:\n    def f(self):\n        a = 1\n        b = a + 1\n        return b\n"
+
+
+def test_failover_uses_the_same_statuses_as_the_retry_loop() -> None:
+    from rbit.agent import RETRYABLE_STATUS
+    from rbit.errors import FAILOVER_STATUSES, RETRYABLE_STATUSES, parse_provider_error
+
+    assert set(RETRYABLE_STATUS) == set(RETRYABLE_STATUSES) <= FAILOVER_STATUSES
+    assert parse_provider_error("Ошибка API (500): x").failover and parse_provider_error("Gemini API error (529): x").failover  # type: ignore[union-attr]
