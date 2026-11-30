@@ -708,3 +708,22 @@ def test_ci_runs_bandit_and_security_policy_lists_the_nosec_reasons():
         for number, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
             if "hashlib.sha1(" in line or "hashlib.md5(" in line:
                 assert "usedforsecurity=False" in line, f"{path.name}:{number} uses a weak hash for a non-security digest without saying so"
+
+
+def test_auth_throttle_forgets_expired_lockouts():
+    from rbit.throttle import AuthThrottle
+
+    t = AuthThrottle(max_failures=1, lockout=10, max_keys=20)
+    for i in range(100):
+        t.failure(f"10.2.0.{i}", 1000.0)  # each address locked at once
+    t.failure("10.9.9.9", 5000.0)  # long after every lockout ended
+    assert len(t._locked_until) <= 25
+
+
+def test_security_workflow_audits_dependencies_and_publishes_an_sbom():
+    from pathlib import Path
+
+    text = (Path(__file__).resolve().parent.parent / ".github" / "workflows" / "security.yml").read_text(encoding="utf-8")
+    for needle in ("pip-audit", "cyclonedx-py environment", "upload-artifact", "schedule:", "workflow_dispatch"):
+        assert needle in text
+    assert "contents: read" in text and "contents: write" not in text

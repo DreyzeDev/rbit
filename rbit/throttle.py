@@ -44,6 +44,9 @@ class AuthThrottle:
                 self._locked_until[key] = now + self.lockout
                 recent = []
             self._failures[key] = recent
+            if len(self._locked_until) > self.max_keys:
+                for stale in [k for k, until in self._locked_until.items() if until <= now]:
+                    del self._locked_until[stale]
             if len(self._failures) > self.max_keys:  # keep memory bounded under an address-spraying client
                 for stale in [k for k, ts in self._failures.items() if not ts or now - ts[-1] >= self.window]:
                     del self._failures[stale]

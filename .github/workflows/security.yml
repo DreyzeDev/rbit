@@ -1,0 +1,43 @@
+name: Security
+
+# Dependency audit and SBOM. Runs weekly and on demand (new advisories appear without any commit), and
+# on every change to the dependency list. Not part of the release job so an advisory in a dev-only
+# package cannot block a tag; read the summary instead.
+on:
+  schedule:
+    - cron: "17 5 * * 1"
+  workflow_dispatch:
+  pull_request:
+    paths: ["pyproject.toml"]
+
+permissions:
+  contents: read
+
+jobs:
+  audit:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - name: Install the package and the audit tools
+        run: |
+          python -m pip install --upgrade pip
+          pip install -e .
+          pip install pip-audit cyclonedx-bom
+
+      - name: pip-audit (known vulnerabilities in installed dependencies)
+        run: pip-audit --progress-spinner off --skip-editable
+
+      - name: SBOM (CycloneDX)
+        run: cyclonedx-py environment --of JSON -o sbom.cdx.json
+
+      - name: Upload SBOM
+        uses: actions/upload-artifact@v4
+        with:
+          name: sbom-cyclonedx
+          path: sbom.cdx.json
