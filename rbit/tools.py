@@ -14,6 +14,7 @@ import locale
 import logging
 import os
 import re
+import shlex
 import shutil
 import signal
 import socket
@@ -2193,6 +2194,8 @@ class ToolExecutor:
         args: dict[str, Any],
         agent_mode: str = "build",
     ) -> ToolResult:
+        if name == "run_tests":
+            return await self._tool_run_tests(args, agent_mode)
         t0 = time.perf_counter()
         is_mcp = self.mcp is not None and name in getattr(self.mcp, "tool_names", set())
         if self.session_readonly and (
@@ -4974,6 +4977,29 @@ class ToolExecutor:
             command, agent_mode, readonly=is_readonly, preasked=True, fail_closed=fail_closed
         )
 
+    async def _tool_run_tests(self, args: dict[str, Any], agent_mode: str = "build") -> ToolResult:
+        """Runs the project's tests through `bash` (so approvals, sandbox, read-only and plan mode
+        all apply as for any command) and puts a parsed failure list in front of the raw log."""
+        from .testparse import format_report, parse_test_output
+
+        command = str(args.get("command") or "").strip() or (detect_test_command(self.workspace) or "")
+        if not command:
+            return ToolResult(False, "no test command", "No test command given and none could be detected; pass `command`.")
+        target = str(args.get("filter") or "").strip()
+        if target:
+            if re.search(r"[;&|<>`$\n\\]", target):
+                return ToolResult(False, "bad filter", "`filter` must be a plain test path or name, not a shell expression.")
+            command = f"{command} {shlex.quote(target)}"
+        timeout = args.get("timeout") or 300
+        res = await self.execute("bash", {"command": command, "timeout": timeout}, agent_mode)
+        parsed = parse_test_output(res.output, command)
+        if not (parsed["passed"] or parsed["failed"] or parsed["errors"] or parsed["skipped"] or parsed["failures"]):
+            return res  # blocked, timed out or an unknown format: the plain result says more
+        report = format_report(parsed)
+        res.summary = f"{report.splitlines()[0]} ({'ok' if res.ok else 'failed'})"
+        res.output = f"{report}\n\n--- raw output ---\n{res.output}"
+        return res
+
     async def _tool_bash(self, args: dict[str, Any], agent_mode: str = "build") -> ToolResult:
         command = str(args.get("command", "")).strip()
         if not command:
@@ -5557,6 +5583,21 @@ OPENAI_TOOLS_SCHEMA: list[dict[str, Any]] = [
                     "timeout": {"type": "number", "description": "Timeout in seconds (default 60)."},
                 },
                 "required": ["action"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "run_tests",
+            "description": "Run the project's tests (auto-detects pytest/jest/go/cargo) and return a parsed list of failing tests (name, file:line, message) followed by the raw log. Same approvals as bash.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "command": {"type": "string", "description": "Test command; default: detected from the project."},
+                    "filter": {"type": "string", "description": "A test file, path or name appended to the command."},
+                    "timeout": {"type": "number", "description": "Seconds before aborting (default 300)."},
+                },
             },
         },
     },

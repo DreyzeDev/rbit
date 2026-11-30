@@ -2,7 +2,7 @@
 
 Страница создаётся скриптом `scripts/gen_tool_docs.py` из схем инструментов; не правьте её вручную.
 
-Всего встроенных инструментов: **27**. Инструменты MCP и навыки добавляются поверх них.
+Всего встроенных инструментов: **28**. Инструменты MCP и навыки добавляются поверх них.
 
 ## `apply_patch`
 
@@ -187,6 +187,16 @@ Run commands in Docker containers or over SSH (docker_ps, docker_exec, ssh_exec)
 ## `risk_review`
 
 Score the current git diff for risky patterns (secrets, destructive changes, auth/CI, migrations).
+
+## `run_tests`
+
+Run the project's tests (auto-detects pytest/jest/go/cargo) and return a parsed list of failing tests (name, file:line, message) followed by the raw log. Same approvals as bash.
+
+| Параметр | Тип | Обязателен | Описание |
+|---|---|---|---|
+| `command` | `string` |  | Test command; default: detected from the project. |
+| `filter` | `string` |  | A test file, path or name appended to the command. |
+| `timeout` | `number` |  | Seconds before aborting (default 300). |
 
 ## `schedule`
 

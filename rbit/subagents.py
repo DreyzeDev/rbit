@@ -28,7 +28,7 @@ READONLY_TOOL_NAMES = {
 }
 
 #: What a `mode: build` agent may use when its definition lists no `tools:`.
-BUILD_TOOL_NAMES = READONLY_TOOL_NAMES | {"write", "edit", "multi_edit", "apply_patch", "bash"}
+BUILD_TOOL_NAMES = READONLY_TOOL_NAMES | {"write", "edit", "multi_edit", "apply_patch", "bash", "run_tests"}
 
 BUILD_PROMPT = (
     "You are a focused engineering subagent inside rbit. You may read, edit files and run commands. "
