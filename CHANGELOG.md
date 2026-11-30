@@ -46,6 +46,7 @@ Everything listed under "Fixed" and "Changed" of 1.7.0 below that was added afte
 - `normalize_shell_statement` reaches a fixpoint: a lone `\` or quote token ahead of `sudo`/`env` no longer hides the wrapper from deny rules in the first pass (found by the property test).
 - New read-only `sql` tool for SQLite files in the workspace: opened `mode=ro`, `query_only`, an authorizer that allows only SELECT/READ/FUNCTION (no writes, ATTACH, PRAGMA or `VACUUM INTO`), one statement, at most 200 rows, cells clipped, secrets redacted, result wrapped as untrusted data. Other databases and confirmed writes are still open.
 - `rbit doctor` has a "Secrets in config" row: it names every credential held in plain text in the config (top-level, profiles, MCP env/headers, `extra_headers`) without printing the value, and points to `rbit login` (keyring) or an environment reference.
+- Tool-call arguments are parsed tolerantly (`rbit/toolargs.py`): a code fence, text around the object, trailing commas, Python `True`/`None` and an object sent as a JSON string are repaired, braces and commas inside strings are never touched, and a cut-off object is still refused (never completed by guessing).
 - Subagent calls are checked against the daily / per-model budget; the context-overflow notice follows `locale`.
 - Scheduled (unattended) runs keep a 200-step cap unless `max_steps` is configured.
 - ACP reports `max_tokens`, `max_turn_requests` (step limit) and `refusal` (native provider errors) stop reasons.

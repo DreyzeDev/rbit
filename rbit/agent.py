@@ -32,6 +32,7 @@ from .models import (
     short_id,
 )
 from .errors import RETRYABLE_STATUSES, parse_provider_error
+from .toolargs import load_tool_args
 from .router import apply_live_route, failover_candidates, role_models, router_enabled
 from .rules import load_rules
 from . import sandbox
@@ -1776,14 +1777,8 @@ class AgentEngine:
     def _parse_tool_args(raw_args: Any) -> dict[str, Any]:
         if isinstance(raw_args, dict):
             return raw_args
-        if isinstance(raw_args, str) and raw_args.strip():
-            try:
-                parsed = json.loads(raw_args)
-                if isinstance(parsed, dict):
-                    return parsed
-            except json.JSONDecodeError:
-                pass
-        return {}
+        parsed, _note = load_tool_args(raw_args)
+        return parsed or {}
 
     @staticmethod
     def _tool_args_invalid(raw_args: Any) -> bool:
@@ -1792,10 +1787,7 @@ class AgentEngine:
             return False
         if not isinstance(raw_args, str) or not raw_args.strip():
             return False
-        try:
-            return not isinstance(json.loads(raw_args), dict)
-        except json.JSONDecodeError:
-            return True
+        return load_tool_args(raw_args)[0] is None
 
     def _format_tool_message(self, tc_id: str, fn_name: str, res: ToolResult) -> dict[str, Any]:
         out_payload = res.output

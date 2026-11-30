@@ -279,3 +279,32 @@ def test_plaintext_secret_warnings_name_the_key_but_never_the_value():
     assert "keyring" not in joined.replace("(keyring)", "") and "GITHUB_TOKEN" not in joined
     assert "sk-live" not in joined and "abcdefghijkl" not in joined and "aaaaaaaa" not in joined
     assert plaintext_secret_warnings({"api_key": "keyring", "x": [1, {"y": 2}]}) == []
+
+
+def test_tool_arguments_are_repaired_but_never_completed():
+    from rbit.toolargs import load_tool_args
+
+    ok = {"path": "a.py", "n": 1}
+    assert load_tool_args('{"path": "a.py", "n": 1}') == (ok, "")
+    assert load_tool_args('```json\n{"path": "a.py", "n": 1}\n```')[0] == ok
+    assert load_tool_args('{"path": "a.py", "n": 1,}')[0] == ok
+    assert load_tool_args('Sure! {"path": "a.py", "n": 1} done')[0] == ok
+    assert load_tool_args('"{\\"path\\": \\"a.py\\", \\"n\\": 1}"')[0] == ok
+    py, note = load_tool_args("{'a': 1}")
+    assert py is None and note == ""
+    lit, note = load_tool_args('{"a": True, "b": None, "c": "True, }"}')
+    assert lit == {"a": True, "b": None, "c": "True, }"} and "Python literals" in note
+    # text inside strings is never touched
+    assert load_tool_args('{"c": "x,}", }')[0] == {"c": "x,}"}
+    # cut-off or non-object input stays invalid
+    for bad in ('{"path": "a.py", "content": "half', '{"a": [1, 2', "[1, 2]", "null", "no json here"):
+        assert load_tool_args(bad)[0] is None, bad
+    assert load_tool_args("") == ({}, "") and load_tool_args(None) == ({}, "")
+
+
+def test_engine_accepts_repaired_arguments_and_still_flags_truncated_ones():
+    from rbit.agent import AgentEngine
+
+    assert AgentEngine._parse_tool_args('{"a": 1,}') == {"a": 1}
+    assert not AgentEngine._tool_args_invalid('```json\n{"a": 1}\n```')
+    assert AgentEngine._tool_args_invalid('{"a": "cut')

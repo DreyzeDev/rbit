@@ -256,3 +256,21 @@ def test_lsp_workspace_edit_parsing_survives_any_json(edit: Any) -> None:
         client.workspace = Path(tmp).resolve()  # type: ignore[attr-defined]
         result = client._parse_workspace_edit(edit if isinstance(edit, dict) else {"changes": edit, "documentChanges": edit})
         assert isinstance(result, list)
+
+
+@PROFILE
+@given(st.text(max_size=200))
+def test_tool_argument_loader_never_raises_and_returns_only_objects(text: str) -> None:
+    from rbit.toolargs import load_tool_args
+
+    value, _note = load_tool_args(text)
+    assert value is None or isinstance(value, dict)
+
+
+@PROFILE
+@given(st.dictionaries(st.text(max_size=8), st.one_of(st.integers(), st.text(max_size=20), st.booleans(), st.none()), max_size=6))
+def test_valid_tool_arguments_round_trip_untouched(obj: dict[str, Any]) -> None:
+    from rbit.toolargs import load_tool_args
+
+    assert load_tool_args(json.dumps(obj)) == (obj, "")
+    assert load_tool_args(json.dumps(json.dumps(obj)))[0] == obj
