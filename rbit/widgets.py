@@ -51,7 +51,8 @@ SLASH_COMMANDS: list[tuple[str, str]] = [
     ("/search", "Search session messages and tool output"),
     ("/diff", "Show modified files summary"),
     ("/init", "Analyze workspace and build initial Todo plan"),
-    ("/plan", "Investigate and plan a task without touching files"),
+    ("/plan", "Investigate and save a plan file without touching code"),
+    ("/plans", "List saved plans or open one (/plans 1)"),
     ("/execute", "Run the agreed plan in Build mode"),
     ("/bug", "Reproduce, bisect and fix a bug"),
     ("/connect", "Connect API provider (OpenRouter / OpenAI / Ollama)"),
@@ -706,6 +707,29 @@ class ToolCallCard(Static):
                     todo_lines.append(f"{content}\n", style="#9a9a9a")
             return Group(header, todo_lines)
 
+        # 3b. Plan saved as a file / a question put to the user: one tidy line each, no raw block
+        if name == "plan" and str(args.get("action") or "write").lower() == "write":
+            header = Text()
+            header.append("≡ " if not is_err else "✗ ", style="bold #fab283" if not is_err else err_color)
+            header.append("Plan ", style="bold #eeeeee" if not is_err else err_color)
+            path = rec.summary.split(": ", 1)[1] if rec.summary.startswith("plan saved: ") else rec.summary
+            header.append(path, style="#d8d8d8" if not is_err else err_color)
+            if not self.expanded or is_err:
+                return Group(header)
+            preview = "\n".join(str(args.get("content") or "").splitlines()[:20])
+            return Group(header, Text(preview, style="#808080"))
+        if name == "question":
+            header = Text()
+            header.append("? ", style="bold #fab283" if not is_err else err_color)
+            header.append(" ".join(str(args.get("question") or "").split())[:110], style="#d8d8d8")
+            if is_err:
+                header.append(f"  ({rec.summary})", style="#585858")
+                return Group(header)
+            answer = Text()
+            answer.append("  → ", style="#7fd88f")
+            answer.append(" ".join((rec.output or "").split())[:200], style="#eeeeee")
+            return Group(header, answer)
+
         # 4. Bash command block (agent bash or !bang command)
         if name == "bash":
             cmd = args.get("command", "")
@@ -750,6 +774,10 @@ class ToolCallCard(Static):
             return f"Running {args.get('command', '')[:40]}"
         if name == "todowrite":
             return "Updating todos"
+        if name == "plan":
+            return "Saving the plan"
+        if name == "question":
+            return "Waiting for your answer"
         if name in ("symbols", "diagnostics", "lint", "git", "subagent"):
             return f"Running {name}"
         return name

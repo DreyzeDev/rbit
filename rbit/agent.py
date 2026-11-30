@@ -281,7 +281,12 @@ def _api_error_text(status: int, body: str) -> str:
 #: What each agent mode is told about its own permissions (shared by all three protocol loops).
 MODE_NOTES = {
     "ask": "ASK MODE ACTIVE: Answer questions and analyze code using read-only tools only. Do NOT modify files or run mutating commands.",
-    "plan": "PLAN MODE ACTIVE: Do NOT modify files (`write`/`edit`/`multi_edit`/`apply_patch` disabled). Read code, analyze, and create a plan + `todowrite`.",
+    "plan": (
+        "PLAN MODE ACTIVE: Do NOT modify project files (`write`/`edit`/`multi_edit`/`apply_patch` disabled). Read code, "
+        "analyze, then deliver the plan as a FILE with the `plan` tool (Markdown saved under `.rbit/plans/`, steps as a "
+        "`- [ ]` checklist). Do not paste the plan into the chat: after saving, answer in 2-4 short lines with the file "
+        "path and the key decision or the question you need answered (use the `question` tool for a single choice)."
+    ),
     "review": "REVIEW MODE ACTIVE: Read-only code review. Inspect diffs, code, and tests; report bugs, security risks, and regressions with file:line references. Do NOT modify files.",
     "debug": "DEBUG MODE ACTIVE: Reproduce the bug first, inspect logs/diagnostics/tests, isolate root cause, apply minimal fix, and verify with tests.",
     "autopilot": "AUTOPILOT MODE ACTIVE: Plan with `todowrite`, implement changes, run tests (`pytest`/`npm test`/etc.), fix failures, and verify before reporting completion. Respect all sandbox and budget limits.",

@@ -36,6 +36,7 @@ from .modals import (
     CommandPaletteModal,
     ConnectApiModal,
     DiffViewerModal,
+    PlanViewerModal,
     PromptHistoryModal,
     EffortSelectorModal,
     HelpModal,
@@ -488,6 +489,16 @@ OptionList > .option-list--option-highlighted {
 .oc-field-label {
     color: #808080;
     margin-top: 1;
+}
+
+.oc-question {
+    width: 72;
+}
+
+.oc-question-text {
+    width: 100%;
+    height: auto;
+    margin: 0 0 1 0;
 }
 
 .oc-perm-body {
@@ -1365,6 +1376,7 @@ class RbitApp(App[None]):
             "undo_turn": self._cmd_undo_turn,
             "cost": lambda: self._cmd_info("/cost"),
             "diff": self._cmd_diff,
+            "plans": self._cmd_plans,
             "compact": self._cmd_compact,
             "retry": self._cmd_retry,
             "fork": lambda: self._cmd_fork(""),
@@ -2819,6 +2831,9 @@ class RbitApp(App[None]):
         if cmd == "/diff":
             self._cmd_diff()
             return True
+        if cmd == "/plans":
+            self._cmd_plans(arg)
+            return True
         if cmd == "/compact":
             self._cmd_compact()
             return True
@@ -2860,14 +2875,16 @@ class RbitApp(App[None]):
         if not task:
             self._post_notice(
                 "**Plan mode.** Describe the task and rbit will investigate and "
-                "produce a plan with a todo list, without touching files. "
-                "`/execute` runs the plan afterwards."
+                "save a plan file in `.rbit/plans/`, without touching your code. "
+                "`/plans` lists the plans, `/execute` runs the latest one."
             )
             return
         self._submit_prompt(
-            "Составь план выполнения задачи, НЕ изменяя файлы. "
-            "Сначала исследуй код (read/grep/symbols), затем дай пронумерованный "
-            "план и обнови todo.\n\nЗадача: " + task
+            "Составь план выполнения задачи, НЕ изменяя файлы проекта. "
+            "Сначала исследуй код (read/grep/symbols), затем сохрани план ФАЙЛОМ через инструмент `plan` "
+            "(Markdown, шаги чек-листом `- [ ]`) и НЕ вставляй план в чат: в ответе только путь к файлу "
+            "и 2-4 строки сути. Если нужен выбор пользователя - задай один вопрос инструментом `question`."
+            "\n\nЗадача: " + task
         )
 
     def _cmd_execute(self, arg: str) -> None:
@@ -2877,7 +2894,16 @@ class RbitApp(App[None]):
         if arg.strip():
             self._submit_prompt(arg.strip())
             return
-        # No explicit task: hand the agent its own last plan to carry out.
+        # No explicit task: the newest saved plan file, else the agent's own last answer.
+        plans_dir = self.workspace / ".rbit" / "plans"
+        saved = sorted(plans_dir.glob("*.md"), reverse=True) if plans_dir.is_dir() else []
+        if saved:
+            self._submit_prompt(
+                f"Выполни план из файла .rbit/plans/{saved[0].name} в Build-режиме, шаг за шагом: "
+                "прочитай его инструментом `plan` (action=read), отмечай пункты в todo и по ходу правь "
+                "чек-лист в файле, если план меняется."
+            )
+            return
         last_plan = ""
         for message in reversed(self.session.messages):
             if message.role == "assistant" and message.content.strip():
@@ -3023,6 +3049,33 @@ class RbitApp(App[None]):
         else:
             self._post_notice(f"↻ {msg}")
         self._sync_ui()
+
+    def _cmd_plans(self, arg: str = "") -> None:
+        """`/plans` lists the plan files the agent saved in `.rbit/plans/`; `/plans 2` opens the second."""
+        plans_dir = self.workspace / ".rbit" / "plans"
+        files = sorted(plans_dir.glob("*.md"), reverse=True) if plans_dir.is_dir() else []
+        if not files:
+            self._post_notice("No saved plans yet. In Plan mode the agent writes them to .rbit/plans/.")
+            return
+        choice = arg.strip()
+        if choice:
+            target = None
+            if choice.isdigit() and 1 <= int(choice) <= len(files):
+                target = files[int(choice) - 1]
+            else:
+                target = next((f for f in files if f.name == choice or f.stem == choice), None)
+            if target is None:
+                self._post_notice(f"No plan `{choice}`. Run /plans to list them.")
+                return
+            try:
+                self.push_screen(PlanViewerModal(target.name, target.read_text(encoding="utf-8", errors="replace")))
+            except OSError as exc:
+                self._post_notice(f"Cannot read {target.name}: {exc}")
+            return
+        lines = ["# Saved plans (newest first):"]
+        lines += [f"  {i}. .rbit/plans/{f.name}" for i, f in enumerate(files[:10], 1)]
+        lines.append("Open one with /plans <number>.")
+        self._post_notice("\n".join(lines))
 
     def _cmd_diff(self) -> None:
         if not self.session.modified_files:

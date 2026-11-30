@@ -24,6 +24,7 @@ import uuid
 import xml.etree.ElementTree as ET
 from dataclasses import dataclass
 from html.parser import HTMLParser
+from datetime import datetime
 from pathlib import Path
 from typing import Any, Awaitable, Callable
 from urllib.parse import parse_qs, unquote, urlparse
@@ -2226,6 +2227,7 @@ class ToolExecutor:
         if self.session_readonly and (
             is_mcp
             or name in ("write", "edit", "multi_edit", "apply_patch", "notebook", "terminal", "image_generate")
+            or (name == "plan" and str(args.get("action") or "write").lower() == "write")
             or name == "bash"
             or (name == "lsp" and str(args.get("action") or "").lower() == "rename")
             or (name == "browser" and str(args.get("action") or "").lower() == "screenshot")
@@ -2373,6 +2375,8 @@ class ToolExecutor:
                 res = await self._tool_webfetch(args)
             elif name == "websearch":
                 res = await self._tool_websearch(args)
+            elif name == "plan":
+                res = await asyncio.to_thread(self._tool_plan, args)
             elif name == "codemod":
                 res = await asyncio.to_thread(self._tool_codemod, args)
             elif name == "diagram":
@@ -3630,6 +3634,59 @@ class ToolExecutor:
                 if match:
                     found.append(f"{rel}:{lineno}: {match.group(1)} {match.group(2).strip()[:90]}")
         return found
+
+    PLANS_DIR = ".rbit/plans"
+    MAX_PLAN_BYTES = 200_000
+
+    def _tool_plan(self, args: dict[str, Any]) -> ToolResult:
+        """Plans live in files: `write` saves a Markdown plan under `.rbit/plans/` (allowed in Plan mode, it is
+        not project code), `list` shows the saved ones, `read` returns one."""
+        action = str(args.get("action") or "write").strip().lower()
+        plans = self.workspace / self.PLANS_DIR
+        if action == "list":
+            files = sorted(plans.glob("*.md"), reverse=True) if plans.is_dir() else []
+            if not files:
+                return ToolResult(True, "no plans yet", "No plan has been saved in this workspace.")
+            return ToolResult(True, f"{len(files)} plan(s)", "\n".join(f"{self.PLANS_DIR}/{f.name}" for f in files[:50]))
+        if action == "read":
+            name = Path(str(args.get("file") or "")).name
+            target = plans / name
+            if not name.endswith(".md") or not target.is_file():
+                return ToolResult(False, "plan not found", "Pass `file`: a name from action `list`.")
+            return ToolResult(True, f"{self.PLANS_DIR}/{name}", target.read_text(encoding="utf-8", errors="replace")[:60_000])
+        if action != "write":
+            return ToolResult(False, "bad action", "action must be write, list or read.")
+        content = str(args.get("content") or "").strip()
+        title = str(args.get("title") or "").strip()
+        if not content:
+            return ToolResult(False, "plan needs content", "`content` (Markdown) is required.")
+        if len(content.encode("utf-8")) > self.MAX_PLAN_BYTES:
+            return ToolResult(False, "plan too large", f"A plan file is limited to {self.MAX_PLAN_BYTES // 1000} KB; split it.")
+        existing = Path(str(args.get("file") or "")).name
+        if existing:  # revising an earlier plan of this session: same file, new content
+            if not existing.endswith(".md") or not (plans / existing).is_file():
+                return ToolResult(False, "plan not found", "`file` must be a plan name from action `list`.")
+            name = existing
+        else:
+            slug = re.sub(r"[^a-z0-9]+", "-", title.lower()).strip("-")[:40] or "plan"
+            stamp = datetime.now().strftime("%Y%m%d-%H%M")
+            name = f"{stamp}-{slug}.md"
+            counter = 2
+            while (plans / name).exists():
+                name = f"{stamp}-{slug}-{counter}.md"
+                counter += 1
+        rel = f"{self.PLANS_DIR}/{name}"
+        blocked = self._secret_write_block("write", {"filePath": rel, "content": content})
+        if blocked is not None:
+            return blocked
+        body = content if re.match(r"#\s", content) or not title else f"# {title}\n\n{content}"
+        try:
+            plans.mkdir(parents=True, exist_ok=True)
+            (plans / name).write_text(body.rstrip() + "\n", encoding="utf-8", newline="\n")
+        except OSError as exc:
+            return ToolResult(False, "could not save the plan", str(exc))
+        steps = sum(1 for ln in body.splitlines() if re.match(r"\s*(?:[-*]\s+\[[ xX]\]|\d+[.)])\s", ln))
+        return ToolResult(True, f"plan saved: {rel}", f"Plan saved to {rel} ({len(body.splitlines())} lines, {steps} step(s)). Tell the user the path and give a 2-4 line summary; do not paste the plan into the chat.")
 
     def _tool_codemod(self, args: dict[str, Any]) -> ToolResult:
         """Rename a Python identifier everywhere (NAME tokens only) and return the patch; writes nothing."""
@@ -6065,6 +6122,22 @@ OPENAI_TOOLS_SCHEMA: list[dict[str, Any]] = [
                     "timeout": {"type": "number", "description": "Timeout in seconds (default 60)."},
                 },
                 "required": ["action"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "plan",
+            "description": "Save a plan as a Markdown FILE under .rbit/plans/ (works in Plan mode) instead of pasting it into the chat; action list/read show earlier plans. After saving, answer in 2-4 lines with the path. Put steps as a checklist (- [ ]) so progress can be ticked off.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "action": {"type": "string", "enum": ["write", "list", "read"]},
+                    "title": {"type": "string", "description": "write: short plan title (used for the file name)."},
+                    "content": {"type": "string", "description": "write: the plan in Markdown."},
+                    "file": {"type": "string", "description": "write: an existing plan file name to revise; read: the plan to open."},
+                },
             },
         },
     },

@@ -2,7 +2,7 @@
 
 Страница создаётся скриптом `scripts/gen_tool_docs.py` из схем инструментов; не правьте её вручную.
 
-Всего встроенных инструментов: **35**. Инструменты MCP и навыки добавляются поверх них.
+Всего встроенных инструментов: **36**. Инструменты MCP и навыки добавляются поверх них.
 
 ## `apply_patch`
 
@@ -175,6 +175,17 @@ Read or edit a Jupyter notebook (.ipynb) cell-by-cell without corrupting JSON.
 | `index` | `integer` |  | Cell index (0-based). |
 | `source` | `string` |  | New cell source (set_cell/insert_cell). |
 | `cellType` | `code` \| `markdown` |  |  |
+
+## `plan`
+
+Save a plan as a Markdown FILE under .rbit/plans/ (works in Plan mode) instead of pasting it into the chat; action list/read show earlier plans. After saving, answer in 2-4 lines with the path. Put steps as a checklist (- [ ]) so progress can be ticked off.
+
+| Параметр | Тип | Обязателен | Описание |
+|---|---|---|---|
+| `action` | `write` \| `list` \| `read` |  |  |
+| `title` | `string` |  | write: short plan title (used for the file name). |
+| `content` | `string` |  | write: the plan in Markdown. |
+| `file` | `string` |  | write: an existing plan file name to revise; read: the plan to open. |
 
 ## `profile`
 

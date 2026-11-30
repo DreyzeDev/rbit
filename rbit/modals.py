@@ -7,7 +7,7 @@ import time
 
 from rich.table import Table
 from rich.text import Text
-from textual import on
+from textual import events, on
 from textual.app import ComposeResult
 from textual.binding import Binding
 from textual.containers import Horizontal, Vertical, VerticalScroll
@@ -49,6 +49,7 @@ PALETTE_ITEMS: list[tuple[str, str, str, str]] = [
     ("Session", "copy", "Copy the last answer", "ctrl+y"),
     ("Session", "search", "Search session messages", "ctrl+f"),
     ("Session", "diff", "View modified files diff summary", "/diff"),
+    ("Session", "plans", "List saved plans or open one (/plans 1)", "/plans"),
     ("Session", "clear", "Clear messages", "ctrl+l"),
     ("System", "stop_background", "Stop background shells", "f6"),
     ("System", "toggle_sidebar", "Toggle sidebar", "ctrl+b"),
@@ -134,6 +135,27 @@ HELP_MARKDOWN = """
 - `/search <query>` — search session messages and tool output
 - `/help` / `F1` — this screen
 """
+
+
+class PlanViewerModal(ModalScreen[None]):
+    """A saved plan (`.rbit/plans/*.md`) rendered as Markdown."""
+
+    BINDINGS = [Binding("escape", "close", "Close")]
+
+    def __init__(self, name: str, body: str) -> None:
+        super().__init__()
+        self.plan_name = name
+        self.body = body[:60000] + ("\n\n… (truncated)" if len(body) > 60000 else "")
+
+    def compose(self) -> ComposeResult:
+        with Vertical(classes="oc-modal help-modal"):
+            yield Static(_modal_header(f"Plan — {self.plan_name}"), classes="oc-modal-header")
+            with VerticalScroll(id="plan-scroll"):
+                yield Markdown(self.body, id="plan-content")
+            yield Label("esc close", classes="oc-modal-foot")
+
+    def action_close(self) -> None:
+        self.dismiss(None)
 
 
 class PromptHistoryModal(ModalScreen[str | None]):
@@ -1065,41 +1087,83 @@ class PermissionModeModal(ModalScreen[str | None]):
 
 
 class QuestionModal(ModalScreen[str | None]):
-    """Free-form/multiple-choice question from the agent."""
+    """A question from the agent: the text, numbered choices and, when wanted, a free-text answer.
 
-    BINDINGS = [Binding("escape", "cancel", "Cancel")]
+    With choices the free-text field stays hidden until "Type your own answer" is picked (or any
+    printable key is pressed), so the dialog is just the question and a short list."""
+
+    BINDINGS = [Binding("escape", "cancel", "Skip")]
+    OTHER_ID = "__other__"
 
     def __init__(self, question: str, options: list[str]) -> None:
         super().__init__()
         self.question = question
-        self.options = options
+        self.options = [o for o in options if o.strip()][:9]
 
     def compose(self) -> ComposeResult:
-        with Vertical(classes="oc-modal"):
-            yield Static(_modal_header("Agent question"), classes="oc-modal-header")
-            yield Static(Text(self.question), classes="oc-perm-body")
+        with Vertical(classes="oc-modal oc-question"):
+            yield Static(_modal_header("Question"), classes="oc-modal-header")
+            yield Static(Text(self.question.strip(), style="bold"), classes="oc-question-text")
             if self.options:
-                yield OptionList(
-                    *[Option(Text(option), id=str(index)) for index, option in enumerate(self.options)],
-                    id="question-options",
-                )
-            yield Input(placeholder="Type an answer...", id="question-input", classes="oc-modal-search")
-            yield Label("enter submit   esc cancel", classes="oc-modal-foot")
+                rows = [Option(Text(f"{index + 1}  {option}"), id=str(index)) for index, option in enumerate(self.options)]
+                rows.append(Option(Text("✎  Type your own answer", style="italic"), id=self.OTHER_ID))
+                yield OptionList(*rows, id="question-options", classes="oc-modal-list")
+            yield Input(placeholder="Your answer, then enter", id="question-input", classes="oc-modal-search", select_on_focus=False)
+            yield Label(self._hint(), id="question-hint", classes="oc-modal-foot")
+
+    def _hint(self, typing: bool = False) -> str:
+        if not self.options or typing:
+            return "enter send   esc " + ("back" if self.options else "skip")
+        return "↑↓ choose   1-9 quick pick   enter confirm   esc skip"
 
     def on_mount(self) -> None:
+        field = self.query_one("#question-input", Input)
         if self.options:
+            field.display = False
             self.query_one("#question-options", OptionList).focus()
         else:
-            self.query_one("#question-input", Input).focus()
+            field.focus()
+
+    def _show_input(self) -> None:
+        field = self.query_one("#question-input", Input)
+        field.display = True
+        field.focus()
+        self.query_one("#question-hint", Label).update(self._hint(typing=True))
 
     @on(OptionList.OptionSelected, "#question-options")
     def _option_selected(self, event: OptionList.OptionSelected) -> None:
+        if event.option.id == self.OTHER_ID:
+            self._show_input()
+            return
         index = int(event.option.id or 0)
         self.dismiss(self.options[index] if 0 <= index < len(self.options) else None)
 
+    def on_key(self, event: events.Key) -> None:
+        field = self.query_one("#question-input", Input)
+        if not self.options or field.has_focus:
+            return
+        if event.character and event.character in "123456789" and int(event.character) <= len(self.options):
+            event.stop()
+            self.dismiss(self.options[int(event.character) - 1])
+        elif event.is_printable and event.character and event.character.strip():
+            # typing starts a custom answer without having to pick the last row first
+            self._show_input()
+            field.value = event.character
+            field.cursor_position = len(field.value)
+            event.stop()
+
     @on(Input.Submitted, "#question-input")
     def _submitted(self, event: Input.Submitted) -> None:
-        self.dismiss(event.value.strip() or None)
+        answer = event.value.strip()
+        if answer:
+            self.dismiss(answer)
 
     def action_cancel(self) -> None:
+        field = self.query_one("#question-input", Input)
+        if self.options and field.display:  # back from the free-text field to the list
+            field.display = False
+            field.value = ""
+            self.query_one("#question-options", OptionList).focus()
+            self.query_one("#question-hint", Label).update(self._hint())
+            return
         self.dismiss(None)
