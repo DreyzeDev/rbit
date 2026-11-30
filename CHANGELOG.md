@@ -42,6 +42,8 @@ Everything listed under "Fixed" and "Changed" of 1.7.0 below that was added afte
 - `apply_patch` accepts a patch for several files: every file is applied in memory first and nothing is written unless all of them apply (a failure names the file; a file may appear once per patch).
 - New `run_tests` tool: runs the detected (or given) test command through `bash` (same approvals, sandbox, read-only and plan-mode rules) and returns a parsed list of failing tests (name, file:line, message) before the raw log; pytest, jest/vitest, `go test` (text and `-json`) and `cargo test` are understood, an unknown format returns the plain result (`rbit/testparse.py`).
 - Background shell jobs keep their output: `bash background=true` returns a job id and writes the output to `.rbit/jobs/job-*.log`; the new `job` tool lists jobs, tails the log, waits for readiness (a TCP port on 127.0.0.1 or a log regex, with a timeout) and stops a job (POSIX; on Windows the output is still discarded).
+- `git` tool gains read-only `conflicts` (every unmerged file with each conflict block: line range, ours and theirs, diff3 aware), `branches`, `stash_list` and `reflog`; stash/rebase/merge stay with `bash` and its approvals.
+- `normalize_shell_statement` reaches a fixpoint: a lone `\` or quote token ahead of `sudo`/`env` no longer hides the wrapper from deny rules in the first pass (found by the property test).
 - Subagent calls are checked against the daily / per-model budget; the context-overflow notice follows `locale`.
 - Scheduled (unattended) runs keep a 200-step cap unless `max_steps` is configured.
 - ACP reports `max_tokens`, `max_turn_requests` (step limit) and `refusal` (native provider errors) stop reasons.

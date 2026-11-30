@@ -147,3 +147,50 @@ def test_job_wait_for_port_reports_exit_and_timeout(tmp_path):
     assert not done.ok and "exited 3" in done.summary
     assert not slow.ok and "not ready" in slow.summary
     assert bad.summary == "bad match" and not missing.ok
+
+
+def test_parse_conflict_blocks_handles_diff3_and_unterminated():
+    from rbit.tools import parse_conflict_blocks
+
+    lines = ["a", "<<<<<<< HEAD", "x", "||||||| base", "b", "=======", "y", "z", ">>>>>>> feature", "tail",
+             "<<<<<<< HEAD", "open"]
+    blocks = parse_conflict_blocks(lines)
+    assert blocks == [(2, 9, "HEAD", "feature", ["x"], ["y", "z"])]
+
+
+def test_git_conflicts_and_listing_actions(tmp_path):
+    import subprocess
+
+    def git(*a):
+        subprocess.run(["git", "-c", "user.email=t@t", "-c", "user.name=t", *a], cwd=tmp_path, check=True,
+                       capture_output=True)
+
+    git("init", "-q", "-b", "main")
+    (tmp_path / "f.txt").write_text("one\n")
+    git("add", ".")
+    git("commit", "-qm", "base")
+    git("checkout", "-qb", "side")
+    (tmp_path / "f.txt").write_text("side\n")
+    git("commit", "-qam", "side")
+    git("checkout", "-q", "main")
+    (tmp_path / "f.txt").write_text("main\n")
+    git("commit", "-qam", "main")
+    subprocess.run(["git", "merge", "side"], cwd=tmp_path, capture_output=True)
+
+    async def go():
+        ex = _ex(tmp_path)
+        return [await ex.execute("git", {"action": a}) for a in ("conflicts", "branches", "stash_list", "reflog")]
+
+    conflicts, branches, stash, reflog = asyncio.run(go())
+    assert conflicts.summary == "1 conflict(s) in 1 file(s)"
+    assert "f.txt:1-5" in conflicts.output and "ours:   main" in conflicts.output and "theirs: side" in conflicts.output
+    assert branches.ok and "side" in branches.output and stash.ok and reflog.ok
+
+
+def test_shell_normalisation_reaches_a_fixpoint_for_lone_escape_tokens():
+    from rbit.tools import normalize_shell_statement
+
+    for cmd in ('\\"0', "\\ 0", "\\ sudo rm -rf x", "'' sudo rm x"):
+        once = normalize_shell_statement(cmd)
+        assert normalize_shell_statement(once) == once
+    assert normalize_shell_statement("\\ sudo rm -rf x") == "rm -rf x"

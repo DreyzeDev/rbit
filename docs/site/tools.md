@@ -54,11 +54,11 @@ Replace an exact string in an existing file (falls back to whitespace-normalized
 
 ## `git`
 
-Git helper: status, diff, log, show, blame (read-only), plus a guarded bisect (status/start/good/bad/skip/reset/log) to find the commit that introduced a regression. `bisect run` is refused.
+Git helper: status, diff, log, show, blame, branches, stash_list, reflog, conflicts (list merge-conflict blocks with ours/theirs; all read-only), plus a guarded bisect (status/start/good/bad/skip/reset/log) to find the commit that introduced a regression. `bisect run` is refused.
 
 | Параметр | Тип | Обязателен | Описание |
 |---|---|---|---|
-| `action` | `status` \| `diff` \| `log` \| `show` \| `blame` \| `bisect` \| `issue_list` \| `issue_view` \| `pr_list` \| `pr_view` \| `pr_diff` | да |  |
+| `action` | `status` \| `diff` \| `log` \| `show` \| `blame` \| `branches` \| `stash_list` \| `reflog` \| `conflicts` \| `bisect` \| `issue_list` \| `issue_view` \| `pr_list` \| `pr_view` \| `pr_diff` | да |  |
 | `number` | `integer` |  | GitHub issue or PR number for issue_view/pr_view/pr_diff. |
 | `subaction` | `status` \| `start` \| `good` \| `bad` \| `skip` \| `reset` \| `log` |  | Required when action is bisect. |
 | `rev` | `string` |  | Revision for bisect start/good/bad (commit, tag or HEAD). |

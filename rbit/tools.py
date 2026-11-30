@@ -197,7 +197,10 @@ _SYSTEM_BIN_DIRS = ("/usr/local/sbin/", "/usr/local/bin/", "/usr/sbin/", "/usr/b
 
 def _program_name(token: str) -> str:
     """`/bin/rm`, `"rm"` and `\\rm` are all `rm` for the danger and deny checks."""
-    token = token.strip("\"'").lstrip("\\")
+    previous = None
+    while token != previous:  # `\"rm` needs both strips, in either order
+        previous = token
+        token = token.strip("\"'").lstrip("\\")
     for prefix in _SYSTEM_BIN_DIRS:
         if token.startswith(prefix) and "/" not in token[len(prefix):]:
             return token[len(prefix):]
@@ -205,6 +208,18 @@ def _program_name(token: str) -> str:
 
 
 def normalize_shell_statement(statement: str) -> str:
+    """Runs `_normalize_once` to a fixpoint: a lone `\\` or quote token vanishes in one pass and can
+    expose a wrapper or another strip in the next, so one pass would not be idempotent."""
+    current = _normalize_once(statement)
+    for _ in range(8):
+        following = _normalize_once(current)
+        if following == current:
+            break
+        current = following
+    return current
+
+
+def _normalize_once(statement: str) -> str:
     """Collapses whitespace and strips `sudo`/`env`/`command`/`FOO=1` style wrappers.
 
     The result is what a deny rule or danger check should look at, so that
@@ -3623,6 +3638,14 @@ class ToolExecutor:
             cmd = ["show", "--stat", "--no-ext-diff", "--no-textconv", "HEAD"] + path_args
         elif action == "branch":
             cmd = ["rev-parse", "--abbrev-ref", "HEAD"]
+        elif action == "branches":
+            cmd = ["branch", "-vv", "--list", "--no-color"]
+        elif action == "stash_list":
+            cmd = ["stash", "list", f"--max-count={limit}"]
+        elif action == "reflog":
+            cmd = ["reflog", "--no-color", f"-{limit}"]
+        elif action == "conflicts":
+            return await self._git_conflicts(limit)
         elif action == "blame":
             if not raw_path:
                 return ToolResult(False, "blame needs path", "`path` is required for git blame.")
@@ -3632,7 +3655,7 @@ class ToolExecutor:
             return ToolResult(
                 False,
                 f"unsupported git action: {action}",
-                "Allowed read-only actions: status, diff, log, show, branch, blame. "
+                "Allowed read-only actions: status, diff, log, show, branch, branches, stash_list, reflog, conflicts, blame. "
                 "Bisect: action=`bisect` with `subaction` = status|start|good|bad|skip|reset|log.",
             )
 
@@ -3646,6 +3669,40 @@ class ToolExecutor:
         ok = proc.returncode == 0
         summary = f"git {action} · {len(output.splitlines())} line(s)"
         return ToolResult(ok, summary, output[:6000])
+
+    async def _git_conflicts(self, limit: int) -> ToolResult:
+        """Lists unmerged files with each conflict block (line range, ours, theirs) so a merge/rebase can be
+        resolved with `edit`/`apply_patch` without reading whole files. Read-only."""
+        try:
+            proc = await self._spawn_tool(safe_git("diff", "--name-only", "--diff-filter=U"))
+            out_b, _err = await asyncio.wait_for(proc.communicate(), timeout=20.0)
+        except Exception as exc:
+            return ToolResult(False, "git conflicts failed", f"git execution error: {exc}")
+        files = [ln.strip() for ln in out_b.decode("utf-8", errors="replace").splitlines() if ln.strip()]
+        if not files:
+            return ToolResult(True, "no conflicts", "No unmerged files.")
+        report: list[str] = []
+        total = 0
+        for rel in files[:limit]:
+            target = self.workspace / rel
+            if is_secret_file(target) and not self._secret_reads_allowed():
+                report.append(f"{rel}: skipped (credential file)")
+                continue
+            try:
+                lines = target.read_text(encoding="utf-8", errors="replace").splitlines()
+            except OSError:
+                report.append(f"{rel}: unreadable (deleted on one side?)")
+                continue
+            blocks = parse_conflict_blocks(lines)
+            total += len(blocks)
+            if not blocks:
+                report.append(f"{rel}: unmerged but no conflict markers (resolve with `git add`)")
+            for start, end, ours_label, theirs_label, ours, theirs in blocks:
+                report.append(f"{rel}:{start}-{end}  ours={ours_label or '?'} theirs={theirs_label or '?'}")
+                report.append("  ours:   " + " | ".join(x.strip() for x in ours[:6])[:300])
+                report.append("  theirs: " + " | ".join(x.strip() for x in theirs[:6])[:300])
+        more = f"\n... {len(files) - limit} more file(s)" if len(files) > limit else ""
+        return ToolResult(True, f"{total} conflict(s) in {len(files)} file(s)", redact_secrets("\n".join(report)) + more)
 
     #: Bisect subactions that move HEAD or refs, so they must clear permissions.
     _BISECT_MUTATING = frozenset({"start", "good", "bad", "skip", "reset", "run"})
@@ -5451,7 +5508,7 @@ OPENAI_TOOLS_SCHEMA: list[dict[str, Any]] = [
         "function": {
             "name": "git",
             "description": (
-                "Git helper: status, diff, log, show, blame (read-only), plus a "
+                "Git helper: status, diff, log, show, blame, branches, stash_list, reflog, conflicts (list merge-conflict blocks with ours/theirs; all read-only), plus a "
                 "guarded bisect (status/start/good/bad/skip/reset/log) to find the "
                 "commit that introduced a regression. `bisect run` is refused."
             ),
@@ -5466,6 +5523,10 @@ OPENAI_TOOLS_SCHEMA: list[dict[str, Any]] = [
                             "log",
                             "show",
                             "blame",
+                            "branches",
+                            "stash_list",
+                            "reflog",
+                            "conflicts",
                             "bisect",
                             "issue_list",
                             "issue_view",
@@ -5824,6 +5885,37 @@ OPENAI_TOOLS_SCHEMA.append(
         },
     }
 )
+
+
+def parse_conflict_blocks(lines: list[str]) -> list[tuple[int, int, str, str, list[str], list[str]]]:
+    """Finds `<<<<<<<`/`=======`/`>>>>>>>` blocks: (first line, last line, ours label, theirs label, ours, theirs).
+    A diff3 `|||||||` base section is skipped; an unterminated block is ignored."""
+    blocks = []
+    i = 0
+    while i < len(lines):
+        if lines[i].startswith("<<<<<<<"):
+            start, ours_label = i + 1, lines[i][7:].strip()
+            ours: list[str] = []
+            theirs: list[str] = []
+            part = "ours"
+            j = i + 1
+            while j < len(lines):
+                ln = lines[j]
+                if ln.startswith("|||||||"):
+                    part = "base"
+                elif ln.startswith("=======") and part != "theirs":
+                    part = "theirs"
+                elif ln.startswith(">>>>>>>"):
+                    blocks.append((start, j + 1, ours_label, ln[7:].strip(), ours, theirs))
+                    break
+                elif part == "ours":
+                    ours.append(ln)
+                elif part == "theirs":
+                    theirs.append(ln)
+                j += 1
+            i = j
+        i += 1
+    return blocks
 
 
 def detect_test_command(workspace: Path) -> str | None:
