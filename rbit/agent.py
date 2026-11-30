@@ -438,7 +438,7 @@ class _LoopGuard:
 
             # bounded work for multi-megabyte outputs: the length plus the first and last 8 KB
             sample = result_text if len(result_text) <= 16000 else f"{len(result_text)}|{result_text[:8000]}|{result_text[-8000:]}"
-            self._digests[-1] = hashlib.sha1(sample.encode("utf-8", "replace")).hexdigest()[:12]
+            self._digests[-1] = hashlib.sha1(sample.encode("utf-8", "replace"), usedforsecurity=False).hexdigest()[:12]
 
 
 class AgentEngine:

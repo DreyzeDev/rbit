@@ -1219,7 +1219,7 @@ def _run_test(workspace: Path, changed_only: bool, run: bool, as_json: bool) -> 
     if argv:
         proc = subprocess.run(argv, cwd=str(workspace), check=False)
     else:
-        proc = subprocess.run(command, cwd=str(workspace), shell=True, check=False)
+        proc = subprocess.run(command, cwd=str(workspace), shell=True, check=False)  # nosec B602
     return proc.returncode
 
 
@@ -1541,7 +1541,7 @@ def _run_import(workspace: Path, source: str, overwrite: bool = False) -> int:
         try:
             import urllib.request
 
-            with urllib.request.urlopen(source, timeout=20) as response:
+            with urllib.request.urlopen(source, timeout=20) as response:  # nosec B310
                 text = response.read().decode("utf-8", errors="replace")
         except Exception as exc:  # noqa: BLE001 - network/URL errors are user-facing
             console.print(f"[red]Download failed:[/] {markup_escape(str(exc))}")
@@ -2412,7 +2412,7 @@ def main(argv: list[str] | None = None) -> int:
                 description="Start a token-protected rbit server for the rbit iPhone app on your local network",
             )
             p.add_argument("--port", type=_port_arg, default=8333)
-            p.add_argument("--hostname", default="0.0.0.0", help="Hostname to listen on")
+            p.add_argument("--hostname", default="0.0.0.0", help="Hostname to listen on")  # nosec B104
             p.add_argument("-d", "--dir", help="Workspace directory")
             p.add_argument("--allow-outside", action="store_true")
             p.add_argument(
@@ -3649,7 +3649,7 @@ def _run_pair(url: str | None, remote: bool, yes: bool) -> int:
     bases: list[str]
     if url:
         bases = [url.rstrip("/")]
-    elif state is not None and state.host in ("0.0.0.0", "::"):
+    elif state is not None and state.host in ("0.0.0.0", "::"):  # nosec B104
         bases = [f"http://{ip}:{state.port}" for ip in _lan_ips()] or [state.url]
     else:
         bases = [state.url]  # type: ignore[union-attr]
@@ -5621,7 +5621,7 @@ def _run_serve(
                 if not safe:
                     import hashlib
 
-                    safe = "artifact-" + hashlib.sha1(name.encode("utf-8")).hexdigest()[:10]
+                    safe = "artifact-" + hashlib.sha1(name.encode("utf-8"), usedforsecurity=False).hexdigest()[:10]
                 if not Path(safe).suffix:
                     safe += ".md"
                 directory = storage.state_dir / "artifacts"
@@ -5888,7 +5888,7 @@ def _run_serve(
     if mobile:
         from urllib.parse import quote
 
-        show_host = hostname not in ("0.0.0.0", "::", "")
+        show_host = hostname not in ("0.0.0.0", "::", "")  # nosec B104
         if show_host:
             base = f"http://{hostname}:{args.port}"
             app_link = (

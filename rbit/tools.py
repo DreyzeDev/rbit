@@ -1861,7 +1861,9 @@ class ToolExecutor:
                 issues.append(f"{rel_path}: TOMLDecodeError: {err}")
         elif ext in (".xml", ".svg", ".xhtml"):
             try:
-                ET.fromstring(content)
+                if "<!ENTITY" in content:  # entity expansion (billion laughs) on untrusted files: refuse, do not parse
+                    raise ET.ParseError("entity declarations are not parsed (possible entity-expansion attack)")
+                ET.fromstring(content)  # nosec B314
             except ET.ParseError as err:
                 line, col = getattr(err, "position", (1, 1))
                 issues.append(f"{rel_path}:{line}:{col}: XMLParseError: {err}")

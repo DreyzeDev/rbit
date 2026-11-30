@@ -217,8 +217,8 @@ def _build_root(libc: ctypes.CDLL, spec: dict) -> None:
             _make_readonly(libc, dst)
 
     # the private /tmp first: granted paths that live under /tmp are bound on top of it
-    os.makedirs(target("/tmp"), exist_ok=True)
-    _mount(libc, "tmpfs", target("/tmp"), "tmpfs", MS_NOSUID | MS_NODEV, "mode=1777,size=256m")
+    os.makedirs(target("/tmp"), exist_ok=True)  # nosec B108
+    _mount(libc, "tmpfs", target("/tmp"), "tmpfs", MS_NOSUID | MS_NODEV, "mode=1777,size=256m")  # nosec B108
     os.makedirs(target("/dev"), exist_ok=True)
     _mount(libc, "tmpfs", target("/dev"), "tmpfs", MS_NOSUID, "mode=755,size=1m")
     for device in _DEVICES:

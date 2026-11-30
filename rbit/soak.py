@@ -225,7 +225,7 @@ def _run_verify(workspace: Path, cmd: str) -> tuple[bool, int, str]:
         proc = subprocess.run(
             cmd,
             cwd=str(workspace),
-            shell=True,
+            shell=True,  # nosec B602
             capture_output=True,
             text=True,
             errors="replace",

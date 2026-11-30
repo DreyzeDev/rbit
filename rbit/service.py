@@ -33,7 +33,7 @@ class ServiceState:
 
     @property
     def url(self) -> str:
-        host = "127.0.0.1" if self.host in ("0.0.0.0", "::") else self.host
+        host = "127.0.0.1" if self.host in ("0.0.0.0", "::") else self.host  # nosec B104
         if ":" in host and not host.startswith("["):
             host = f"[{host}]"  # an IPv6 literal needs brackets in a URL
         return f"http://{host}:{self.port}"
@@ -68,7 +68,7 @@ class ServiceStartError(RuntimeError):
 
 def _port_open(host: str, port: int) -> bool:
     """True when something accepts TCP connections on `host:port` (a busy server still does)."""
-    target = "127.0.0.1" if host in ("0.0.0.0", "", "::") else host
+    target = "127.0.0.1" if host in ("0.0.0.0", "", "::") else host  # nosec B104
     try:
         with socket.create_connection((target, port), timeout=0.5):
             return True
@@ -245,7 +245,7 @@ class ServiceManager:
             return active
         if port and _port_open(host, port):
             raise ServiceStartError(f"port {port} is already in use; pick another with --port")
-        chosen = port or _free_port(host=host if host not in ("0.0.0.0", "::") else "127.0.0.1")
+        chosen = port or _free_port(host=host if host not in ("0.0.0.0", "::") else "127.0.0.1")  # nosec B104
         log_path = self.state_path.parent / "service.log"
         log_path.parent.mkdir(parents=True, exist_ok=True)
         log_file = open(log_path, "a", encoding="utf-8")  # noqa: SIM115 - handed to the child

@@ -83,7 +83,7 @@ def landlock_argv(argv: list[str], policy: Policy) -> list[str]:
 
 def bwrap_argv(argv: list[str], policy: Policy) -> list[str]:
     ws = str(policy.workspace)
-    out = ["bwrap", "--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc", "--tmpfs", "/tmp"]
+    out = ["bwrap", "--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc", "--tmpfs", "/tmp"]  # nosec B108
     # /run and /mnt hold the sockets that matter (ssh-agent, docker, D-Bus, the WSL bridge)
     out += ["--tmpfs", "/run", "--tmpfs", "/mnt"]
     home = os.environ.get("HOME")

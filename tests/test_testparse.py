@@ -683,3 +683,28 @@ def test_auth_throttle_memory_stays_bounded():
     for i in range(500):
         t.failure(f"10.1.{i // 250}.{i % 250}", 1000 + i * 100)
     assert len(t._failures) <= 100
+
+
+def test_xml_diagnostics_refuse_entity_declarations_but_accept_normal_documents():
+    from rbit.tools import ToolExecutor
+
+    bomb = '<?xml version="1.0"?><!DOCTYPE l [<!ENTITY a "aaaa"><!ENTITY b "&a;&a;&a;&a;">]><l>&b;</l>'
+    issues = ToolExecutor.diagnose_content("x.xml", bomb)
+    assert issues and "entity" in issues[0].lower()
+    assert ToolExecutor.diagnose_content("ok.xml", "<a><b/></a>") == []
+    assert ToolExecutor.diagnose_content("bad.svg", "<svg><g></svg>")
+
+
+def test_ci_runs_bandit_and_security_policy_lists_the_nosec_reasons():
+    from pathlib import Path
+
+    root = Path(__file__).resolve().parent.parent
+    ci = (root / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
+    assert "bandit -q -r rbit -ll" in ci
+    policy = (root / "SECURITY.md").read_text(encoding="utf-8")
+    for rule in ("B602", "B104", "B108", "B310", "B314"):
+        assert rule in policy
+    for path in (root / "rbit").rglob("*.py"):
+        for number, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
+            if "hashlib.sha1(" in line or "hashlib.md5(" in line:
+                assert "usedforsecurity=False" in line, f"{path.name}:{number} uses a weak hash for a non-security digest without saying so"

@@ -37,6 +37,14 @@ jobs:
       - name: Mypy
         run: python -m mypy
 
+      # Medium and high findings must be fixed or marked `# nosec Bxxx` where the code is deliberate
+      # (the reasons are listed in SECURITY.md); low findings are noise for a tool that runs commands.
+      - name: Bandit
+        if: matrix.python-version == '3.12'
+        run: |
+          pip install bandit
+          bandit -q -r rbit -ll
+
       - name: CLI smoke
         run: |
           python -m pip install --no-deps .
