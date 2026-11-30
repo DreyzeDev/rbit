@@ -89,7 +89,7 @@ READONLY_BASH_PREFIXES = (
 )
 
 READONLY_TOOLS: frozenset[str] = frozenset(
-    {"read", "glob", "grep", "webfetch", "websearch", "diagnostics", "lint", "symbols", "git", "list_changes", "skill", "risk_review", "read_many_files", "lsp", "sql", "repo_map"}
+    {"read", "glob", "grep", "webfetch", "websearch", "diagnostics", "lint", "symbols", "git", "list_changes", "skill", "risk_review", "read_many_files", "lsp", "sql", "repo_map", "search"}
 )
 
 MUTATING_TOOLS: frozenset[str] = frozenset({"write", "edit", "multi_edit", "apply_patch"})
@@ -1330,6 +1330,7 @@ class ToolExecutor:
         self._webfetch_cache: dict[str, tuple[float, str]] = {}
         self._websearch_cache: dict[str, tuple[float, str]] = {}
         self._file_cache: tuple[float, list[str]] | None = None
+        self._search_index: Any = None
         self.session_readonly: bool = False
         self.extra_roots: list[Path] = []
         self._listing_truncated: bool = False
@@ -2362,6 +2363,8 @@ class ToolExecutor:
                 res = await self._tool_webfetch(args)
             elif name == "websearch":
                 res = await self._tool_websearch(args)
+            elif name == "search":
+                res = await asyncio.to_thread(self._tool_search, args)
             elif name == "repo_map":
                 res = await asyncio.to_thread(self._tool_repo_map, args)
             elif name == "sql":
@@ -3562,11 +3565,55 @@ class ToolExecutor:
                     found.append(f"{rel}:{lineno}: {match.group(1)} {match.group(2).strip()[:90]}")
         return found
 
+    def _tool_search(self, args: dict[str, Any]) -> ToolResult:
+        """BM25-ranked code search over the workspace (see `search_index`)."""
+        from .search_index import MAX_FILE_BYTES, SearchIndex
+
+        query = str(args.get("query") or "").strip()
+        if not query:
+            return ToolResult(False, "search needs query", "Pass `query`: words describing the code you are looking for.")
+        try:
+            limit = max(1, min(int(args.get("limit") or 8), 30))
+        except (TypeError, ValueError):
+            limit = 8
+        prefix = str(args.get("path") or "").strip()
+        while prefix.startswith("./"):
+            prefix = prefix[2:]
+        index = self._search_index
+        if index is None:
+            index = self._search_index = SearchIndex()
+        stamps: list[tuple[str, tuple[float, int]]] = []
+        for rel in self.list_workspace_files(limit=self.MAX_LISTED_FILES):
+            full = self.workspace / rel
+            try:
+                st = full.stat()
+            except OSError:
+                continue
+            if st.st_size > MAX_FILE_BYTES or full.suffix.lower() in _BINARY_SUFFIXES or is_secret_file(full):
+                continue
+            stamps.append((rel, (st.st_mtime, st.st_size)))
+
+        def read(rel: str) -> str | None:
+            try:
+                data = (self.workspace / rel).read_bytes()
+            except OSError:
+                return None
+            return None if b"\0" in data[:2048] else data.decode("utf-8", errors="replace")
+
+        index.refresh(stamps, read)
+        hits = index.search(query, limit=limit, prefix=prefix)
+        if not hits:
+            return ToolResult(True, "search · 0 hit(s)", "No match. Try other words, or use grep for an exact string.")
+        lines = [f"{c.path}:{c.start}-{c.end}  score {score:.1f}  {c.preview}" for score, c in hits]
+        return ToolResult(True, f"search · {len(hits)} hit(s)", redact_secrets("\n".join(lines)))
+
     def _tool_repo_map(self, args: dict[str, Any]) -> ToolResult:
         """Ranked overview of the source files (most imported first) with what each defines."""
         from .repomap import MAX_FILE_BYTES, build_repo_map
 
-        prefix = str(args.get("path") or "").strip().lstrip("./")
+        prefix = str(args.get("path") or "").strip()
+        while prefix.startswith("./"):
+            prefix = prefix[2:]
         try:
             budget = max(500, min(int(args.get("budget") or 4000), 20000))
         except (TypeError, ValueError):
@@ -5859,6 +5906,22 @@ OPENAI_TOOLS_SCHEMA: list[dict[str, Any]] = [
     {
         "type": "function",
         "function": {
+            "name": "search",
+            "description": "Ranked code search (BM25 over code chunks, camelCase/snake_case split into words, definitions boosted). Describe what the code does in a few words; returns path:lines with a preview. Use grep for an exact string.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "query": {"type": "string", "description": "Words, e.g. 'retry failed provider request'."},
+                    "path": {"type": "string", "description": "Only files under this directory prefix."},
+                    "limit": {"type": "integer", "description": "Hits to return (default 8, max 30)."},
+                },
+                "required": ["query"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
             "name": "repo_map",
             "description": "Ranked map of the repository: source files ordered by how many others import them, with the classes/functions each defines. Use it first to find where to work instead of repeated grep.",
             "parameters": {
@@ -5998,6 +6061,12 @@ OPENAI_TOOLS_SCHEMA.append(
             },
         },
     }
+)
+
+
+_BINARY_SUFFIXES = frozenset(
+    ".png .jpg .jpeg .gif .webp .ico .pdf .zip .gz .tar .tgz .7z .rar .exe .dll .so .dylib .bin .woff .woff2 "
+    ".ttf .otf .mp3 .mp4 .mov .avi .wasm .pyc .class .jar .db .sqlite .lock".split()
 )
 
 

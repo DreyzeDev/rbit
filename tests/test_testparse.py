@@ -344,3 +344,59 @@ def test_repo_map_tool_skips_secret_files_and_respects_prefix(tmp_path):
     (tmp_path / ".env").write_text("TOKEN=abc\n")
     res = asyncio.run(_ex(tmp_path).execute("repo_map", {}))
     assert res.ok and "def visible" in res.output and ".env" not in res.output
+
+
+def test_review_fixes_for_toolargs_repomap_and_config_warnings():
+    from rbit.configcheck import plaintext_secret_warnings
+    from rbit.repomap import build_repo_map
+    from rbit.toolargs import load_tool_args
+
+    assert load_tool_args('{"a": 1}{"b": 2}')[0] is None
+    assert load_tool_args('{"a": 1} ok')[0] == {"a": 1}
+    # a bare stdlib-style name must not link to a nested local module of the same name
+    src = {"pkg/types.py": "class T: ...\n", "pkg/x.py": "import types\n", "pkg/y.py": "import pkg.types\n"}
+    out = build_repo_map(sorted(src), lambda p: src.get(p))
+    assert "pkg/types.py (imported by 1)" in out
+    assert plaintext_secret_warnings({"api_key_env": "OPENAI_API_KEY", "token_file": "~/.tok", "api_key": "OPENAI_API_KEY"}) == []
+
+
+def test_repo_map_prefix_keeps_leading_dots(tmp_path):
+    (tmp_path / ".hidden").mkdir()
+    (tmp_path / ".hidden" / "m.py").write_text("def inside(): ...\n")
+    (tmp_path / "other.py").write_text("def outside(): ...\n")
+    ex = _ex(tmp_path)
+    res = asyncio.run(ex.execute("repo_map", {"path": "./.hidden"}))
+    assert "def outside" not in res.output
+
+
+def test_tokenize_splits_identifiers():
+    from rbit.search_index import tokenize
+
+    assert tokenize("parseToolArgs") == ["parse", "tool", "args"]
+    assert tokenize("parse_tool_args HTTPServer v2") == ["parse", "tool", "args", "http", "server"]
+
+
+def test_search_ranks_definitions_and_refreshes_incrementally(tmp_path):
+    (tmp_path / "retry.py").write_text(
+        "import time\n\ndef retry_failed_request(call, attempts=3):\n    for i in range(attempts):\n"
+        "        try:\n            return call()\n        except Exception:\n            time.sleep(i)\n")
+    (tmp_path / "other.py").write_text("def unrelated():\n    return 'a request is mentioned here once'\n")
+    (tmp_path / "blob.bin").write_bytes(b"\0\1\2retry")
+    (tmp_path / ".env").write_text("RETRY_TOKEN=abc\n")
+    ex = _ex(tmp_path)
+
+    def search(q, **kw):
+        return asyncio.run(ex.execute("search", {"query": q, **kw}))
+
+    res = search("retry failed request")
+    assert res.ok and res.output.splitlines()[0].startswith("retry.py:1-8")
+    assert ".env" not in res.output and "blob.bin" not in res.output
+    assert search("zzzz nothing").summary == "search · 0 hit(s)"
+    (tmp_path / "late.py").write_text("def brand_new_widget_factory():\n    pass\n")
+    ex.invalidate_file_cache()
+    assert "late.py" in search("widget factory").output  # picked up without rebuilding everything
+    (tmp_path / "late.py").unlink()
+    ex.invalidate_file_cache()
+    assert "late.py" not in search("widget factory").output
+    assert not search("").ok
+    assert "other.py" not in search("request", path="retry").output  # prefix narrows

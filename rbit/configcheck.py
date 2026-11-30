@@ -76,6 +76,9 @@ def validate_config(cfg: dict[str, Any]) -> list[str]:
 _SECRET_KEY_RE = re.compile(r"(api[_-]?key|token|secret|password|passwd|authorization|credential)", re.I)
 
 
+_ENV_NAME_RE = re.compile(r"^[A-Z][A-Z0-9_]{2,}$")  # `OPENAI_API_KEY`: the name of a variable, not a secret
+
+
 def _is_reference(value: str) -> bool:
     v = value.strip()
     return not v or v == "keyring" or v.startswith(("$", "env:", "${", "keyring:", "%"))
@@ -95,7 +98,13 @@ def plaintext_secret_warnings(cfg: dict[str, Any]) -> list[str]:
             for key, value in node.items():
                 where = f"{path}.{key}" if path else str(key)
                 if isinstance(value, str):
-                    if _SECRET_KEY_RE.search(str(key)) and not _is_reference(value) and len(value.strip()) >= 8:
+                    if (
+                        _SECRET_KEY_RE.search(str(key))
+                        and not re.search(r"(_env|_file|_path|_cmd|_command|_url|_name|_header)$", str(key), re.I)
+                        and not _is_reference(value)
+                        and not _ENV_NAME_RE.match(value.strip())
+                        and len(value.strip()) >= 8
+                    ):
                         found.append(where)
                 else:
                     walk(value, where, depth + 1)

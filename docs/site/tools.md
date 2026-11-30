@@ -2,7 +2,7 @@
 
 Страница создаётся скриптом `scripts/gen_tool_docs.py` из схем инструментов; не правьте её вручную.
 
-Всего встроенных инструментов: **31**. Инструменты MCP и навыки добавляются поверх них.
+Всего встроенных инструментов: **32**. Инструменты MCP и навыки добавляются поверх них.
 
 ## `apply_patch`
 
@@ -233,6 +233,16 @@ Create, list, or remove scheduled prompts (every 30m, daily 09:30, or ISO dateti
 | `id` | `string` |  |  |
 | `model` | `string` |  |  |
 | `agent` | `string` |  |  |
+
+## `search`
+
+Ranked code search (BM25 over code chunks, camelCase/snake_case split into words, definitions boosted). Describe what the code does in a few words; returns path:lines with a preview. Use grep for an exact string.
+
+| Параметр | Тип | Обязателен | Описание |
+|---|---|---|---|
+| `query` | `string` | да | Words, e.g. 'retry failed provider request'. |
+| `path` | `string` |  | Only files under this directory prefix. |
+| `limit` | `integer` |  | Hits to return (default 8, max 30). |
 
 ## `sql`
 

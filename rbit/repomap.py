@@ -97,7 +97,9 @@ def build_repo_map(
                             break
                 else:
                     hit = py_keys.get(name)
-                    if hit:
+                    # a bare `import types` must not point at some local types.py: one-word names only
+                    # count for top-level files
+                    if hit and ("." in name or "/" not in hit):
                         targets.add(hit)
         else:
             defs_by_file[f] = [f"export {m}" for m in _JS_EXPORT_RE.findall(text)[:8]]

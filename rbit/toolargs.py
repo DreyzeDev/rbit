@@ -103,6 +103,8 @@ def load_tool_args(raw: Any) -> tuple[dict[str, Any] | None, str]:
     if candidate is None:
         return None, ""
     if candidate != text:
+        if "{" in text[text.find(candidate) + len(candidate):]:
+            return None, ""  # two objects back to back: which one is meant is a guess
         notes.append("dropped text around the object")
     repaired = _outside_strings(candidate, lambda part: _PY_LITERAL_RE.sub(lambda m: " " + _PY_MAP[m.group(1)], part))
     repaired = _outside_strings(repaired, lambda part: _TRAILING_COMMA_RE.sub(r"\1", part))
