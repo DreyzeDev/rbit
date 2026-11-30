@@ -2884,3 +2884,19 @@ def test_provider_errors_are_parsed_once_and_drive_failover_and_unavailability()
     assert parse_provider_error("It returns Gemini API error (429) when quota runs out.\n\nDone.") is None
     assert parse_provider_error("All fine.") is None
     assert parse_provider_error("x\n\nAnthropic turn stopped: step limit (5) reached.").kind == "stopped"
+
+
+@pytest.mark.asyncio
+async def test_apply_patch_accepts_a_single_indentation_drift_but_not_an_ambiguous_one(tmp_path: Path) -> None:
+    from rbit.models import Session
+    from rbit.tools import ToolExecutor
+
+    ex = ToolExecutor(workspace=tmp_path, session=Session(), get_config=lambda: {})
+    (tmp_path / "a.py").write_text("def f():\n    x = 1\n    return x\n", encoding="utf-8")
+    patch = "--- a/a.py\n+++ b/a.py\n@@ -1,3 +1,3 @@\n def f():\n x = 1\n-return x\n+    return x + 1\n"  # context lost its indent
+    res = await ex.execute("apply_patch", {"patch": patch}, "build")
+    assert res.ok and "ignoring indentation" in res.output
+    assert (tmp_path / "a.py").read_text(encoding="utf-8") == "def f():\n    x = 1\n    return x + 1\n"
+    (tmp_path / "b.py").write_text("if a:\n    y = 1\nif b:\n    y = 1\n", encoding="utf-8")
+    amb = "--- a/b.py\n+++ b/b.py\n@@ -1,1 +1,1 @@\n-y = 1\n+y = 2\n"
+    assert not (await ex.execute("apply_patch", {"patch": amb}, "build")).ok  # two places match: refuse, never guess

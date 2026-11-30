@@ -3025,6 +3025,14 @@ class ToolExecutor:
             return False
         return all(output[pos + i] == line or output[pos + i].rstrip() == line.rstrip() for i, line in enumerate(block))
 
+    @staticmethod
+    def _lines_match_loose(output: list[str], block: list[str], pos: int) -> bool:
+        """Like `_lines_match`, but indentation and runs of inner whitespace do not matter (a model often
+        re-indents the context lines it copies)."""
+        if pos < 0 or pos + len(block) > len(output):
+            return False
+        return all(" ".join(output[pos + i].split()) == " ".join(line.split()) for i, line in enumerate(block))
+
     def _tool_apply_patch(self, args: dict[str, Any]) -> ToolResult:
         patch = str(args.get("patch", "")).strip("\n")
         if not patch.strip():
@@ -3049,6 +3057,7 @@ class ToolExecutor:
         output = list(lines)
         cursor = 0
         delta = 0
+        loose_hunks = 0
         for old_start, _old_len, hunk_lines in hunks:
             old_block = [ln[1:] for ln in hunk_lines if ln[0] in (" ", "-")]
             new_block = [ln[1:] for ln in hunk_lines if ln[0] in (" ", "+")]
@@ -3078,6 +3087,14 @@ class ToolExecutor:
                 candidates = [
                     p for p in range(cursor, len(output) - len(old_block) + 1) if self._lines_match(output, old_block, p)
                 ]
+                if not candidates and any(line.strip() for line in old_block):
+                    # Indentation drift: accept the hunk only when exactly one place matches ignoring it.
+                    loose = [
+                        p for p in range(cursor, len(output) - len(old_block) + 1) if self._lines_match_loose(output, old_block, p)
+                    ]
+                    if len(loose) == 1:
+                        candidates = loose
+                        loose_hunks += 1
                 if not candidates:
                     at = min(hint, len(output))
                     mismatch = 0
@@ -3138,6 +3155,8 @@ class ToolExecutor:
             rel,
             new_content,
         )
+        if loose_hunks:
+            out += f"\nNote: {loose_hunks} hunk(s) matched ignoring indentation; check the result."
         return ToolResult(True, summary, out, diff=printable(diff))
 
     MAX_GLOB_RESULTS = 100
