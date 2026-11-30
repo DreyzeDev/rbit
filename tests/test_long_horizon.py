@@ -393,7 +393,7 @@ def test_progress_note_every_thirty_steps_without_a_file_change() -> None:
     guard = _LoopGuard()
     notes = [guard.progress(["read"]) for _ in range(61)]
     assert [i + 1 for i, n in enumerate(notes) if n] == [30, 60]
-    assert "30 steps in a row changed no file" in notes[29] and "question tool" in notes[29]
+    assert "30 steps in a row used no file-editing tool" in notes[29] and "bash are not counted" in notes[29] and "question tool" in notes[29]
     guard.progress(["read"] * 1)
     assert guard.progress(["edit"]) == "" and guard._idle == 0  # a change resets the count
     assert not any(guard.progress(["grep"]) for _ in range(29))

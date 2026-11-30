@@ -27,6 +27,7 @@ from .models import (
     Session,
     ToolCallRecord,
     count_tokens,
+    default_max_output_tokens,
     get_model_info,
     infer_priced,
     short_id,
@@ -425,8 +426,8 @@ class _LoopGuard:
         if self._idle % self.IDLE_NUDGE_EVERY:
             return ""
         return (
-            f"\n\n[Progress check] {self._idle} steps in a row changed no file. If you are still exploring on "
-            "purpose, carry on. If you are stuck or going in circles, stop, say what you know and what blocks you, "
+            f"\n\n[Progress check] {self._idle} steps in a row used no file-editing tool (write/edit/apply_patch; "
+            "changes made through bash are not counted). If you are still exploring on purpose, carry on. If you are stuck or going in circles, stop, say what you know and what blocks you, "
             "and ask the user (question tool) instead of exploring further."
         )
 
@@ -2232,7 +2233,7 @@ class AgentEngine:
                 payload: dict[str, Any] = {
                     "contents": contents,
                     "systemInstruction": {"parts": [{"text": system_text}]},
-                    "generationConfig": {"maxOutputTokens": int(cfg.get("max_tokens") or 8192)},
+                    "generationConfig": {"maxOutputTokens": int(cfg.get("max_tokens") or default_max_output_tokens(model_id))},
                 }
                 if tools:  # plan mode too: the executor enforces read-only, and the history may hold tool blocks
                     payload["tools"] = [{"functionDeclarations": tools}]
@@ -2557,8 +2558,8 @@ class AgentEngine:
             "Content-Type": "application/json",
             **(cfg.get("extra_headers") or {}),
         }
-        # Claude 3 Opus/Sonnet/Haiku stop at 4096 output tokens; everything newer writes far more.
-        max_tokens = int(cfg.get("max_tokens") or (4096 if re.search(r"claude-3-(opus|sonnet|haiku)", model.lower()) else 8192))
+        # By model family: Claude 3 stops at 4096 output tokens, newer models write far more.
+        max_tokens = int(cfg.get("max_tokens") or default_max_output_tokens(model))
         client_ctx = self.http_client or _http_client(120.0)
         max_steps = self._step_limit(cfg, agent_mode)
         loop_guard = _LoopGuard()

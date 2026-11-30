@@ -5,6 +5,7 @@ from __future__ import annotations
 from dataclasses import asdict, dataclass, field
 from datetime import datetime
 from typing import Any
+import re
 import uuid
 
 try:
@@ -418,3 +419,24 @@ def search_session(
             snippet = " ".join(haystack[start : pos + len(q) + 60].split())
             hits.append((m.id, f"Tool {tc.name}", snippet))
     return hits
+
+
+def default_max_output_tokens(model_id: str) -> int:
+    """Output-token budget to request when the config sets no `max_tokens`.
+
+    Native Anthropic and Gemini requests need an explicit number. A flat 8192 cut long answers and file
+    writes short on models that can produce far more, so the value follows the model family. Figures are
+    deliberately below each family's documented maximum: a too-high value is rejected by the API, a
+    too-low one only truncates, and `max_tokens` in the config always wins."""
+    name = model_id.lower().rsplit("/", 1)[-1]
+    if "claude" in name:
+        if re.search(r"claude-3-(opus|sonnet|haiku)", name):
+            return 4096
+        if re.search(r"claude-3-5|claude-3\.5", name):
+            return 8192
+        return 16000  # 3.7 and everything newer allow at least 32k
+    if "gemini" in name:
+        if re.search(r"gemini-(1\.|2\.0)", name):
+            return 8192
+        return 32768  # 2.5 and newer allow 64k
+    return 8192

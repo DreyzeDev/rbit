@@ -494,3 +494,13 @@ def test_profile_tool_finds_the_hot_function(tmp_path):
     assert not asyncio.run(ex.execute("profile", {"script": "missing.py"})).ok
     ex.session_readonly = True
     assert "read-only" in asyncio.run(ex.execute("profile", {"script": "slow.py"})).summary
+
+
+def test_default_max_output_tokens_follows_the_model_family():
+    from rbit.models import default_max_output_tokens as d
+
+    assert d("claude-3-opus-20240229") == 4096 and d("anthropic/claude-3-haiku") == 4096
+    assert d("claude-3-5-sonnet-latest") == 8192 and d("claude-3.5-haiku") == 8192
+    assert d("claude-sonnet-4-5") == 16000 and d("claude-opus-4-1") == 16000 and d("claude-3-7-sonnet") == 16000
+    assert d("gemini-1.5-pro") == 8192 and d("gemini-2.0-flash") == 8192 and d("models/gemini-2.5-pro") == 32768
+    assert d("something-else") == 8192 and d("") == 8192
