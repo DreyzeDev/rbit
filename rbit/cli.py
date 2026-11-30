@@ -5140,6 +5140,10 @@ def _run_serve(
     HEARTBEAT_SECONDS = 15.0
     BODY_READ_TIMEOUT = 30.0
 
+    from rbit.throttle import AuthThrottle
+
+    auth_throttle = AuthThrottle()
+
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, *a) -> None:  # quiet
             return
@@ -5207,9 +5211,21 @@ def _run_serve(
 
         def _begin(self) -> bool:
             """Authorize, then normalise `self.path` (query string stripped) once."""
+            client = str(self.client_address[0]) if self.client_address else "?"
+            wait = auth_throttle.retry_after(client, time.monotonic())
+            if wait:  # too many wrong tokens from this address: do not even look at this one
+                self.send_response(429)
+                self._cors()
+                self.send_header("Retry-After", str(wait))
+                self.send_header("Content-Type", "application/json")
+                self.end_headers()
+                self.wfile.write(b'{"error":"too many failed attempts"}')
+                return False
             if not self._authorized():
+                auth_throttle.failure(client, time.monotonic())
                 self._deny()
                 return False
+            auth_throttle.success(client)
             from urllib.parse import urlsplit
 
             self.raw_path = self.path

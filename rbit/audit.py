@@ -145,18 +145,24 @@ def _file_lock(fh: Any) -> Iterator[None]:
 
 
 def _last_line(path: Path) -> str:
-    """The last non-empty line of a file ('' when none), read from the end."""
+    """The last non-empty line of a file ('' when none), read from the end in growing chunks so a line
+    longer than one chunk is still returned whole (its hash must match what `verify` computes)."""
     try:
         with path.open("rb") as fh:
             fh.seek(0, os.SEEK_END)
             size = fh.tell()
-            chunk = min(size, 65536)
-            fh.seek(size - chunk)
-            data = fh.read().decode("utf-8", "replace")
+            chunk = 65536
+            while True:
+                chunk = min(size, chunk)
+                fh.seek(size - chunk)
+                data = fh.read().decode("utf-8", "replace")
+                lines = [ln for ln in data.splitlines() if ln.strip()]
+                # complete when the chunk reaches the file start, or holds a line break before the last line
+                if chunk >= size or len(lines) >= 2:
+                    return lines[-1] if lines else ""
+                chunk *= 4
     except OSError:
         return ""
-    lines = [ln for ln in data.splitlines() if ln.strip()]
-    return lines[-1] if lines else ""
 
 
 class AuditLog:
@@ -205,6 +211,7 @@ class AuditLog:
                         last = _last_line(earlier[-1]) if earlier else ""
                     entry["prev"] = _line_hash(last) if last else ""
                     fh.write(json.dumps(entry, ensure_ascii=False, default=str) + "\n")
+                    fh.flush()  # the next writer reads the last line as soon as the lock is released
         except (OSError, TypeError, ValueError):
             return
 

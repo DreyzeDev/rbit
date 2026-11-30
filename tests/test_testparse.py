@@ -628,3 +628,58 @@ def test_audit_verify_command(tmp_path, capsys):
     day.write_text(day.read_text().replace('"read"', '"bash"', 1))
     assert _run_audit(tmp_path, "verify", day=None, lines=40, as_json=True) == 1
     assert json.loads(capsys.readouterr().out)["ok"] is False
+
+
+def test_audit_chain_handles_very_long_lines_and_parallel_writers(tmp_path):
+    import threading
+
+    from rbit.audit import AuditLog
+
+    log = AuditLog(tmp_path)
+    log.record("note", blob="x" * 300_000)  # longer than one read chunk (clipped or not, the chain must hold)
+    log.tool_call("read", {}, ok=True)
+    assert log.verify()["ok"]
+
+    def writer(n: int) -> None:
+        mine = AuditLog(tmp_path)
+        for i in range(25):
+            mine.tool_call("read", {"w": n, "i": i}, ok=True)
+
+    threads = [threading.Thread(target=writer, args=(n,)) for n in range(4)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    report = log.verify()
+    assert report["ok"], report["problems"][:3]
+    assert report["entries"] == 102
+
+
+def test_auth_throttle_locks_out_after_repeated_failures():
+    from rbit.throttle import AuthThrottle
+
+    t = AuthThrottle(max_failures=3, window=10, lockout=30)
+    for i in range(2):
+        t.failure("10.0.0.5", 100 + i)
+    assert t.retry_after("10.0.0.5", 102) == 0
+    t.failure("10.0.0.5", 102)
+    assert 25 < t.retry_after("10.0.0.5", 103) <= 30
+    assert t.retry_after("10.0.0.6", 103) == 0  # other addresses are not affected
+    assert t.retry_after("10.0.0.5", 133) == 0  # lock expires
+    t.failure("10.0.0.7", 200)
+    t.failure("10.0.0.7", 215)  # the first failure aged out of the window
+    t.failure("10.0.0.7", 216)
+    assert t.retry_after("10.0.0.7", 217) == 0
+    t.success("10.0.0.7")
+    for i in range(50):
+        t.failure("127.0.0.1", 300 + i)
+    assert t.retry_after("127.0.0.1", 351) == 0  # loopback is exempt
+
+
+def test_auth_throttle_memory_stays_bounded():
+    from rbit.throttle import AuthThrottle
+
+    t = AuthThrottle(max_keys=50)
+    for i in range(500):
+        t.failure(f"10.1.{i // 250}.{i % 250}", 1000 + i * 100)
+    assert len(t._failures) <= 100
