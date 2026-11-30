@@ -89,7 +89,7 @@ READONLY_BASH_PREFIXES = (
 )
 
 READONLY_TOOLS: frozenset[str] = frozenset(
-    {"read", "glob", "grep", "webfetch", "websearch", "diagnostics", "lint", "symbols", "git", "list_changes", "skill", "risk_review", "read_many_files", "lsp", "sql", "repo_map", "search", "diagram"}
+    {"read", "glob", "grep", "webfetch", "websearch", "diagnostics", "lint", "symbols", "git", "list_changes", "skill", "risk_review", "read_many_files", "lsp", "sql", "repo_map", "search", "diagram", "codemod"}
 )
 
 MUTATING_TOOLS: frozenset[str] = frozenset({"write", "edit", "multi_edit", "apply_patch"})
@@ -2365,6 +2365,8 @@ class ToolExecutor:
                 res = await self._tool_webfetch(args)
             elif name == "websearch":
                 res = await self._tool_websearch(args)
+            elif name == "codemod":
+                res = await asyncio.to_thread(self._tool_codemod, args)
             elif name == "diagram":
                 res = await asyncio.to_thread(self._tool_diagram, args)
             elif name == "search":
@@ -3568,6 +3570,38 @@ class ToolExecutor:
                 if match:
                     found.append(f"{rel}:{lineno}: {match.group(1)} {match.group(2).strip()[:90]}")
         return found
+
+    def _tool_codemod(self, args: dict[str, Any]) -> ToolResult:
+        """Rename a Python identifier everywhere (NAME tokens only) and return the patch; writes nothing."""
+        from .codemod import rename_patch, valid_identifier
+
+        old = str(args.get("old") or "").strip()
+        new = str(args.get("new") or "").strip()
+        if not valid_identifier(old) or not valid_identifier(new):
+            return ToolResult(False, "bad identifier", "`old` and `new` must be plain Python identifiers (not keywords).")
+        if old == new:
+            return ToolResult(False, "nothing to rename", "`old` and `new` are the same.")
+        prefix = str(args.get("path") or "").strip()
+        while prefix.startswith("./"):
+            prefix = prefix[2:]
+
+        def read(rel: str) -> str | None:
+            full = self.workspace / rel
+            try:
+                if is_secret_file(full) or full.stat().st_size > 1_000_000:
+                    return None
+                return full.read_text(encoding="utf-8")
+            except (OSError, UnicodeDecodeError):
+                return None
+
+        files = [f for f in self.list_workspace_files(limit=self.MAX_LISTED_FILES) if f.startswith(prefix)]
+        patch, counts, notes = rename_patch(files, read, old, new)
+        if not counts:
+            extra = ("\n" + "\n".join(notes)) if notes else ""
+            return ToolResult(True, f"no uses of {old} found", f"`{old}` is not used as a name in any Python file{extra}")
+        head = f"Renaming `{old}` -> `{new}`: " + ", ".join(f"{p} ({n})" for p, n in sorted(counts.items())[:20])
+        text = head + ("\n" + "\n".join(notes) if notes else "") + "\n\nApply with apply_patch (all files or none):\n\n" + patch
+        return ToolResult(True, f"codemod · {sum(counts.values())} rename(s) in {len(counts)} file(s)", redact_secrets(text[:60000]))
 
     def _tool_diagram(self, args: dict[str, Any]) -> ToolResult:
         """`imports`: Mermaid import graph of the repository; `check`: sanity-check a Mermaid source."""
@@ -5971,6 +6005,22 @@ OPENAI_TOOLS_SCHEMA: list[dict[str, Any]] = [
                     "timeout": {"type": "number", "description": "Timeout in seconds (default 60)."},
                 },
                 "required": ["action"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "codemod",
+            "description": "Rename a Python identifier (function, class, variable, parameter, attribute) across the workspace by NAME tokens only, so strings, comments and longer names are untouched. Returns a unified diff for apply_patch; nothing is written. Strings that still mention the old name are reported.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "old": {"type": "string", "description": "Current identifier."},
+                    "new": {"type": "string", "description": "New identifier."},
+                    "path": {"type": "string", "description": "Only files under this directory prefix."},
+                },
+                "required": ["old", "new"],
             },
         },
     },

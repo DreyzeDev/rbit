@@ -504,3 +504,32 @@ def test_default_max_output_tokens_follows_the_model_family():
     assert d("claude-sonnet-4-5") == 16000 and d("claude-opus-4-1") == 16000 and d("claude-3-7-sonnet") == 16000
     assert d("gemini-1.5-pro") == 8192 and d("gemini-2.0-flash") == 8192 and d("models/gemini-2.5-pro") == 32768
     assert d("something-else") == 8192 and d("") == 8192
+
+
+def test_rename_identifier_changes_names_only():
+    from rbit.codemod import rename_identifier, valid_identifier
+
+    src = ('def old(x):\n    """old docs"""\n    return old_value + old(x - 1)  # old again\n\n'
+           'class K:\n    def run(self):\n        return mod.old(self.old, old=1)\n\n__all__ = ["old"]\nf"{old}"\n')
+    out, n, in_strings = rename_identifier(src, "old", "fresh")
+    assert n in (5, 6), out  # def, recursive call, mod.old, self.old, old=1 (+ the f-string expression on 3.12+)
+    assert "def fresh(x)" in out and "old_value" in out and '"old docs"' not in out.replace('"""old docs"""', "")
+    assert "# old again" in out and '__all__ = ["old"]' in out and in_strings >= 2
+    assert valid_identifier("x_1") and not valid_identifier("class") and not valid_identifier("a-b")
+
+
+def test_codemod_tool_returns_an_applicable_patch(tmp_path):
+    (tmp_path / "lib.py").write_text("def old_name(a):\n    return a\n\nVALUE = old_name(1)\n")
+    (tmp_path / "use.py").write_text("from lib import old_name\nprint(old_name(2), 'old_name')\n")
+    (tmp_path / "bad.py").write_text("def old_name(:\n")
+    ex = _ex(tmp_path)
+    res = asyncio.run(ex.execute("codemod", {"old": "old_name", "new": "new_name"}))
+    assert res.ok and res.summary == "codemod · 4 rename(s) in 2 file(s)", res.summary
+    assert "bad.py: could not be tokenized" in res.output and "string literal" in res.output
+    assert (tmp_path / "lib.py").read_text().startswith("def old_name")  # nothing written
+    patch = res.output[res.output.index("--- a/"):]
+    applied = asyncio.run(ex.execute("apply_patch", {"patch": patch}))
+    assert applied.ok, applied.output
+    assert "def new_name(a)" in (tmp_path / "lib.py").read_text() and "import new_name" in (tmp_path / "use.py").read_text()
+    assert not asyncio.run(ex.execute("codemod", {"old": "class", "new": "x"})).ok
+    assert asyncio.run(ex.execute("codemod", {"old": "ghost", "new": "x"})).summary == "no uses of ghost found"

@@ -2,7 +2,7 @@
 
 Страница создаётся скриптом `scripts/gen_tool_docs.py` из схем инструментов; не правьте её вручную.
 
-Всего встроенных инструментов: **34**. Инструменты MCP и навыки добавляются поверх них.
+Всего встроенных инструментов: **35**. Инструменты MCP и навыки добавляются поверх них.
 
 ## `apply_patch`
 
@@ -32,6 +32,16 @@ Execute a shell/PowerShell command in the workspace (supports timeout and backgr
 | `command` | `string` | да |  |
 | `timeout` | `number` |  | Seconds before aborting (1-600, default 30). |
 | `background` | `boolean` |  | Start detached and return immediately with a job id; output goes to a log read with the `job` tool. |
+
+## `codemod`
+
+Rename a Python identifier (function, class, variable, parameter, attribute) across the workspace by NAME tokens only, so strings, comments and longer names are untouched. Returns a unified diff for apply_patch; nothing is written. Strings that still mention the old name are reported.
+
+| Параметр | Тип | Обязателен | Описание |
+|---|---|---|---|
+| `old` | `string` | да | Current identifier. |
+| `new` | `string` | да | New identifier. |
+| `path` | `string` |  | Only files under this directory prefix. |
 
 ## `diagnostics`
 
