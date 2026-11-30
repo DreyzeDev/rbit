@@ -431,3 +431,42 @@ async def test_long_read_only_run_gets_a_progress_note_in_the_tool_result(tmp_pa
                           on_tool_start=noop, on_tool_end=noop, on_status=noop, on_stream_chunk=None)
     flagged = [i for i, text in enumerate(seen) if "[Progress check]" in text]
     assert flagged == [29]
+
+
+@pytest.mark.asyncio
+async def test_turn_timeout_stops_between_steps_and_keeps_earlier_text(tmp_path: Path) -> None:
+    (tmp_path / "a.py").write_text("A = 1\n", encoding="utf-8")
+    storage = StorageManager(workspace=tmp_path)
+    session = Session(id="s_to", title="timeout", messages=[])
+    user = ChatMessage(id="u1", role="user", content="slow")
+    session.messages.append(user)
+    executor = ToolExecutor(workspace=tmp_path, session=session, storage=storage, get_config=lambda: {})
+    cfg = {"api_key": "k", "turn_timeout_s": 0.2}
+    engine = AgentEngine(workspace=tmp_path, executor=executor, get_config=lambda: cfg, storage=storage)
+    calls = {"n": 0}
+
+    async def slow_step(**kwargs: Any) -> tuple[bool, str, list[dict[str, Any]]]:
+        calls["n"] += 1
+        await asyncio.sleep(0.3)
+        return True, f"step {calls['n']} text", [
+            {"id": f"c{calls['n']}", "type": "function",
+             "function": {"name": "read", "arguments": json.dumps({"filePath": "a.py", "offset": calls["n"]})}}]
+
+    engine._non_stream_chat_step = slow_step  # type: ignore[method-assign]
+
+    async def noop(*_a: Any, **_kw: Any) -> None:
+        return None
+
+    reply = await engine.run_turn(session=session, user_msg=user, agent_mode="build", model_id="openai/gpt-4o",
+                                  on_tool_start=noop, on_tool_end=noop, on_status=noop, on_stream_chunk=None)
+    assert calls["n"] == 1
+    assert "turn_timeout_s" in reply.content and "step 1 text" in reply.content
+
+
+def test_turn_deadline_helper_and_config_validation() -> None:
+    from rbit.configcheck import validate_config
+
+    assert AgentEngine._turn_deadline({}) is None and AgentEngine._turn_deadline({"turn_timeout_s": 0}) is None
+    assert AgentEngine._turn_deadline({"turn_timeout_s": "x"}) is None
+    assert AgentEngine._turn_deadline({"turn_timeout_s": 5}) is not None
+    assert validate_config({"turn_timeout_s": -1}) and not validate_config({"turn_timeout_s": 30})

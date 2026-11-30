@@ -676,6 +676,22 @@ class AgentEngine:
         return value if value > 0 else sys.maxsize
 
     @staticmethod
+    def _turn_deadline(cfg: dict[str, Any]) -> float | None:
+        """Monotonic time at which the turn must stop starting new steps (`turn_timeout_s`; unset/0 = never)."""
+        try:
+            seconds = float(cfg.get("turn_timeout_s") or 0)
+        except (TypeError, ValueError):
+            return None
+        return time.monotonic() + seconds if seconds > 0 else None
+
+    @staticmethod
+    def _turn_timeout_notice(cfg: dict[str, Any]) -> str:
+        return (
+            f"Turn stopped: the time limit `turn_timeout_s` ({cfg.get('turn_timeout_s')} s) ran out between steps. "
+            "Send a message to continue where it stopped, or raise the limit."
+        )
+
+    @staticmethod
     def _with_earlier_steps(notice: str, step_texts: list[str]) -> str:
         """The notice first (failover and cut-short detection look at the start of a reply), then what the
         model said in earlier steps, which must not vanish from the saved turn."""
@@ -1625,7 +1641,10 @@ class AgentEngine:
                 if on_stream_chunk is not None:
                     await on_stream_chunk("\n\n".join(p for p in parts if p))
 
+            turn_deadline = self._turn_deadline(cfg_limits)
             for _step in range(max_steps):
+                if _step > 0 and turn_deadline is not None and time.monotonic() > turn_deadline:
+                    return self._with_earlier_steps(self._turn_timeout_notice(cfg_limits), step_texts)
                 if _step > 0 and cfg_limits.get("auto_compact", True) and len(api_messages) > 6:
                     threshold = int(cfg_limits.get("auto_compact_at", 85))
                     cur_tokens = sum(self._message_tokens(m) for m in api_messages) + self._tool_schema_tokens()
@@ -2229,7 +2248,10 @@ class AgentEngine:
                 await on_stream_chunk("\n\n".join(p for p in [*step_texts, partial] if p and p.strip()))
 
         try:
-            for _ in range(max_steps):
+            turn_deadline = self._turn_deadline(cfg)
+            for _step in range(max_steps):
+                if _step > 0 and turn_deadline is not None and time.monotonic() > turn_deadline:
+                    return _joined(self._turn_timeout_notice(cfg))
                 payload: dict[str, Any] = {
                     "contents": contents,
                     "systemInstruction": {"parts": [{"text": system_text}]},
@@ -2583,7 +2605,10 @@ class AgentEngine:
                 await on_stream_chunk("\n\n".join(p for p in [*step_texts, partial] if p and p.strip()))
 
         try:
-            for _ in range(max_steps):
+            turn_deadline = self._turn_deadline(cfg)
+            for _step in range(max_steps):
+                if _step > 0 and turn_deadline is not None and time.monotonic() > turn_deadline:
+                    return _joined(self._turn_timeout_notice(cfg))
                 payload: dict[str, Any] = {
                     "model": model,
                     "max_tokens": max_tokens,

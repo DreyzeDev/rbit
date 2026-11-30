@@ -35,7 +35,7 @@ Execute a shell/PowerShell command in the workspace (supports timeout and backgr
 
 ## `codemod`
 
-Rename a Python identifier (function, class, variable, parameter, attribute) across the workspace by NAME tokens only, so strings, comments and longer names are untouched. Returns a unified diff for apply_patch; nothing is written. Strings that still mention the old name are reported.
+Rename a Python identifier (function, class, variable, parameter, attribute) across the workspace by NAME tokens only, so strings, comments and longer names are untouched. Not scope-aware: every identifier with that name is renamed, including same-named attributes of unrelated classes, so review the diff. Returns a unified diff for apply_patch; nothing is written. Strings that still mention the old name are reported.
 
 | Параметр | Тип | Обязателен | Описание |
 |---|---|---|---|

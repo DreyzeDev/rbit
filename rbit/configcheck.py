@@ -14,6 +14,7 @@ _TYPES: dict[str, tuple[tuple[type, ...], str]] = {
     "protocol": ((str,), "\"anthropic\", \"gemini\" or empty"),
     "max_tokens": ((int,), "a positive integer"),
     "max_steps": ((int,), "a positive integer (0 or unset = no limit)"),
+    "turn_timeout_s": ((int, float), "seconds as a positive number (0 or unset = no limit)"),
     "max_cost_usd": ((int, float), "a positive number"),
     "budget_usd": ((int, float), "a positive number"),
     "daily_budget_usd": ((int, float), "a positive number"),
@@ -62,7 +63,7 @@ def validate_config(cfg: dict[str, Any]) -> list[str]:
             problems.append(f"`{key}` is {value}; expected {description}.")
         elif key == "max_steps" and isinstance(value, int) and value < 0:
             problems.append(f"`{key}` is {value}; expected {description}.")
-        elif key in ("max_cost_usd", "budget_usd", "daily_budget_usd") and isinstance(value, (int, float)) and value < 0:
+        elif key in ("max_cost_usd", "budget_usd", "daily_budget_usd", "turn_timeout_s") and isinstance(value, (int, float)) and value < 0:
             problems.append(f"`{key}` is {value}; expected {description}.")
         elif key == "auto_compact_at" and isinstance(value, (int, float)) and not 1 <= value <= 100:
             problems.append(f"`{key}` is {value}; expected {description}.")

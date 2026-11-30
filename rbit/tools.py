@@ -3600,7 +3600,7 @@ class ToolExecutor:
             extra = ("\n" + "\n".join(notes)) if notes else ""
             return ToolResult(True, f"no uses of {old} found", f"`{old}` is not used as a name in any Python file{extra}")
         head = f"Renaming `{old}` -> `{new}`: " + ", ".join(f"{p} ({n})" for p, n in sorted(counts.items())[:20])
-        text = head + ("\n" + "\n".join(notes) if notes else "") + "\n\nApply with apply_patch (all files or none):\n\n" + patch
+        text = head + ("\n" + "\n".join(notes) if notes else "") + "\n\nThis is a name-level rename, not scope-aware: review the diff for unrelated same-named attributes or variables. Apply with apply_patch (all files or none):\n\n" + patch
         return ToolResult(True, f"codemod · {sum(counts.values())} rename(s) in {len(counts)} file(s)", redact_secrets(text[:60000]))
 
     def _tool_diagram(self, args: dict[str, Any]) -> ToolResult:
@@ -6012,7 +6012,7 @@ OPENAI_TOOLS_SCHEMA: list[dict[str, Any]] = [
         "type": "function",
         "function": {
             "name": "codemod",
-            "description": "Rename a Python identifier (function, class, variable, parameter, attribute) across the workspace by NAME tokens only, so strings, comments and longer names are untouched. Returns a unified diff for apply_patch; nothing is written. Strings that still mention the old name are reported.",
+            "description": "Rename a Python identifier (function, class, variable, parameter, attribute) across the workspace by NAME tokens only, so strings, comments and longer names are untouched. Not scope-aware: every identifier with that name is renamed, including same-named attributes of unrelated classes, so review the diff. Returns a unified diff for apply_patch; nothing is written. Strings that still mention the old name are reported.",
             "parameters": {
                 "type": "object",
                 "properties": {
