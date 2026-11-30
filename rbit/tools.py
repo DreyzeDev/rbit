@@ -1310,6 +1310,8 @@ class ToolExecutor:
         self._auto_checkpoint_done: bool = False
         self._gitignore: GitIgnoreMatcher | None = None
         self._background_procs: list[asyncio.subprocess.Process] = []
+        self._jobs: dict[int, dict[str, Any]] = {}  # job id -> {proc, command, log}
+        self._job_seq = 0
         self._webfetch_cache: dict[str, tuple[float, str]] = {}
         self._websearch_cache: dict[str, tuple[float, str]] = {}
         self._file_cache: tuple[float, list[str]] | None = None
@@ -2345,6 +2347,8 @@ class ToolExecutor:
                 res = await self._tool_webfetch(args)
             elif name == "websearch":
                 res = await self._tool_websearch(args)
+            elif name == "job":
+                res = await self._tool_job(args)
             elif name == "bash":
                 res = await self._tool_bash(args, agent_mode=agent_mode)
             elif is_mcp:
@@ -4987,9 +4991,10 @@ class ToolExecutor:
             return ToolResult(False, "no test command", "No test command given and none could be detected; pass `command`.")
         target = str(args.get("filter") or "").strip()
         if target:
-            if re.search(r"[;&|<>`$\n\\]", target):
+            if re.search(r"[;&|<>`$\n\\\"'%^]", target.replace("\\", "/") if os.name == "nt" else target):
                 return ToolResult(False, "bad filter", "`filter` must be a plain test path or name, not a shell expression.")
-            command = f"{command} {shlex.quote(target)}"
+            # shlex.quote makes POSIX single quotes; PowerShell/cmd need double quotes (none can occur here)
+            command = f'{command} "{target}"' if os.name == "nt" else f"{command} {shlex.quote(target)}"
         timeout = args.get("timeout") or 300
         res = await self.execute("bash", {"command": command, "timeout": timeout}, agent_mode)
         parsed = parse_test_output(res.output, command)
@@ -5104,16 +5109,129 @@ class ToolExecutor:
         return await asyncio.create_subprocess_shell(command, start_new_session=True, **common)
 
     async def _run_background(self, command: str) -> ToolResult:
-        proc = await self._spawn_shell(command, capture=False)
+        self._job_seq += 1
+        job_id = self._job_seq
+        log: Path | None = None
+        spawn_cmd = command
+        if os.name != "nt":
+            jobs_dir = self.workspace / ".rbit" / "jobs"
+            try:
+                jobs_dir.mkdir(parents=True, exist_ok=True)
+                log = jobs_dir / f"job-{os.getpid()}-{job_id}.log"
+                spawn_cmd = f"exec >{shlex.quote(str(log))} 2>&1\n{command}"
+            except OSError:
+                log = None
+        proc = await self._spawn_shell(spawn_cmd, capture=False)
         self._background_procs.append(proc)
+        self._jobs[job_id] = {"proc": proc, "command": command, "log": log}
+        hint = (
+            f"Output goes to {log.relative_to(self.workspace)}; read it with the `job` tool "
+            f"(action logs/wait/stop, id {job_id})."
+            if log is not None
+            else "Output is discarded on this platform; write results to a file."
+        )
         return ToolResult(
             True,
-            f"background pid {proc.pid}",
-            f"Started in background (pid {proc.pid}): {command}\n"
-            "Output is discarded; poll the process or write results to a file. "
+            f"background job {job_id} (pid {proc.pid})",
+            f"Started in background as job {job_id} (pid {proc.pid}): {command}\n{hint} "
             "Click the card (or press Ctrl+X) to stop it.",
             pid=proc.pid,
         )
+
+    @staticmethod
+    def _tail_text(path: Path | None, lines: int) -> str:
+        if path is None or not path.exists():
+            return ""
+        try:
+            with path.open("rb") as fh:
+                fh.seek(0, os.SEEK_END)
+                size = fh.tell()
+                fh.seek(max(0, size - 65536))
+                data = fh.read().decode("utf-8", "replace")
+        except OSError:
+            return ""
+        return redact_secrets("\n".join(data.splitlines()[-max(1, lines):]))
+
+    async def _tool_job(self, args: dict[str, Any]) -> ToolResult:
+        """list / logs / wait / stop for processes started with bash `background=true`."""
+        action = str(args.get("action") or "list").lower()
+        if action == "list":
+            if not self._jobs:
+                return ToolResult(True, "no background jobs", "No background jobs were started in this session.")
+            rows = []
+            for known_id, entry in self._jobs.items():
+                code = entry["proc"].returncode
+                state = "running" if code is None else f"exited {code}"
+                rows.append(f"job {known_id} pid {entry['proc'].pid} {state}: {entry['command'][:120]}")
+            return ToolResult(True, f"{len(rows)} background job(s)", "\n".join(rows))
+        try:
+            jid = int(args.get("id"))  # type: ignore[arg-type]
+        except (TypeError, ValueError):
+            return ToolResult(False, "job id required", "Pass the numeric `id` shown when the job was started (action `list` shows them).")
+        job = self._jobs.get(jid)
+        if job is None:
+            return ToolResult(False, f"no job {jid}", "Unknown job id; use action `list`.")
+        proc = job["proc"]
+        try:
+            lines = int(args.get("tail") or 40)
+        except (TypeError, ValueError):
+            lines = 40
+        if action == "logs":
+            state = "running" if proc.returncode is None else f"exited {proc.returncode}"
+            text = self._tail_text(job["log"], lines)
+            return ToolResult(True, f"job {jid} {state}", text or "(no output yet)")
+        if action == "stop":
+            was_running = await self.terminate_background_pid(proc.pid)
+            return ToolResult(True, f"job {jid} stopped" if was_running else f"job {jid} was not running", self._tail_text(job["log"], lines))
+        if action == "wait":
+            return await self._job_wait(jid, job, args, lines)
+        return ToolResult(False, "bad action", "action must be one of list, logs, wait, stop.")
+
+    async def _job_wait(self, jid: int, job: dict[str, Any], args: dict[str, Any], lines: int) -> ToolResult:
+        """Waits until a port accepts connections, a log line matches, or the process exits."""
+        proc = job["proc"]
+        try:
+            timeout = max(1.0, min(120.0, float(args.get("timeout") or 30)))
+        except (TypeError, ValueError):
+            timeout = 30.0
+        port = args.get("port")
+        pattern = None
+        if args.get("match"):
+            try:
+                pattern = re.compile(str(args["match"]))
+            except re.error as exc:
+                return ToolResult(False, "bad match", f"`match` is not a valid regex: {exc}")
+        try:
+            port_n = int(port) if port not in (None, "") else None
+        except (TypeError, ValueError):
+            return ToolResult(False, "bad port", "`port` must be a number.")
+        if port_n is not None and not 0 < port_n < 65536:
+            return ToolResult(False, "bad port", "`port` must be between 1 and 65535.")
+        deadline = time.monotonic() + timeout
+        reason = ""
+        while time.monotonic() < deadline:
+            if proc.returncode is not None:
+                reason = f"exited {proc.returncode}"
+                break
+            if pattern is not None and pattern.search(self._tail_text(job["log"], 200)):
+                reason = "log matched"
+                break
+            if port_n is not None:
+                try:
+                    _r, w = await asyncio.wait_for(asyncio.open_connection("127.0.0.1", port_n), timeout=1.0)
+                    w.close()
+                    reason = f"port {port_n} is open"
+                    break
+                except (OSError, asyncio.TimeoutError):
+                    pass
+            if port_n is None and pattern is None:
+                reason = "no readiness check given"
+                break
+            await asyncio.sleep(0.25)
+        ready = bool(reason) and not reason.startswith("exited")
+        if not reason:
+            reason = f"not ready after {timeout:.0f}s"
+        return ToolResult(ready, f"job {jid}: {reason}", self._tail_text(job["log"], lines))
 
     async def terminate_background(self) -> int:
         count = 0
@@ -5126,6 +5244,13 @@ class ToolExecutor:
             except Exception:
                 pass
         self._background_procs.clear()
+        for job in self._jobs.values():  # a chatty server must not leave an ever-growing log behind
+            try:
+                if job["log"] is not None:
+                    Path(job["log"]).unlink(missing_ok=True)
+            except OSError:
+                pass
+        self._jobs.clear()
         return count
 
     def background_pids(self) -> list[int]:
@@ -5589,6 +5714,25 @@ OPENAI_TOOLS_SCHEMA: list[dict[str, Any]] = [
     {
         "type": "function",
         "function": {
+            "name": "job",
+            "description": "Manage processes started with bash `background=true`: list them, read their log, wait until a port opens or a log line matches (readiness), or stop one.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "action": {"type": "string", "enum": ["list", "logs", "wait", "stop"]},
+                    "id": {"type": "integer", "description": "Job id from the bash result."},
+                    "tail": {"type": "integer", "description": "Log lines to return (default 40)."},
+                    "port": {"type": "integer", "description": "wait: TCP port on 127.0.0.1 that must accept connections."},
+                    "match": {"type": "string", "description": "wait: regex that must appear in the job log."},
+                    "timeout": {"type": "number", "description": "wait: seconds (1-120, default 30)."},
+                },
+                "required": ["action"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
             "name": "run_tests",
             "description": "Run the project's tests (auto-detects pytest/jest/go/cargo) and return a parsed list of failing tests (name, file:line, message) followed by the raw log. Same approvals as bash.",
             "parameters": {
@@ -5611,7 +5755,7 @@ OPENAI_TOOLS_SCHEMA: list[dict[str, Any]] = [
                 "properties": {
                     "command": {"type": "string"},
                     "timeout": {"type": "number", "description": "Seconds before aborting (1-600, default 30)."},
-                    "background": {"type": "boolean", "description": "Start detached and return immediately with a pid."},
+                    "background": {"type": "boolean", "description": "Start detached and return immediately with a job id; output goes to a log read with the `job` tool."},
                 },
                 "required": ["command"],
             },

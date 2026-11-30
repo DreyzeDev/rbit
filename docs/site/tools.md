@@ -2,7 +2,7 @@
 
 Страница создаётся скриптом `scripts/gen_tool_docs.py` из схем инструментов; не правьте её вручную.
 
-Всего встроенных инструментов: **28**. Инструменты MCP и навыки добавляются поверх них.
+Всего встроенных инструментов: **29**. Инструменты MCP и навыки добавляются поверх них.
 
 ## `apply_patch`
 
@@ -31,7 +31,7 @@ Execute a shell/PowerShell command in the workspace (supports timeout and backgr
 |---|---|---|---|
 | `command` | `string` | да |  |
 | `timeout` | `number` |  | Seconds before aborting (1-600, default 30). |
-| `background` | `boolean` |  | Start detached and return immediately with a pid. |
+| `background` | `boolean` |  | Start detached and return immediately with a job id; output goes to a log read with the `job` tool. |
 
 ## `diagnostics`
 
@@ -96,6 +96,19 @@ Generate an image from a prompt and save it under .rbit/artifacts.
 | `size` | `string` |  |  |
 | `name` | `string` |  |  |
 | `model` | `string` |  |  |
+
+## `job`
+
+Manage processes started with bash `background=true`: list them, read their log, wait until a port opens or a log line matches (readiness), or stop one.
+
+| Параметр | Тип | Обязателен | Описание |
+|---|---|---|---|
+| `action` | `list` \| `logs` \| `wait` \| `stop` | да |  |
+| `id` | `integer` |  | Job id from the bash result. |
+| `tail` | `integer` |  | Log lines to return (default 40). |
+| `port` | `integer` |  | wait: TCP port on 127.0.0.1 that must accept connections. |
+| `match` | `string` |  | wait: regex that must appear in the job log. |
+| `timeout` | `number` |  | wait: seconds (1-120, default 30). |
 
 ## `lint`
 

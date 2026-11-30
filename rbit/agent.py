@@ -3392,7 +3392,7 @@ class AgentEngine:
         raw_allowed = definition.tools if definition.tools is not None else set(READONLY_TOOL_NAMES)
         allowed = set(raw_allowed) - {"subagent"}
         if definition.read_only:
-            allowed -= {"write", "edit", "multi_edit", "apply_patch", "bash", "run_tests", "terminal"}
+            allowed -= {"write", "edit", "multi_edit", "apply_patch", "bash", "run_tests", "job", "terminal"}
         tools = [t for t in OPENAI_TOOLS_SCHEMA if t["function"]["name"] in allowed]
         system_prompt = definition.prompt.replace("{workspace}", f"Workspace: {self.workspace}")
         if str(self.workspace) not in system_prompt:

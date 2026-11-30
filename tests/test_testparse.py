@@ -96,3 +96,54 @@ def test_run_tests_rejects_shell_in_filter_and_respects_readonly(tmp_path):
     assert _run(ex, command="pytest", filter="a; rm -rf x").summary == "bad filter"
     ex.session_readonly = True
     assert "read-only" in _run(ex, command="pytest").summary
+
+
+def _ex(tmp_path):
+    ex = ToolExecutor(workspace=tmp_path, session=Session(), storage=StorageManager(tmp_path))
+    ex.always_allow_bash = True
+    return ex
+
+
+def test_background_job_logs_wait_and_stop(tmp_path):
+    import pytest
+
+    if sys.platform == "win32":
+        pytest.skip("job logs are POSIX only")
+
+    async def go():
+        ex = _ex(tmp_path)
+        started = await ex.execute("bash", {"command": "echo booting; echo READY; sleep 30", "background": True})
+        assert started.ok and "job 1" in started.summary
+        waited = await ex.execute("job", {"action": "wait", "id": 1, "match": "READY", "timeout": 10})
+        assert waited.ok and "log matched" in waited.summary and "booting" in waited.output
+        listed = await ex.execute("job", {"action": "list"})
+        assert "running" in listed.output
+        stopped = await ex.execute("job", {"action": "stop", "id": 1})
+        assert stopped.summary == "job 1 stopped"
+        return await ex.execute("job", {"action": "logs", "id": 1})
+
+    logs = asyncio.run(go())
+    assert "exited" in logs.summary and "READY" in logs.output
+
+
+def test_job_wait_for_port_reports_exit_and_timeout(tmp_path):
+    import pytest
+
+    if sys.platform == "win32":
+        pytest.skip("job logs are POSIX only")
+
+    async def go():
+        ex = _ex(tmp_path)
+        await ex.execute("bash", {"command": "exit 3", "background": True})
+        done = await ex.execute("job", {"action": "wait", "id": 1, "port": 9, "timeout": 5})
+        await ex.execute("bash", {"command": "sleep 30", "background": True})
+        slow = await ex.execute("job", {"action": "wait", "id": 2, "match": "never", "timeout": 1})
+        bad = await ex.execute("job", {"action": "wait", "id": 2, "match": "("})
+        missing = await ex.execute("job", {"action": "logs", "id": 99})
+        await ex.terminate_background()
+        return done, slow, bad, missing
+
+    done, slow, bad, missing = asyncio.run(go())
+    assert not done.ok and "exited 3" in done.summary
+    assert not slow.ok and "not ready" in slow.summary
+    assert bad.summary == "bad match" and not missing.ok
