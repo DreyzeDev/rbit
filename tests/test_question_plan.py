@@ -362,7 +362,6 @@ async def test_slash_popup_rows_are_two_columns_with_cut_descriptions(tmp_path: 
 
 @pytest.mark.asyncio
 async def test_sidebar_file_line_never_wraps_or_touches_the_edge(tmp_path: Path) -> None:
-    from rich.console import Console
 
     from rbit.models import FileChangeStat
 
@@ -385,3 +384,21 @@ async def test_sidebar_file_line_never_wraps_or_touches_the_edge(tmp_path: Path)
         assert all(len(ln.rstrip()) <= width - 1 for ln in lines), (width, lines)  # fits, with a free column
         assert lines[1].rstrip().endswith("+120 -45") and lines[1].startswith("…")
         assert lines[2].startswith("x.py") and lines[2].rstrip().endswith("+1")
+
+
+def test_generic_tool_cards_do_not_repeat_the_name_and_failures_show_their_output() -> None:
+    def rec(name, summary, status="success", output=""):
+        return ToolCallRecord(id="1", name=name, arguments={}, status=status, summary=summary, output=output)
+
+    assert _render(rec("search", "search · 3 hit(s)")).strip() == "• Search  3 hit(s)"
+    assert _render(rec("sql", "sql · 5 row(s)")).strip() == "• SQL  5 row(s)"
+    assert _render(rec("repo_map", "repo map · 20 line(s)")).strip() == "• Repo map  20 line(s)"
+    assert _render(rec("job", "job 1: port 3000 is open")).strip() == "• Job  1: port 3000 is open"
+    ok = rec("codemod", "codemod · 4 rename(s)", output="a\nb")
+    assert _render(ok).strip() == "• Codemod  4 rename(s)"  # output only on a click
+    assert "│ a" in _render(ok, expanded=True)
+    failed = rec("run_tests", "pytest: 1 failed", "error", "\n".join(f"line {i}" for i in range(10)))
+    text = _render(failed)
+    assert text.startswith("✗ Run tests  pytest: 1 failed") and "│ line 0" in text and "│ line 5" in text
+    assert "line 6" not in text and "4 more line(s), click to expand" in text
+    assert "line 9" in _render(failed, expanded=True)

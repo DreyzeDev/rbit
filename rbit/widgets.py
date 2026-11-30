@@ -760,8 +760,32 @@ class ToolCallCard(Static):
                     body.append("\n")
             return Group(header, body)
 
-        fallback = Text(f"{'✗' if is_err else '•'} {name}: {rec.summary}", style=err_color if is_err else "#808080")
-        return Group(fallback)
+        # Every other tool (search, run_tests, job, sql, diagram, codemod, MCP ...): its name, then what it
+        # reports, without repeating the name that the summary usually starts with. A click shows the output;
+        # a failed call shows the first lines at once, because that is what you need to see.
+        summary = " ".join((rec.summary or "").split())
+        for prefix in (name, name.replace("_", " ")):
+            if summary.lower().startswith(prefix.lower()):
+                summary = summary[len(prefix):].lstrip(" :·-")
+                break
+        header = Text()
+        header.append("✗ " if is_err else "• ", style=err_color if is_err else "#808080")
+        shown_name = {"sql": "SQL", "lsp": "LSP", "mcp": "MCP"}.get(name.lower(), name.replace("_", " ").capitalize())
+        header.append(shown_name, style=err_color if is_err else "#a8a8a8")
+        if summary:
+            header.append(f"  {summary}", style=err_color if is_err else "#686868")
+        out_lines = (rec.output or "").splitlines()
+        if not out_lines or (not self.expanded and not is_err):
+            return Group(header)
+        shown = out_lines[: 20 if self.expanded else 6]
+        body = Text()
+        for idx, raw_line in enumerate(shown):
+            body.append("  │ ", style="#3a3a3a")
+            body.append(raw_line, style=err_color if is_err else "#9a9a9a")
+            body.append("\n" if idx < len(shown) - 1 else "")
+        if not self.expanded and len(out_lines) > len(shown):
+            body.append(f"\n  … {len(out_lines) - len(shown)} more line(s), click to expand", style="#585858")
+        return Group(header, body)
 
     def _format_label(self, name: str, args: dict) -> str:
         if name == "read":
