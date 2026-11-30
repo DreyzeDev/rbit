@@ -2934,7 +2934,9 @@ class ToolExecutor:
     _HUNK_HEADER = re.compile(r"^@@\s*-(\d+)(?:,(\d+))?\s+\+(\d+)(?:,(\d+))?\s*@@")
 
     @staticmethod
-    def _parse_unified_diff(patch: str) -> tuple[str | None, list[tuple[int, int, list[str]]]]:
+    def _parse_unified_diff(
+        patch: str, file_starts: list[tuple[str | None, int]] | None = None
+    ) -> tuple[str | None, list[tuple[int, int, list[str]]]]:
         """Parses a unified diff into (target_path, [(old_start, old_len, hunk_lines)]).
 
         `old_start` is -1 for LLM-style headers without line numbers (`@@ def foo @@`):
@@ -2990,6 +2992,8 @@ class ToolExecutor:
                     name = name[2:]
                 if name and name != "/dev/null":
                     target = name
+                if file_starts is not None:
+                    file_starts.append((name if name and name != "/dev/null" else None, len(hunks)))
                 skip_next = True
                 continue
             if cur is None:
@@ -3033,19 +3037,8 @@ class ToolExecutor:
             return False
         return all(" ".join(output[pos + i].split()) == " ".join(line.split()) for i, line in enumerate(block))
 
-    def _tool_apply_patch(self, args: dict[str, Any]) -> ToolResult:
-        patch = str(args.get("patch", "")).strip("\n")
-        if not patch.strip():
-            return ToolResult(False, "empty patch", "`patch` must contain a unified diff.")
-
-        target_hint, hunks = self._parse_unified_diff(patch)
-        if not hunks:
-            return ToolResult(False, "no hunks", "No `@@` hunks found in the patch.")
-
-        raw = str(args.get("filePath") or args.get("path") or target_hint or "").strip()
-        if not raw:
-            return ToolResult(False, "missing filePath", "Provide `filePath` or a `+++ b/<path>` header.")
-
+    def _stage_patch(self, raw: str, hunks: list[tuple[int, int, list[str]]]) -> "ToolResult | dict[str, Any]":
+        """Applies a file's hunks in memory: a ToolResult on failure, else what to write. Writes nothing."""
         target = self.resolve_path(raw)
         rel = self.rel_display(target)
         existed = target.exists()
@@ -3156,22 +3149,82 @@ class ToolExecutor:
         if output and (old_content.endswith("\n") or not existed):
             new_content += "\n"  # (a patch that deletes every line leaves an empty file, not "\n")
 
-        atomic_write_text(target, new_content)
-        self.invalidate_file_cache()
+        return {
+            "target": target, "rel": rel, "existed": existed, "old_content": old_content, "old_bytes": old_bytes,
+            "new_content": new_content, "loose": loose_hunks, "hunks": len(hunks),
+        }
 
-        self._push_snapshot(f"apply_patch {rel}", target, existed, old_content, new_content, old_bytes)
+    def _tool_apply_patch(self, args: dict[str, Any]) -> ToolResult:
+        patch = str(args.get("patch", "")).strip("\n")
+        if not patch.strip():
+            return ToolResult(False, "empty patch", "`patch` must contain a unified diff.")
 
-        diff, added, removed = self._compute_diff(old_content, new_content, rel)
-        self._record_file_change(rel, added, removed)
-        summary, out = self._attach_diagnostics(
-            f"{len(hunks)} hunks (+{added} -{removed})",
-            f"Applied patch to {rel} (+{added} -{removed} lines)",
-            rel,
-            new_content,
+        file_starts: list[tuple[str | None, int]] = []
+        target_hint, hunks = self._parse_unified_diff(patch, file_starts)
+        if not hunks:
+            return ToolResult(False, "no hunks", "No `@@` hunks found in the patch.")
+
+        explicit = str(args.get("filePath") or args.get("path") or "").strip()
+        sections: list[tuple[str, list[tuple[int, int, list[str]]]]] = []
+        if explicit or len(file_starts) <= 1:
+            raw = (explicit or target_hint or "").strip()
+            if not raw:
+                return ToolResult(False, "missing filePath", "Provide `filePath` or a `+++ b/<path>` header.")
+            sections.append((raw, hunks))
+        else:  # a patch for several files: every file is staged first, and nothing is written unless all apply
+            for n, (name, start) in enumerate(file_starts):
+                end = file_starts[n + 1][1] if n + 1 < len(file_starts) else len(hunks)
+                if name and hunks[start:end]:
+                    sections.append((name, hunks[start:end]))
+            if not sections:
+                return ToolResult(False, "no hunks", "No `@@` hunks found in the patch.")
+        staged: list[dict[str, Any]] = []
+        seen: set[Path] = set()
+        for raw, file_hunks in sections:
+            result = self._stage_patch(raw, file_hunks)
+            if isinstance(result, ToolResult):
+                if len(sections) > 1:
+                    result = ToolResult(
+                        False,
+                        f"{result.summary} ({raw})",
+                        f"{result.output}\nThe patch touches {len(sections)} files; nothing was written.",
+                    )
+                return result
+            if result["target"] in seen:
+                return ToolResult(False, f"{raw} appears twice", "A file may appear once per patch; nothing was written.")
+            seen.add(result["target"])
+            staged.append(result)
+
+        summaries: list[str] = []
+        outputs: list[str] = []
+        diffs: list[str] = []
+        for item in staged:
+            target, rel = item["target"], item["rel"]
+            new_content, old_content = item["new_content"], item["old_content"]
+            atomic_write_text(target, new_content)
+            self.invalidate_file_cache()
+            self._push_snapshot(f"apply_patch {rel}", target, item["existed"], old_content, new_content, item["old_bytes"])
+            diff, added, removed = self._compute_diff(old_content, new_content, rel)
+            self._record_file_change(rel, added, removed)
+            summary, out = self._attach_diagnostics(
+                f"{item['hunks']} hunks (+{added} -{removed})",
+                f"Applied patch to {rel} (+{added} -{removed} lines)",
+                rel,
+                new_content,
+            )
+            if item["loose"]:
+                out += f"\nNote: {item['loose']} hunk(s) matched ignoring indentation; check the result."
+            summaries.append(summary)
+            outputs.append(out)
+            diffs.append(diff)
+        if len(staged) == 1:
+            return ToolResult(True, summaries[0], outputs[0], diff=printable(diffs[0]))
+        return ToolResult(
+            True,
+            f"{len(staged)} files patched",
+            "\n".join(outputs),
+            diff=printable("\n".join(diffs)),
         )
-        if loose_hunks:
-            out += f"\nNote: {loose_hunks} hunk(s) matched ignoring indentation; check the result."
-        return ToolResult(True, summary, out, diff=printable(diff))
 
     MAX_GLOB_RESULTS = 100
     MAX_GLOB_SCAN = 50_000

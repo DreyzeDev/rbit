@@ -39,6 +39,7 @@ Everything listed under "Fixed" and "Changed" of 1.7.0 below that was added afte
 - Review follow-ups: a patch header is a `+++ ` line right after a `--- ` line (an added `++ x` line no longer blocks a `.env` patch); a malformed Gemini function call is stripped even when its text merges into the previous part.
 - Provider failures are read from reply text in one place (`rbit/errors.py`: `parse_provider_error` -> status, kind, failover / unavailable), used by failover, the "model unavailable" fallback and ACP stop reasons instead of three prefix matchers.
 - `apply_patch` accepts a hunk whose context lost its indentation when exactly one place in the file matches ignoring indentation (and says so); an ambiguous match is refused; the indentation difference is applied to the lines the hunk adds. Failover and the retry loop share one status list (`rbit/errors.py`), so a persistent 500/529 also falls back to the next model.
+- `apply_patch` accepts a patch for several files: every file is applied in memory first and nothing is written unless all of them apply (a failure names the file; a file may appear once per patch).
 - Subagent calls are checked against the daily / per-model budget; the context-overflow notice follows `locale`.
 - Scheduled (unattended) runs keep a 200-step cap unless `max_steps` is configured.
 - ACP reports `max_tokens`, `max_turn_requests` (step limit) and `refusal` (native provider errors) stop reasons.

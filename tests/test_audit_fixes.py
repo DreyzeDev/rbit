@@ -2921,3 +2921,34 @@ def test_failover_uses_the_same_statuses_as_the_retry_loop() -> None:
 
     assert set(RETRYABLE_STATUS) == set(RETRYABLE_STATUSES) <= FAILOVER_STATUSES
     assert parse_provider_error("Ошибка API (500): x").failover and parse_provider_error("Gemini API error (529): x").failover  # type: ignore[union-attr]
+
+
+@pytest.mark.asyncio
+async def test_a_multi_file_patch_is_applied_to_every_file_or_to_none(tmp_path: Path) -> None:
+    from rbit.models import Session
+    from rbit.tools import ToolExecutor
+
+    ex = ToolExecutor(workspace=tmp_path, session=Session(), get_config=lambda: {})
+    (tmp_path / "a.txt").write_text("one\ntwo\n", encoding="utf-8")
+    (tmp_path / "b.txt").write_text("alpha\nbeta\n", encoding="utf-8")
+    good = (
+        "--- a/a.txt\n+++ b/a.txt\n@@ -1,2 +1,2 @@\n one\n-two\n+TWO\n"
+        "--- a/b.txt\n+++ b/b.txt\n@@ -1,2 +1,2 @@\n alpha\n-beta\n+BETA\n"
+        "--- /dev/null\n+++ b/new.txt\n@@ -0,0 +1 @@\n+created\n"
+    )
+    res = await ex.execute("apply_patch", {"patch": good}, "build")
+    assert res.ok and "3 files" in res.summary
+    assert (tmp_path / "a.txt").read_text(encoding="utf-8") == "one\nTWO\n"
+    assert (tmp_path / "b.txt").read_text(encoding="utf-8") == "alpha\nBETA\n"
+    assert (tmp_path / "new.txt").read_text(encoding="utf-8") == "created\n"
+    ex.undo_stack.clear()
+
+    bad = (
+        "--- a/a.txt\n+++ b/a.txt\n@@ -1,2 +1,2 @@\n one\n-TWO\n+2\n"
+        "--- a/b.txt\n+++ b/b.txt\n@@ -1,2 +1,2 @@\n nope\n-BETA\n+3\n"  # does not match
+    )
+    failed = await ex.execute("apply_patch", {"patch": bad}, "build")
+    assert not failed.ok and "b.txt" in failed.summary and "nothing was written" in failed.output
+    assert (tmp_path / "a.txt").read_text(encoding="utf-8") == "one\nTWO\n"  # the first file was not touched
+    twice = "--- a/a.txt\n+++ b/a.txt\n@@ -1,2 +1,2 @@\n one\n-TWO\n+2\n--- a/a.txt\n+++ b/a.txt\n@@ -1,2 +1,2 @@\n one\n-TWO\n+3\n"
+    assert not (await ex.execute("apply_patch", {"patch": twice}, "build")).ok
