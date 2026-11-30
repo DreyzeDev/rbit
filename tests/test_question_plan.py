@@ -358,3 +358,30 @@ async def test_slash_popup_rows_are_two_columns_with_cut_descriptions(tmp_path: 
         console.print(option.prompt)
         rows = console.export_text().splitlines()
         assert len(rows) == 1 and rows[0].startswith("/permissions") and len(rows[0]) <= 60
+
+
+@pytest.mark.asyncio
+async def test_sidebar_file_line_never_wraps_or_touches_the_edge(tmp_path: Path) -> None:
+    from rich.console import Console
+
+    from rbit.models import FileChangeStat
+
+    app = RbitApp(workspace=tmp_path)
+    async with app.run_test(size=(120, 38)) as pilot:
+        await pilot.pause(0.3)
+        long = "src/a_very_long_directory_name/another_long_directory/module_with_long_name.py"
+        app.session.modified_files[long] = FileChangeStat(path=long, added=120, removed=45)
+        app.session.modified_files["x.py"] = FileChangeStat(path="x.py", added=1, removed=0)
+        app._sync_ui()
+        await pilot.pause(0.4)
+        from textual.content import Content
+
+        block = app.query_one("#sb-files")
+        width = block.size.width or 30
+        raw = block.content if isinstance(block.content, str) else str(block.content)
+        lines = [ln for ln in Content.from_markup(raw).plain.splitlines() if ln.strip()]
+        assert lines[0].strip() == "Modified Files"
+        assert len(lines) == 3, lines
+        assert all(len(ln.rstrip()) <= width - 1 for ln in lines), (width, lines)  # fits, with a free column
+        assert lines[1].rstrip().endswith("+120 -45") and lines[1].startswith("…")
+        assert lines[2].startswith("x.py") and lines[2].rstrip().endswith("+1")

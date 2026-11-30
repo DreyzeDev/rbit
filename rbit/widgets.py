@@ -1189,8 +1189,15 @@ class SidebarPanel(Vertical):
             self.query_one("#sb-files", Static).update(fblock)
         else:
             lines = ["[bold #eeeeee]Modified Files[/]"]
+            try:
+                inner = int(self.query_one("#sb-files", Static).size.width) or 30
+            except Exception:  # noqa: BLE001 - not laid out yet
+                inner = 30
             for rel, stat in list(files.items())[-10:]:
-                short_rel = rel if len(rel) <= 22 else "…" + rel[-21:]
+                # the name gives way to the +N -M counts, and one column stays free at the right edge
+                stats_len = (len(f" +{stat.added}") if stat.added else 0) + (len(f" -{stat.removed}") if stat.removed else 0)
+                room = max(10, inner - stats_len - 1)
+                short_rel = rel if len(rel) <= room else "…" + rel[-(room - 1):]
                 from urllib.parse import quote
 
                 from textual.markup import escape as _markup_escape
