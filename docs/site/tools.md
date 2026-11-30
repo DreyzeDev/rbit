@@ -2,7 +2,7 @@
 
 Страница создаётся скриптом `scripts/gen_tool_docs.py` из схем инструментов; не правьте её вручную.
 
-Всего встроенных инструментов: **29**. Инструменты MCP и навыки добавляются поверх них.
+Всего встроенных инструментов: **30**. Инструменты MCP и навыки добавляются поверх них.
 
 ## `apply_patch`
 
@@ -224,6 +224,16 @@ Create, list, or remove scheduled prompts (every 30m, daily 09:30, or ISO dateti
 | `id` | `string` |  |  |
 | `model` | `string` |  |  |
 | `agent` | `string` |  |  |
+
+## `sql`
+
+Run one read-only SELECT on a SQLite database file in the workspace (opened read-only; writes, ATTACH and PRAGMAs are refused). Returns up to `limit` rows (max 200).
+
+| Параметр | Тип | Обязателен | Описание |
+|---|---|---|---|
+| `database` | `string` | да | Path to the .db/.sqlite file. |
+| `query` | `string` | да | A single SELECT (or WITH ... SELECT). |
+| `limit` | `integer` |  | Rows to return (default 50, max 200). |
 
 ## `subagent`
 

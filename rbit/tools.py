@@ -89,7 +89,7 @@ READONLY_BASH_PREFIXES = (
 )
 
 READONLY_TOOLS: frozenset[str] = frozenset(
-    {"read", "glob", "grep", "webfetch", "websearch", "diagnostics", "lint", "symbols", "git", "list_changes", "skill", "risk_review", "read_many_files", "lsp"}
+    {"read", "glob", "grep", "webfetch", "websearch", "diagnostics", "lint", "symbols", "git", "list_changes", "skill", "risk_review", "read_many_files", "lsp", "sql"}
 )
 
 MUTATING_TOOLS: frozenset[str] = frozenset({"write", "edit", "multi_edit", "apply_patch"})
@@ -2362,6 +2362,8 @@ class ToolExecutor:
                 res = await self._tool_webfetch(args)
             elif name == "websearch":
                 res = await self._tool_websearch(args)
+            elif name == "sql":
+                res = await asyncio.to_thread(self._tool_sql, args)
             elif name == "job":
                 res = await self._tool_job(args)
             elif name == "bash":
@@ -3558,6 +3560,63 @@ class ToolExecutor:
                     found.append(f"{rel}:{lineno}: {match.group(1)} {match.group(2).strip()[:90]}")
         return found
 
+    SQL_MAX_ROWS = 200
+
+    def _tool_sql(self, args: dict[str, Any]) -> ToolResult:
+        """Read-only SQL on a SQLite file: the connection is opened `mode=ro`, `query_only` is on and an
+        authorizer allows nothing but SELECT/READ/FUNCTION, so no statement can write, attach or load code."""
+        import sqlite3
+
+        raw = str(args.get("database") or args.get("filePath") or "").strip()
+        query = str(args.get("query") or "").strip().rstrip(";").strip()
+        if not raw or not query:
+            return ToolResult(False, "sql needs database and query", "Pass `database` (a SQLite file in the workspace) and one `query`.")
+        target = self.resolve_path(raw)
+        rel = self.rel_display(target)
+        if is_secret_file(target) and not self._secret_reads_allowed():
+            return ToolResult(False, f"blocked: secret file {rel}", "Secret Guard: refusing to open a credential file.")
+        if not target.is_file():
+            return ToolResult(False, f"{rel} not found", f"Database file not found: {rel}")
+        try:
+            limit = max(1, min(self._int_arg(args.get("limit"), 50) or 50, self.SQL_MAX_ROWS))
+        except Exception:  # noqa: BLE001
+            limit = 50
+        allowed = {sqlite3.SQLITE_SELECT, sqlite3.SQLITE_READ, sqlite3.SQLITE_FUNCTION, sqlite3.SQLITE_RECURSIVE}
+
+        def authorizer(action: int, *_rest: Any) -> int:
+            return sqlite3.SQLITE_OK if action in allowed else sqlite3.SQLITE_DENY
+
+        try:
+            con = sqlite3.connect(f"file:{target.as_posix()}?mode=ro", uri=True, timeout=5)
+        except sqlite3.Error as exc:
+            return ToolResult(False, f"cannot open {rel}", str(exc))
+        try:
+            con.execute("PRAGMA query_only=ON")
+            con.set_authorizer(authorizer)
+            cur = con.execute(query)
+            cols = [d[0] for d in (cur.description or [])]
+            rows = cur.fetchmany(limit + 1)
+        except sqlite3.Error as exc:
+            return ToolResult(False, "sql error", f"{exc} (only a single read-only SELECT is allowed)")
+        finally:
+            con.close()
+        more = len(rows) > limit
+        rows = rows[:limit]
+
+        def cell(v: Any) -> str:
+            if isinstance(v, bytes):
+                return f"<{len(v)} bytes>"
+            text = str(v).replace("\n", " ")
+            return text if len(text) <= 200 else text[:199] + "…"
+
+        lines = [" | ".join(cols)] + [" | ".join(cell(v) for v in row) for row in rows]
+        body = redact_secrets("\n".join(lines))
+        if more:
+            body += f"\n... more rows; showing the first {limit}."
+        from .browser import wrap_untrusted_web_content
+
+        return ToolResult(True, f"sql · {len(rows)} row(s)", wrap_untrusted_web_content(body, f"sql:{rel}"))
+
     def _tool_symbols(self, args: dict[str, Any]) -> ToolResult:
         raw = str(args.get("filePath") or args.get("path") or ".").strip()
         target = self.resolve_path(raw)
@@ -3674,7 +3733,7 @@ class ToolExecutor:
         """Lists unmerged files with each conflict block (line range, ours, theirs) so a merge/rebase can be
         resolved with `edit`/`apply_patch` without reading whole files. Read-only."""
         try:
-            proc = await self._spawn_tool(safe_git("diff", "--name-only", "--diff-filter=U"))
+            proc = await self._spawn_tool(safe_git("diff", "--name-only", "--relative", "--diff-filter=U"))
             out_b, _err = await asyncio.wait_for(proc.communicate(), timeout=20.0)
         except Exception as exc:
             return ToolResult(False, "git conflicts failed", f"git execution error: {exc}")
@@ -5270,7 +5329,7 @@ class ToolExecutor:
             if proc.returncode is not None:
                 reason = f"exited {proc.returncode}"
                 break
-            if pattern is not None and pattern.search(self._tail_text(job["log"], 200)):
+            if pattern is not None and pattern.search(self._tail_text(job["log"], 100_000)):
                 reason = "log matched"
                 break
             if port_n is not None:
@@ -5769,6 +5828,22 @@ OPENAI_TOOLS_SCHEMA: list[dict[str, Any]] = [
                     "timeout": {"type": "number", "description": "Timeout in seconds (default 60)."},
                 },
                 "required": ["action"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "sql",
+            "description": "Run one read-only SELECT on a SQLite database file in the workspace (opened read-only; writes, ATTACH and PRAGMAs are refused). Returns up to `limit` rows (max 200).",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "database": {"type": "string", "description": "Path to the .db/.sqlite file."},
+                    "query": {"type": "string", "description": "A single SELECT (or WITH ... SELECT)."},
+                    "limit": {"type": "integer", "description": "Rows to return (default 50, max 200)."},
+                },
+                "required": ["database", "query"],
             },
         },
     },

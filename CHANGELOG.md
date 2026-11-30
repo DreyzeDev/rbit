@@ -44,6 +44,7 @@ Everything listed under "Fixed" and "Changed" of 1.7.0 below that was added afte
 - Background shell jobs keep their output: `bash background=true` returns a job id and writes the output to `.rbit/jobs/job-*.log`; the new `job` tool lists jobs, tails the log, waits for readiness (a TCP port on 127.0.0.1 or a log regex, with a timeout) and stops a job (POSIX; on Windows the output is still discarded).
 - `git` tool gains read-only `conflicts` (every unmerged file with each conflict block: line range, ours and theirs, diff3 aware), `branches`, `stash_list` and `reflog`; stash/rebase/merge stay with `bash` and its approvals.
 - `normalize_shell_statement` reaches a fixpoint: a lone `\` or quote token ahead of `sudo`/`env` no longer hides the wrapper from deny rules in the first pass (found by the property test).
+- New read-only `sql` tool for SQLite files in the workspace: opened `mode=ro`, `query_only`, an authorizer that allows only SELECT/READ/FUNCTION (no writes, ATTACH, PRAGMA or `VACUUM INTO`), one statement, at most 200 rows, cells clipped, secrets redacted, result wrapped as untrusted data. Other databases and confirmed writes are still open.
 - Subagent calls are checked against the daily / per-model budget; the context-overflow notice follows `locale`.
 - Scheduled (unattended) runs keep a 200-step cap unless `max_steps` is configured.
 - ACP reports `max_tokens`, `max_turn_requests` (step limit) and `refusal` (native provider errors) stop reasons.

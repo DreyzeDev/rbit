@@ -24,7 +24,7 @@ from .skills import _parse_frontmatter
 
 READONLY_TOOL_NAMES = {
     "read", "glob", "grep", "webfetch", "websearch", "symbols", "diagnostics", "lint", "git",
-    "list_changes", "todowrite", "skill",
+    "list_changes", "todowrite", "skill", "sql",
 }
 
 #: What a `mode: build` agent may use when its definition lists no `tools:`.

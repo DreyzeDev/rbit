@@ -194,3 +194,71 @@ def test_shell_normalisation_reaches_a_fixpoint_for_lone_escape_tokens():
         once = normalize_shell_statement(cmd)
         assert normalize_shell_statement(once) == once
     assert normalize_shell_statement("\\ sudo rm -rf x") == "rm -rf x"
+
+
+def test_job_wait_sees_a_match_that_scrolled_past_the_last_lines(tmp_path):
+    import pytest
+
+    if sys.platform == "win32":
+        pytest.skip("job logs are POSIX only")
+
+    async def go():
+        ex = _ex(tmp_path)
+        await ex.execute("bash", {"command": "echo READY; seq 1 500; sleep 20", "background": True})
+        await asyncio.sleep(1)
+        res = await ex.execute("job", {"action": "wait", "id": 1, "match": "READY", "timeout": 5})
+        await ex.terminate_background()
+        return res
+
+    assert asyncio.run(go()).ok
+
+
+def test_git_conflicts_from_a_subdirectory_workspace(tmp_path):
+    import subprocess
+
+    def git(*a):
+        subprocess.run(["git", "-c", "user.email=t@t", "-c", "user.name=t", *a], cwd=tmp_path, check=True,
+                       capture_output=True)
+
+    sub = tmp_path / "pkg"
+    sub.mkdir()
+    git("init", "-q", "-b", "main")
+    (sub / "f.txt").write_text("one\n")
+    git("add", ".")
+    git("commit", "-qm", "base")
+    git("checkout", "-qb", "side")
+    (sub / "f.txt").write_text("side\n")
+    git("commit", "-qam", "side")
+    git("checkout", "-q", "main")
+    (sub / "f.txt").write_text("main\n")
+    git("commit", "-qam", "main")
+    subprocess.run(["git", "merge", "side"], cwd=tmp_path, capture_output=True)
+    res = asyncio.run(_ex(sub).execute("git", {"action": "conflicts"}))
+    assert res.summary == "1 conflict(s) in 1 file(s)", res.output
+
+
+def test_sql_tool_is_read_only(tmp_path):
+    import sqlite3
+
+    db = tmp_path / "app.db"
+    con = sqlite3.connect(db)
+    con.execute("create table t (id integer, name text)")
+    con.executemany("insert into t values (?, ?)", [(i, f"n{i}") for i in range(300)])
+    con.commit()
+    con.close()
+    ex = _ex(tmp_path)
+
+    def sql(query, **kw):
+        return asyncio.run(ex.execute("sql", {"database": "app.db", "query": query, **kw}))
+
+    ok = sql("select id, name from t order by id", limit=3)
+    assert ok.ok and ok.summary == "sql · 3 row(s)" and "n2" in ok.output and "more rows" in ok.output
+    assert sql("select count(*) from t").output.count("300") == 1
+    for bad in ("delete from t", "drop table t", "attach database 'x.db' as x", "pragma writable_schema=1",
+                "select 1; delete from t", "insert into t values (1, 'x')", "vacuum into 'copy.db'"):
+        res = sql(bad)
+        assert not res.ok, bad
+    assert sqlite3.connect(db).execute("select count(*) from t").fetchone()[0] == 300
+    assert not (tmp_path / "copy.db").exists() and not (tmp_path / "x.db").exists()
+    missing = asyncio.run(ex.execute("sql", {"database": "nope.db", "query": "select 1"}))
+    assert not missing.ok and "not found" in missing.summary
