@@ -2214,6 +2214,8 @@ class ToolExecutor:
     ) -> ToolResult:
         if name == "run_tests":
             return await self._tool_run_tests(args, agent_mode)
+        if name == "profile":
+            return await self._tool_profile(args, agent_mode)
         t0 = time.perf_counter()
         is_mcp = self.mcp is not None and name in getattr(self.mcp, "tool_names", set())
         if self.session_readonly and (
@@ -5229,6 +5231,39 @@ class ToolExecutor:
         res.output = f"{report}\n\n--- raw output ---\n{res.output}"
         return res
 
+    async def _tool_profile(self, args: dict[str, Any], agent_mode: str = "build") -> ToolResult:
+        """Runs a Python script under cProfile (through `bash`, so the same approvals apply) and reports
+        the hottest functions plus the script's own output."""
+        from .profiling import format_profile, parse_cprofile
+
+        script = str(args.get("script") or "").strip()
+        if not script.endswith(".py"):
+            return ToolResult(False, "profile needs a .py script", "`script` must be the path of a Python file in the workspace.")
+        target = self.resolve_path(script)
+        if not target.is_file():
+            return ToolResult(False, f"{self.rel_display(target)} not found", "Script not found.")
+        sort = "tottime" if str(args.get("sort") or "").lower() == "tottime" else "cumulative"
+        try:
+            top = max(3, min(int(args.get("top") or 15), 50))
+        except (TypeError, ValueError):
+            top = 15
+        extra = str(args.get("args") or "").strip()
+        python = shutil.which("python3") or shutil.which("python") or "python"
+        command = f"{python} -m cProfile -s {sort} {shlex.quote(self.rel_display(target))}" if os.name != "nt" else (
+            f'{python} -m cProfile -s {sort} "{self.rel_display(target)}"'
+        )
+        if extra:
+            command += f" {extra}"
+        res = await self.execute("bash", {"command": command, "timeout": args.get("timeout") or 120}, agent_mode)
+        parsed = parse_cprofile(res.output, top)
+        if not parsed["rows"]:
+            return res
+        report = format_profile(parsed, sort)
+        res.summary = f"profile · {parsed['total_seconds']}s, top {len(parsed['rows'])} function(s)"  # type: ignore[arg-type]
+        program = str(parsed["program_output"])
+        res.output = report + (f"\n\n--- script output ---\n{program[-3000:]}" if program else "")
+        return res
+
     async def _tool_bash(self, args: dict[str, Any], agent_mode: str = "build") -> ToolResult:
         command = str(args.get("command", "")).strip()
         if not command:
@@ -6017,6 +6052,24 @@ OPENAI_TOOLS_SCHEMA: list[dict[str, Any]] = [
                     "timeout": {"type": "number", "description": "wait: seconds (1-120, default 30)."},
                 },
                 "required": ["action"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "profile",
+            "description": "Profile a Python script with cProfile and return the hottest functions (cumulative or own time) followed by the script's output. Same approvals as bash.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "script": {"type": "string", "description": "Path of the .py file to run."},
+                    "args": {"type": "string", "description": "Command-line arguments for the script."},
+                    "sort": {"type": "string", "enum": ["cumulative", "tottime"]},
+                    "top": {"type": "integer", "description": "Functions to list (default 15, max 50)."},
+                    "timeout": {"type": "number", "description": "Seconds before aborting (default 120)."},
+                },
+                "required": ["script"],
             },
         },
     },

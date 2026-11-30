@@ -15,6 +15,10 @@ _KINDS = (
 _ID_RE = re.compile(r"[^A-Za-z0-9_]")
 
 
+def _label(text: str) -> str:
+    return text.replace('"', "'")
+
+
 def _node_id(path: str) -> str:
     return "n_" + _ID_RE.sub("_", path)
 
@@ -40,13 +44,13 @@ def imports_to_mermaid(edges: set[tuple[str, str]], *, prefix: str = "", max_nod
             by_dir.setdefault(posixpath.dirname(n), []).append(n)
         for d, members in sorted(by_dir.items()):
             if d:
-                lines.append(f'  subgraph {_node_id(d)}["{d}/"]')
+                lines.append(f'  subgraph {_node_id(d)}["{_label(d)}/"]')
             for n in members:
-                lines.append(f'    {_node_id(n)}["{posixpath.basename(n)}"]')
+                lines.append(f'    {_node_id(n)}["{_label(posixpath.basename(n))}"]')
             if d:
                 lines.append("  end")
     else:
-        lines.extend(f'  {_node_id(n)}["{n}"]' for n in nodes)
+        lines.extend(f'  {_node_id(n)}["{_label(n)}"]' for n in nodes)
     lines.extend(f"  {_node_id(a)} --> {_node_id(b)}" for a, b in shown)
     omitted = len(degree) - len(keep)
     if omitted > 0:

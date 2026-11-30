@@ -431,3 +431,66 @@ def test_diagram_tool_draws_the_real_imports(tmp_path):
     bad = asyncio.run(ex.execute("diagram", {"action": "check", "source": "flowchart LR\n  A[\"x"}))
     assert not bad.ok
     assert not asyncio.run(ex.execute("diagram", {"action": "nope"})).ok
+
+
+def test_search_index_survives_parallel_refresh_and_search():
+    import threading
+
+    from rbit.search_index import SearchIndex
+
+    index = SearchIndex()
+    errors: list[BaseException] = []
+
+    def worker(n: int) -> None:
+        try:
+            for i in range(60):
+                files = [(f"f{(n * 7 + i + k) % 40}.py", (float(i), 1)) for k in range(25)]
+                index.refresh(files, lambda p: f"def func_{p[:-3]}():\n    return 'widget {n}'\n")
+                index.search("widget func", limit=3)
+        except BaseException as exc:  # noqa: BLE001
+            errors.append(exc)
+
+    threads = [threading.Thread(target=worker, args=(n,)) for n in range(6)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    assert not errors, errors
+
+
+def test_diagram_labels_never_contain_a_double_quote():
+    from rbit.diagram import check_mermaid, imports_to_mermaid
+
+    out = imports_to_mermaid({('d/a"b.py', "d/c.py")})
+    assert check_mermaid(out) == [] and 'a"b' not in out
+
+
+def test_parse_cprofile_output():
+    from rbit.profiling import format_profile, parse_cprofile
+
+    out = """hello from the script
+         1234 function calls (1200 primitive calls) in 0.512 seconds
+
+   Ordered by: cumulative time
+
+   ncalls  tottime  percall  cumtime  percall filename:lineno(function)
+        1    0.001    0.001    0.512    0.512 slow.py:1(<module>)
+      200    0.400    0.002    0.400    0.002 slow.py:5(crunch)
+"""
+    parsed = parse_cprofile(out, top=5)
+    assert parsed["calls"] == 1234 and parsed["total_seconds"] == 0.512 and parsed["program_output"] == "hello from the script"
+    assert [r["where"] for r in parsed["rows"]] == ["slow.py:1(<module>)", "slow.py:5(crunch)"]
+    assert "crunch" in format_profile(parsed, "cumulative")
+    assert parse_cprofile("Traceback ...", 5)["rows"] == []
+
+
+def test_profile_tool_finds_the_hot_function(tmp_path):
+    (tmp_path / "slow.py").write_text(
+        "def crunch(n):\n    return sum(i * i for i in range(n))\n\nfor _ in range(30):\n    crunch(20000)\nprint('done')\n")
+    ex = _ex(tmp_path)
+    res = asyncio.run(ex.execute("profile", {"script": "slow.py", "top": 6}))
+    assert res.ok and res.summary.startswith("profile ·") and "crunch" in res.output and "done" in res.output
+    assert not asyncio.run(ex.execute("profile", {"script": "slow.txt"})).ok
+    assert not asyncio.run(ex.execute("profile", {"script": "missing.py"})).ok
+    ex.session_readonly = True
+    assert "read-only" in asyncio.run(ex.execute("profile", {"script": "slow.py"})).summary

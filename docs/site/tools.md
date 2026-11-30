@@ -2,7 +2,7 @@
 
 Страница создаётся скриптом `scripts/gen_tool_docs.py` из схем инструментов; не правьте её вручную.
 
-Всего встроенных инструментов: **33**. Инструменты MCP и навыки добавляются поверх них.
+Всего встроенных инструментов: **34**. Инструменты MCP и навыки добавляются поверх них.
 
 ## `apply_patch`
 
@@ -165,6 +165,18 @@ Read or edit a Jupyter notebook (.ipynb) cell-by-cell without corrupting JSON.
 | `index` | `integer` |  | Cell index (0-based). |
 | `source` | `string` |  | New cell source (set_cell/insert_cell). |
 | `cellType` | `code` \| `markdown` |  |  |
+
+## `profile`
+
+Profile a Python script with cProfile and return the hottest functions (cumulative or own time) followed by the script's output. Same approvals as bash.
+
+| Параметр | Тип | Обязателен | Описание |
+|---|---|---|---|
+| `script` | `string` | да | Path of the .py file to run. |
+| `args` | `string` |  | Command-line arguments for the script. |
+| `sort` | `cumulative` \| `tottime` |  |  |
+| `top` | `integer` |  | Functions to list (default 15, max 50). |
+| `timeout` | `number` |  | Seconds before aborting (default 120). |
 
 ## `question`
 

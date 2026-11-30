@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import math
 import re
+import threading
 from collections import Counter
 from collections.abc import Callable
 from dataclasses import dataclass, field
@@ -53,9 +54,15 @@ class _FileEntry:
 class SearchIndex:
     def __init__(self) -> None:
         self._files: dict[str, _FileEntry] = {}
+        # read-only tools run in parallel threads: one refresh must not mutate the dict a search iterates
+        self.lock = threading.RLock()
 
     def refresh(self, files: list[tuple[str, tuple[float, int]]], read: Callable[[str], str | None]) -> int:
         """Re-reads only files whose (mtime, size) changed and forgets deleted ones; returns files re-read."""
+        with self.lock:
+            return self._refresh(files, read)
+
+    def _refresh(self, files: list[tuple[str, tuple[float, int]]], read: Callable[[str], str | None]) -> int:
         current = {path for path, _ in files}
         for gone in [p for p in self._files if p not in current]:
             del self._files[gone]
@@ -73,7 +80,8 @@ class SearchIndex:
         terms = [t for t in tokenize(query) if t]
         if not terms:
             return []
-        chunks = [c for e in self._files.values() for c in e.chunks if c.path.startswith(prefix)]
+        with self.lock:
+            chunks = [c for e in self._files.values() for c in e.chunks if c.path.startswith(prefix)]
         if not chunks:
             return []
         n = len(chunks)
