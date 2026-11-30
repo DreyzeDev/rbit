@@ -676,6 +676,15 @@ class AgentEngine:
         return value if value > 0 else sys.maxsize
 
     @staticmethod
+    def _thinking_budget(cfg: dict[str, Any]) -> int:
+        """Anthropic extended-thinking budget from `thinking_budget` (tokens; 0/unset = off; minimum 1024)."""
+        try:
+            value = int(cfg.get("thinking_budget") or 0)
+        except (TypeError, ValueError):
+            return 0
+        return max(1024, value) if value > 0 else 0
+
+    @staticmethod
     def _turn_deadline(cfg: dict[str, Any]) -> float | None:
         """Monotonic time at which the turn must stop starting new steps (`turn_timeout_s`; unset/0 = never)."""
         try:
@@ -2463,6 +2472,10 @@ class AgentEngine:
                                 await on_text(text_so_far)
                         elif delta.get("type") == "input_json_delta":
                             partial_json[index] = partial_json.get(index, "") + str(delta.get("partial_json") or "")
+                        elif delta.get("type") == "thinking_delta":
+                            block["thinking"] = str(block.get("thinking") or "") + str(delta.get("thinking") or "")
+                        elif delta.get("type") == "signature_delta":
+                            block["signature"] = str(block.get("signature") or "") + str(delta.get("signature") or "")
                     elif kind == "content_block_stop":
                         index = int(event.get("index", 0))
                         closed.add(index)
@@ -2617,6 +2630,12 @@ class AgentEngine:
                 }
                 if tools:  # plan mode too: the executor enforces read-only, and the history may hold tool blocks
                     payload["tools"] = tools
+                budget = self._thinking_budget(cfg)
+                if budget:
+                    # extended thinking: the budget must stay below max_tokens, and the signed thinking
+                    # blocks of this turn go back unchanged with the tool results (see below)
+                    payload["thinking"] = {"type": "enabled", "budget_tokens": budget}
+                    payload["max_tokens"] = max(max_tokens, budget + 4096)
                 error, blocks, usage, stop_reason = await self._anthropic_step(
                     client_ctx, endpoint, headers, payload, on_status, _live_text if streaming else None, streaming
                 )
@@ -2629,6 +2648,8 @@ class AgentEngine:
                     {k: v for k, v in block.items() if k != "_invalid"}
                     for block in blocks
                     if not block.get("_invalid") and not (block.get("type") == "text" and not str(block.get("text") or "").strip())
+                    # a thinking block cut off before its signature arrived cannot be sent back: the API rejects it
+                    and not (block.get("type") == "thinking" and not block.get("signature"))
                 ]
                 tool_calls = [block for block in blocks if block.get("type") == "tool_use"]
                 step_tokens = self._account_native(

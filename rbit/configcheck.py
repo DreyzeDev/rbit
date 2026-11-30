@@ -15,6 +15,7 @@ _TYPES: dict[str, tuple[tuple[type, ...], str]] = {
     "protocol": ((str,), "\"anthropic\", \"gemini\" or empty"),
     "max_tokens": ((int,), "a positive integer"),
     "max_steps": ((int,), "a positive integer (0 or unset = no limit)"),
+    "thinking_budget": ((int,), "a token budget of at least 1024 (0 or unset = off); Anthropic only"),
     "turn_timeout_s": ((int, float), "seconds as a positive number (0 or unset = no limit)"),
     "max_cost_usd": ((int, float), "a positive number"),
     "budget_usd": ((int, float), "a positive number"),
@@ -61,6 +62,8 @@ def validate_config(cfg: dict[str, Any]) -> list[str]:
         elif not isinstance(value, types):
             problems.append(f"`{key}` is {value!r}; expected {description}.")
         elif key in ("max_tokens", "daily_token_limit") and isinstance(value, int) and value < 1:
+            problems.append(f"`{key}` is {value}; expected {description}.")
+        elif key == "thinking_budget" and isinstance(value, int) and (value < 0 or 0 < value < 1024):
             problems.append(f"`{key}` is {value}; expected {description}.")
         elif key == "max_steps" and isinstance(value, int) and value < 0:
             problems.append(f"`{key}` is {value}; expected {description}.")
@@ -139,9 +142,10 @@ def project_secret_warnings(workspace: Path) -> list[str]:
     if not found:
         return []
     try:
-        ignored = subprocess.run(
+        code = subprocess.run(
             ["git", "check-ignore", "-q", ".rbit/config.json"], cwd=workspace, capture_output=True, timeout=3
-        ).returncode == 0
+        ).returncode
     except (OSError, subprocess.SubprocessError):
-        ignored = False
-    return [] if ignored else found
+        return found  # cannot tell: warn
+    # 0: ignored, 128: not a git repository (nothing can be committed): both are quiet; 1: would be committed
+    return [] if code in (0, 128) else found

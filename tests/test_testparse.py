@@ -555,3 +555,13 @@ def test_project_secret_warning_respects_gitignore(tmp_path):
     assert project_secret_warnings(tmp_path) == []
     cfg.write_text("{not json")
     assert project_secret_warnings(tmp_path) == []
+
+
+def test_project_secret_warning_is_quiet_outside_a_git_repository(tmp_path):
+    import json
+
+    from rbit.configcheck import project_secret_warnings
+
+    (tmp_path / ".rbit").mkdir()
+    (tmp_path / ".rbit" / "config.json").write_text(json.dumps({"api_key": "sk-live-1234567890"}))
+    assert project_secret_warnings(tmp_path) == []

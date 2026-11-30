@@ -1915,3 +1915,65 @@ async def test_anthropic_connection_drop_after_partial_text_keeps_it(tmp_path: P
         Session(messages=[user]), user, "build", "anthropic/claude-sonnet-4-5", _noop, _noop, _noop, on_stream_chunk=sink
     )
     assert calls["n"] == 1 and "Half an answer" in reply.content and "поток прерван" in reply.content
+
+
+@pytest.mark.asyncio
+async def test_anthropic_extended_thinking_sends_the_budget_and_returns_signed_blocks(tmp_path: Path) -> None:
+    (tmp_path / "a.txt").write_text("hello", encoding="utf-8")
+    requests: list[dict[str, Any]] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content)
+        requests.append(body)
+        if len(requests) == 1:
+            events = [
+                {"type": "message_start", "message": {"usage": {"input_tokens": 10}}},
+                {"type": "content_block_start", "index": 0, "content_block": {"type": "thinking", "thinking": ""}},
+                {"type": "content_block_delta", "index": 0, "delta": {"type": "thinking_delta", "thinking": "I should "}},
+                {"type": "content_block_delta", "index": 0, "delta": {"type": "thinking_delta", "thinking": "read it."}},
+                {"type": "content_block_delta", "index": 0, "delta": {"type": "signature_delta", "signature": "SIG"}},
+                {"type": "content_block_delta", "index": 0, "delta": {"type": "signature_delta", "signature": "NATURE"}},
+                {"type": "content_block_stop", "index": 0},
+                {"type": "content_block_start", "index": 1, "content_block": {"type": "redacted_thinking", "data": "OPAQUE"}},
+                {"type": "content_block_stop", "index": 1},
+                {"type": "content_block_start", "index": 2, "content_block": {"type": "thinking", "thinking": ""}},
+                {"type": "content_block_delta", "index": 2, "delta": {"type": "thinking_delta", "thinking": "cut off, never signed"}},
+                {"type": "content_block_stop", "index": 2},
+                {"type": "content_block_start", "index": 3, "content_block": {"type": "tool_use", "id": "t1", "name": "read", "input": {}}},
+                {"type": "content_block_delta", "index": 3, "delta": {"type": "input_json_delta", "partial_json": '{"filePath": "a.txt"}'}},
+                {"type": "content_block_stop", "index": 3},
+                {"type": "message_delta", "delta": {"stop_reason": "tool_use"}, "usage": {"output_tokens": 20}},
+            ]
+        else:
+            events = [
+                {"type": "content_block_start", "index": 0, "content_block": {"type": "text", "text": ""}},
+                {"type": "content_block_delta", "index": 0, "delta": {"type": "text_delta", "text": "Done."}},
+                {"type": "content_block_stop", "index": 0},
+                {"type": "message_delta", "delta": {"stop_reason": "end_turn"}, "usage": {"output_tokens": 3}},
+            ]
+        return httpx.Response(200, headers={"content-type": "text/event-stream"}, content=_anthropic_sse(events))
+
+    cfg = {"api_key": "k", "protocol": "anthropic", "api_base": "https://api.anthropic.com/v1", "thinking_budget": 3000}
+    engine = _engine(tmp_path, cfg, handler)
+    user = ChatMessage(id="u", role="user", content="read a.txt")
+    reply = await engine.run_turn(
+        Session(messages=[user]), user, "build", "anthropic/claude-sonnet-4-5", _noop, _noop, _noop
+    )
+    assert reply.content.endswith("Done.")
+    assert requests[0]["thinking"] == {"type": "enabled", "budget_tokens": 3000}
+    assert requests[0]["max_tokens"] > 3000
+    assistant = [m for m in requests[1]["messages"] if m["role"] == "assistant"][-1]["content"]
+    kinds = [b["type"] for b in assistant]
+    assert kinds == ["thinking", "redacted_thinking", "tool_use"]  # unsigned block dropped, order kept
+    assert assistant[0]["thinking"] == "I should read it." and assistant[0]["signature"] == "SIGNATURE"
+    assert assistant[1]["data"] == "OPAQUE"
+
+
+def test_thinking_budget_helper_and_validation() -> None:
+    from rbit.configcheck import validate_config
+
+    assert AgentEngine._thinking_budget({}) == 0 and AgentEngine._thinking_budget({"thinking_budget": 0}) == 0
+    assert AgentEngine._thinking_budget({"thinking_budget": 500}) == 1024
+    assert AgentEngine._thinking_budget({"thinking_budget": "x"}) == 0
+    assert AgentEngine._thinking_budget({"thinking_budget": 8000}) == 8000
+    assert validate_config({"thinking_budget": 500}) and not validate_config({"thinking_budget": 4000})
