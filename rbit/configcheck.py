@@ -4,6 +4,7 @@ instead of being silently ignored or crashing later. Unknown keys are not errors
 from __future__ import annotations
 
 import re
+from pathlib import Path
 from typing import Any
 
 #: key -> (accepted types, human description)
@@ -118,3 +119,29 @@ def plaintext_secret_warnings(cfg: dict[str, Any]) -> list[str]:
         f"`{where}` holds a credential in plain text; store it with `rbit login` (keyring) or reference an environment variable."
         for where in found
     ]
+
+
+def project_secret_warnings(workspace: Path) -> list[str]:
+    """Plain-text credentials in the project's `.rbit/config.json` that git would commit.
+
+    Empty when the file is missing, holds none, or is git-ignored (a key in an ignored file stays local)."""
+    import json
+    import subprocess
+
+    path = workspace / ".rbit" / "config.json"
+    try:
+        cfg = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return []
+    if not isinstance(cfg, dict) or cfg.get("warn_plaintext_secrets") is False:
+        return []
+    found = plaintext_secret_warnings(cfg)
+    if not found:
+        return []
+    try:
+        ignored = subprocess.run(
+            ["git", "check-ignore", "-q", ".rbit/config.json"], cwd=workspace, capture_output=True, timeout=3
+        ).returncode == 0
+    except (OSError, subprocess.SubprocessError):
+        ignored = False
+    return [] if ignored else found

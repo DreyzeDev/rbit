@@ -533,3 +533,25 @@ def test_codemod_tool_returns_an_applicable_patch(tmp_path):
     assert "def new_name(a)" in (tmp_path / "lib.py").read_text() and "import new_name" in (tmp_path / "use.py").read_text()
     assert not asyncio.run(ex.execute("codemod", {"old": "class", "new": "x"})).ok
     assert asyncio.run(ex.execute("codemod", {"old": "ghost", "new": "x"})).summary == "no uses of ghost found"
+
+
+def test_project_secret_warning_respects_gitignore(tmp_path):
+    import json
+    import subprocess
+
+    from rbit.configcheck import project_secret_warnings
+
+    subprocess.run(["git", "init", "-q"], cwd=tmp_path, check=True)
+    (tmp_path / ".rbit").mkdir()
+    cfg = tmp_path / ".rbit" / "config.json"
+    assert project_secret_warnings(tmp_path) == []
+    cfg.write_text(json.dumps({"api_key": "sk-live-1234567890"}))
+    warns = project_secret_warnings(tmp_path)
+    assert len(warns) == 1 and "sk-live" not in warns[0]
+    (tmp_path / ".gitignore").write_text(".rbit/\n")
+    assert project_secret_warnings(tmp_path) == []
+    (tmp_path / ".gitignore").write_text("")
+    cfg.write_text(json.dumps({"api_key": "sk-live-1234567890", "warn_plaintext_secrets": False}))
+    assert project_secret_warnings(tmp_path) == []
+    cfg.write_text("{not json")
+    assert project_secret_warnings(tmp_path) == []

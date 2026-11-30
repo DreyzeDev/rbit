@@ -698,6 +698,14 @@ class RbitApp(App[None]):
         bad = validate_config(self.config_data)
         if bad:  # wrong types/choices would otherwise be silently ignored
             self.notify(bad[0] + (f" (+{len(bad) - 1} more: `rbit doctor`)" if len(bad) > 1 else ""), title="Config", severity="warning", timeout=10.0)
+        from .configcheck import project_secret_warnings
+
+        exposed = project_secret_warnings(self.workspace)  # only shells out to git when a key was found
+        if exposed:  # a key in a committable project file is one `git add .` away from being published
+            self.notify(
+                exposed[0] + " The file is not git-ignored. (`rbit doctor` lists all)",
+                title="Secret in project config", severity="warning", timeout=15.0,
+            )
         self._maybe_show_doctor_hint()
         # Config-driven keybindings: {"bindings": {"open_models": "ctrl+shift+m"}}. Textual has
         # already collected BINDINGS by now, so rebind in the live map: drop the action's default
