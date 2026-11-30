@@ -136,7 +136,7 @@ async def test_permission_modal_shows_command_verbatim_and_ignores_early_keys(
         command = "rm -rf build[main] [/] && echo done"
         app.push_screen(PermissionModal("bash", command, command=command), results.append)
         await pilot.pause(0.1)
-        body = " ".join(_plain(w) for w in app.screen.query(".oc-perm-body"))
+        body = " ".join(_plain(w) for w in app.screen.query(".oc-perm-detail"))
         assert "build[main]" in body and "[/]" in body  # nothing swallowed or crashed
 
         await pilot.press("a")  # typed too early: must not approve "always"

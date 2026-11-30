@@ -78,6 +78,48 @@ def _modal_header(title: str) -> Table:
     return grid
 
 
+def _fold_text(text: str, width: int = 60) -> str:
+    """Breaks over-long unbroken tokens (paths, URLs) after `/` or `\\` instead of mid-word; spaces wrap on their own."""
+    lines: list[str] = []
+    for raw in text.split("\n"):
+        tokens: list[str] = []
+        for token in raw.split(" "):
+            parts: list[str] = []
+            while len(token) > width:
+                cut = max(token.rfind("/", 0, width), token.rfind("\\", 0, width))
+                cut = cut + 1 if cut > width // 3 else width
+                parts.append(token[:cut])
+                token = token[cut:]
+            parts.append(token)
+            tokens.append("\n".join(parts))
+        lines.append(" ".join(tokens))
+    return "\n".join(lines)
+
+
+def _short_time(stamp: str) -> str:
+    """`2026-11-30T10:00:00` -> `30 Nov 10:00` (the raw ISO string if it cannot be read)."""
+    from datetime import datetime
+
+    try:
+        return datetime.fromisoformat(stamp).strftime("%d %b %H:%M")
+    except ValueError:
+        return stamp[:16].replace("T", " ")
+
+
+_PERMISSION_TITLES = {
+    "bash": "Run this command?",
+    "terminal": "Run this command in the shell?",
+    "shell": "Run this command?",
+    "edit": "Change this file?",
+    "write": "Write this file?",
+    "multi_edit": "Change this file?",
+    "apply_patch": "Apply this patch?",
+    "webfetch": "Fetch this address?",
+    "remote": "Run this remote action?",
+    "untrusted": "Change something after outside content?",
+}
+
+
 def _two_col_option(left_text: str, right_text: str = "", active_dot: bool = False) -> Table:
     grid = Table.grid(expand=True)
     grid.add_column(justify="left", ratio=1)
@@ -86,7 +128,7 @@ def _two_col_option(left_text: str, right_text: str = "", active_dot: bool = Fal
     if active_dot:
         ltxt.append("• ", style="bold")
     ltxt.append(left_text)
-    rtxt = Text(right_text, style="dim")
+    rtxt = Text(right_text, style="italic")  # not `dim`: that is unreadable on the orange highlight
     grid.add_row(ltxt, rtxt)
     return grid
 
@@ -610,10 +652,7 @@ class EffortSelectorModal(ModalScreen[str | None]):
         with Vertical(classes="oc-modal"):
             yield Static(_modal_header("Reasoning effort"), classes="oc-modal-header")
             if self.model_id:
-                yield Static(
-                    Text.assemble(("Model: ", "#808080"), (self.model_id, "bold #fab283")),
-                    classes="oc-perm-body",
-                )
+                yield Label(Text.assemble(("Model  ", "#808080"), (self.model_id, "bold #fab283")), classes="oc-modal-sub")
             yield OptionList(id="effort-list", classes="oc-modal-list")
             yield Label(
                 "Sent only to reasoning models (o-series, DeepSeek R, QwQ, thinking models).",
@@ -740,7 +779,7 @@ class CheckpointModal(ModalScreen[tuple[str, str] | None]):
             for cp in self.checkpoints:
                 olist.add_option(
                     Option(
-                        _two_col_option(f"↺ {cp.label}", f"{cp.file_count} files · {cp.created_at}"),
+                        _two_col_option(f"↺ {cp.label}", f"{cp.file_count} files · {_short_time(cp.created_at)}"),
                         id=cp.id,
                     )
                 )
@@ -863,9 +902,9 @@ class ConnectApiModal(ModalScreen[dict[str, str] | None]):
         with Vertical(classes="oc-modal"):
             yield Static(_modal_header("Connect provider"), classes="oc-modal-header")
             yield Label("Base URL (OpenRouter / OpenAI / Ollama):", classes="oc-field-label")
-            yield Input(value=self.api_base, placeholder="https://openrouter.ai/api/v1", id="inp-api-base", classes="oc-modal-search")
+            yield Input(value=self.api_base, placeholder="https://openrouter.ai/api/v1", id="inp-api-base", classes="oc-modal-field", select_on_focus=False)
             yield Label("API Key (leave empty for built-in rbit Smart Agent):", classes="oc-field-label")
-            yield Input(value=self.api_key, password=True, placeholder="sk-...", id="inp-api-key", classes="oc-modal-search")
+            yield Input(value=self.api_key, password=True, placeholder="sk-...", id="inp-api-key", classes="oc-modal-field")
             with Horizontal(classes="oc-btn-row"):
                 yield Button("Connect", id="btn-save-api", variant="primary")
                 yield Button("Reset to Local", id="btn-clear-api")
@@ -1004,34 +1043,39 @@ class PermissionModal(ModalScreen[str]):
 
         prefix = ToolExecutor._bash_prefix(self.command) if self.command else ""
         exact = bool(prefix) and prefix == " ".join(self.command.split())
-        with Vertical(classes="oc-modal"):
+        tool = self.tool_name.lower()
+        is_shell = tool in ("bash", "terminal", "shell")
+        detail = self.detail
+        note = ""
+        if tool == "untrusted":
+            found = re.match(r"^(?P<what>.*) - after content from (?P<src>\S+) \(", detail, re.S)
+            if found:
+                detail = found.group("what")
+                note = f"This turn read content from {found.group('src')}, which can carry instructions aimed at the model."
+        with Vertical(classes="oc-modal oc-permission"):
             yield Static(_modal_header("Permission required"), classes="oc-modal-header")
-            # The command comes from the model: show it verbatim. In markup mode a
-            # `[...]` would be swallowed (hiding part of the command) or crash the UI.
-            yield Static(
-                Text.assemble(
-                    ("Tool: ", "#808080"),
-                    (self.tool_name, "bold #fab283"),
-                    "\n\n",
-                    (self.detail, "bold #eeeeee"),
-                ),
-                classes="oc-perm-body",
-            )
-            is_shell = self.tool_name.lower() in ("bash", "terminal", "shell")
-            # for a shell command `a` approves EVERY later command: say so, next to the scoped `p`
-            always = "a allow ALL commands (session)" if is_shell else "a always allow"
-            foot = f"y allow once   {always}   esc reject"
-            if prefix:
-                shown = f"'{prefix[:40]}'" if exact else f"'{prefix}…'"
-                foot = f"y once   p always {shown}   {'a allow ALL commands' if is_shell else 'a always'}   esc reject"
-            yield Label(Text(foot), classes="oc-modal-foot")
+            yield Label(_PERMISSION_TITLES.get(tool, f"Allow {self.tool_name}?"), classes="oc-perm-title")
+            # The text comes from the model: show it verbatim. In markup mode a `[...]` would be
+            # swallowed (hiding part of the command) or crash the UI.
+            yield Static(Text(("$ " if is_shell else "") + _fold_text(detail), style="bold #eeeeee"), classes="oc-perm-detail")
+            if note:
+                yield Static(Text(note, style="#808080"), classes="oc-perm-note")
+            keys = [("y", "allow once")]
+            if prefix and is_shell:
+                shown = prefix if exact else f"{prefix}…"
+                keys.append(("p", f"always allow '{shown[:44]}'"))
+            if tool != "untrusted":
+                keys.append(("a", "allow ALL commands this session" if is_shell else "always allow"))
+            keys.append(("esc", "reject"))
+            for key, what in keys:
+                yield Label(Text.assemble((f"{key:>3}  ", "bold #fab283"), (what, "#a8a8a8")), classes="oc-key-line")
 
     def action_allow_once(self) -> None:
         if self._armed:
             self.dismiss("once")
 
     def action_allow_always(self) -> None:
-        if self._armed:
+        if self._armed and self.tool_name.lower() != "untrusted":  # a standing yes makes no sense for this check
             self.dismiss("always")
 
     def action_allow_prefix(self) -> None:

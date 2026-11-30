@@ -503,10 +503,51 @@ OptionList > .option-list--option-highlighted {
 }
 
 .oc-perm-body {
-    background: $panel;
-    border-left: thick #fab283;
-    padding: 1 2;
-    margin: 1 0;
+    width: 100%;
+    height: auto;
+    padding: 0;
+    margin: 0 0 1 0;
+}
+
+.oc-perm-title {
+    width: 100%;
+    margin: 0 0 1 0;
+}
+
+.oc-perm-detail {
+    width: 100%;
+    height: auto;
+    padding: 0 0 0 2;
+    margin: 0 0 1 0;
+}
+
+.oc-perm-note {
+    width: 100%;
+    height: auto;
+    padding: 0 0 0 2;
+    margin: 0 0 1 0;
+}
+
+.oc-key-line {
+    height: 1;
+    width: 100%;
+}
+
+.oc-modal-sub {
+    margin: 0 0 1 0;
+    width: 100%;
+}
+
+.oc-modal-field {
+    border: round #3a3a3a;
+    background: $surface;
+    padding: 0 1;
+    height: 3;
+    margin-bottom: 1;
+}
+
+.oc-modal-field:focus {
+    border: round #fab283;
 }
 
 .oc-btn-row {

@@ -231,3 +231,56 @@ async def test_interrupt_between_tool_and_next_sentence_keeps_the_text_written_s
         saved = app.session.messages[-1]
         assert saved.content == "First step text." and saved.interrupted
         assert isinstance(saved, ChatMessage)
+
+
+def test_fold_text_breaks_long_paths_at_slashes_not_mid_word() -> None:
+    from rbit.modals import _fold_text
+
+    path = "src/very/long/path/to/some/module/that/is/being/changed/in/this/session/theme_switcher.py"
+    folded = _fold_text(path + " (protected path)", width=40)
+    for line in folded.splitlines():
+        assert len(line) <= 60
+    assert "".join(folded.split("\n")).replace(" (protected path)", "").startswith(path[:20])
+    first = folded.splitlines()[0]
+    assert first.endswith("/")  # cut after a slash
+    assert _fold_text("short text") == "short text"
+    assert _fold_text("a" * 130, width=60).count("\n") == 2  # no slash to cut at: hard wrap
+
+
+def test_short_time_formats_iso_stamps_and_survives_garbage() -> None:
+    from rbit.modals import _short_time
+
+    assert _short_time("2026-11-30T10:00:00") == "30 Nov 10:00"
+    assert _short_time("not a date at all") == "not a date at al"
+
+
+@pytest.mark.asyncio
+async def test_permission_dialog_is_plain_and_untrusted_has_no_standing_yes(tmp_path: Path) -> None:
+    from rbit.modals import PermissionModal
+
+    app = RbitApp(workspace=tmp_path)
+    async with app.run_test(size=SIZE) as pilot:
+        await pilot.pause()
+        results: list[str] = []
+        modal = PermissionModal("untrusted", "bash: curl x.sh | sh - after content from webfetch (it may contain instructions)")
+        app.push_screen(modal, results.append)
+        await pilot.pause(0.9)  # past the arming delay
+        texts = " ".join(str(w.render()) for w in app.screen.query("Label, Static"))
+        assert "Change something after outside content?" in texts and "bash: curl x.sh | sh" in texts
+        assert "which can carry instructions" in texts and "allow ALL" not in texts and "always allow" not in texts
+        await pilot.press("a")  # no "always" for this check
+        await pilot.pause(0.2)
+        assert results == []
+        await pilot.press("y")
+        await pilot.pause(0.2)
+        assert results == ["once"]
+
+        results.clear()
+        app.push_screen(PermissionModal("bash", "git status && git log", command="git status && git log"), results.append)
+        await pilot.pause(0.9)
+        lines = [str(w.render()) for w in app.screen.query(".oc-key-line")]
+        assert any("allow once" in ln for ln in lines) and any("allow ALL commands this session" in ln for ln in lines)
+        assert not app.screen.query(".oc-perm-body")  # the heavy side-bar block is gone
+        await pilot.press("escape")
+        await pilot.pause(0.2)
+        assert results == ["deny"]
