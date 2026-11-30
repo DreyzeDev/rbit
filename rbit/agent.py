@@ -2266,6 +2266,10 @@ class AgentEngine:
                     "systemInstruction": {"parts": [{"text": system_text}]},
                     "generationConfig": {"maxOutputTokens": int(cfg.get("max_tokens") or default_max_output_tokens(model_id))},
                 }
+                gemini_budget = self._thinking_budget(cfg)
+                if gemini_budget and re.search(r"gemini-(2\.5|[3-9])", model_id.lower()):
+                    # thinking models only; function-call parts keep their `thoughtSignature` (see _gemini_merge)
+                    payload["generationConfig"]["thinkingConfig"] = {"thinkingBudget": gemini_budget}
                 if tools:  # plan mode too: the executor enforces read-only, and the history may hold tool blocks
                     payload["tools"] = [{"functionDeclarations": tools}]
                 error, parts, meta, finish = await self._gemini_step(

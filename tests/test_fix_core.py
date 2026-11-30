@@ -2013,3 +2013,35 @@ async def test_parallel_tool_calls_false_reaches_anthropic_and_openai_requests(t
         user = ChatMessage(id="u", role="user", content="hi")
         await engine.run_turn(Session(messages=[user]), user, "build", "openai/gpt-4o", _noop, _noop, _noop)
         assert seen and (seen[0].get("parallel_tool_calls") is False) is expected
+
+
+@pytest.mark.asyncio
+async def test_gemini_thinking_budget_only_for_thinking_models_and_signatures_survive(tmp_path: Path) -> None:
+    (tmp_path / "a.txt").write_text("hello", encoding="utf-8")
+    bodies: list[dict[str, Any]] = []
+
+    def sse(*events: dict[str, Any]) -> httpx.Response:
+        body = "".join(f"data: {json.dumps(e)}\r\n\r\n" for e in events).encode("utf-8")
+        return httpx.Response(200, headers={"content-type": "text/event-stream"}, content=body)
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        bodies.append(json.loads(request.content))
+        if len(bodies) % 2 == 1:
+            return sse({"candidates": [{"content": {"parts": [
+                {"functionCall": {"name": "read", "args": {"filePath": "a.txt"}}, "thoughtSignature": "SIG123"}]},
+                "finishReason": "STOP"}]})
+        return sse({"candidates": [{"content": {"parts": [{"text": "done"}]}, "finishReason": "STOP"}]})
+
+    cfg = {"api_key": "k", "protocol": "gemini", "api_base": "https://generativelanguage.googleapis.com/v1beta",
+           "thinking_budget": 2048}
+    user = ChatMessage(id="u", role="user", content="read it")
+    await _engine(tmp_path, cfg, handler).run_turn(
+        Session(messages=[user]), user, "build", "gemini/gemini-2.5-pro", _noop, _noop, _noop)
+    assert bodies[0]["generationConfig"]["thinkingConfig"] == {"thinkingBudget": 2048}
+    model_turn = [c for c in bodies[1]["contents"] if c["role"] == "model"][-1]
+    assert model_turn["parts"][0]["thoughtSignature"] == "SIG123"
+    bodies.clear()
+    user2 = ChatMessage(id="u2", role="user", content="read it")
+    await _engine(tmp_path, cfg, handler).run_turn(
+        Session(messages=[user2]), user2, "build", "gemini/gemini-1.5-pro", _noop, _noop, _noop)
+    assert "thinkingConfig" not in bodies[0]["generationConfig"]
