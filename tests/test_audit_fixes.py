@@ -2861,3 +2861,12 @@ async def test_patch_exemption_needs_every_header_to_be_a_credential_file(tmp_pa
     assert not (await ex.execute("apply_patch", {"patch": two}, "build")).ok  # a header that was dropped is not secret
     (parts, text), _meta, _finish, _blocked = AgentEngine._gemini_merge([{"candidates": [{"content": {"parts": [{"functionCall": "x"}]}}]}])
     assert parts == [] and text == ""  # a malformed call is not a part: the caller reports an empty response
+
+
+def test_gemini_merge_strips_malformed_calls_even_when_text_merges() -> None:
+    from rbit.agent import AgentEngine
+
+    (parts, text), *_ = AgentEngine._gemini_merge(
+        [{"candidates": [{"content": {"parts": [{"text": "a"}]}}]}, {"candidates": [{"content": {"parts": [{"text": "b", "functionCall": "x"}]}}]}]
+    )
+    assert text == "ab" and all("functionCall" not in p for p in parts)

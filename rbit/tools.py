@@ -2509,7 +2509,10 @@ class ToolExecutor:
                 targets = self._mutation_paths(name, args)
             except Exception:  # noqa: BLE001 - a malformed patch fails later with its own message
                 targets = []
-            headers = sum(1 for line in str(args.get("patch") or "").splitlines() if line.startswith("+++ "))
+            patch_lines = str(args.get("patch") or "").splitlines()
+            headers = sum(  # a header is a `+++ ` line right after a `--- ` line (an added `++ x` line is content)
+                1 for i, line in enumerate(patch_lines) if line.startswith("+++ ") and i > 0 and patch_lines[i - 1].startswith("--- ")
+            )
             # exempt only when every header the text carries resolved to a credential file: a header that
             # was dropped (outside the workspace, or not read as a header by the real parser) is not secret
             if targets and len(targets) == headers and all(is_secret_file(path) for path in targets):

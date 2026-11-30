@@ -2103,6 +2103,10 @@ class AgentEngine:
             for part in raw_parts if isinstance(raw_parts, list) else []:
                 if not isinstance(part, dict):
                     continue
+                if "functionCall" in part and not isinstance(part.get("functionCall"), dict):
+                    part = {k: v for k, v in part.items() if k != "functionCall"}  # drop the malformed call, keep any text
+                    if not part:
+                        continue
                 if part.get("thought"):
                     continue  # reasoning summaries are not part of the answer
                 if "text" in part and parts and "text" in parts[-1] and "functionCall" not in parts[-1]:
