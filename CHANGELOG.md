@@ -6,6 +6,21 @@ All notable changes to rbit are documented here. The format follows
 
 ## [Unreleased]
 
+## [1.7.2] - 2026-12-01
+
+### Added
+
+- **Personal & Built-in Skill Library (`rbit skill` & `/skill`):**
+  - Personal skill library at `~/.rbit/skills` (overrides built-in skills, overridden by project `.rbit/skills`).
+  - 10 new built-in skills (`code-review`, `bug-hunt`, `refactor`, `test-writer`, `security-audit`, `arch-plan`, `perf-optimize`, `api-design`, `git-commit`, `docs-writer`) organized by category and tags.
+  - CLI commands: `rbit skill list/search/show/create/fork/remove/path` alongside `install` and `verify`.
+  - Interactive TUI modals for `/skill` (`SkillLibraryModal`, `SkillDetailModal`, `SkillCreateModal`, `SkillInstallModal`) with live search, skill description & setup guide, Back button, and `/` + `Ctrl+P` command palette integration.
+
+### Changed
+
+- **No auto-activation of `rbit-design`:** removed automatic injection of `rbit-design` into UI prompts; it remains available explicitly via `/skill` or the `skill` tool.
+- **`rbit-design` icons via `emoji.wivvi.net`:** replaced hand-drawn SVG icon rules with project-matched icons and animated `.tgs` / `<tg-emoji>` IDs from `https://emoji.wivvi.net`.
+
 ## [1.7.1] - 2026-11-29
 
 Everything listed under "Fixed" and "Changed" of 1.7.0 below that was added after the `v1.7.0` tag
