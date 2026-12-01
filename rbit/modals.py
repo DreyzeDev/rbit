@@ -16,6 +16,7 @@ from textual.widgets import Button, Input, Label, Markdown, OptionList, Static
 from textual.widgets.option_list import Option
 
 from .palette import pal
+from .textsafe import clean
 from .models import (
     AVAILABLE_MODELS,
     CheckpointMeta,
@@ -187,8 +188,8 @@ class PlanViewerModal(ModalScreen[None]):
 
     def __init__(self, name: str, body: str) -> None:
         super().__init__()
-        self.plan_name = name
-        self.body = body[:60000] + ("\n\n… (truncated)" if len(body) > 60000 else "")
+        self.plan_name = clean(name)
+        self.body = clean(body)[:60000] + ("\n\n… (truncated)" if len(body) > 60000 else "")
 
     def compose(self) -> ComposeResult:
         with Vertical(classes="oc-modal help-modal"):
@@ -287,8 +288,8 @@ class DiffViewerModal(ModalScreen[None]):
 
     def __init__(self, rel: str, diff_text: str) -> None:
         super().__init__()
-        self.rel = rel
-        self.diff_text = diff_text or "(no changes recorded for this file)"
+        self.rel = clean(rel)
+        self.diff_text = clean(diff_text) or "(no changes recorded for this file)"
 
     def compose(self) -> ComposeResult:
         body = self.diff_text
@@ -904,9 +905,9 @@ class ConnectApiModal(ModalScreen[dict[str, str] | None]):
     def compose(self) -> ComposeResult:
         with Vertical(classes="oc-modal"):
             yield Static(_modal_header("Connect provider"), classes="oc-modal-header")
-            yield Label("Base URL (OpenRouter / OpenAI / Ollama):", classes="oc-field-label")
+            yield Label("Base URL (OpenRouter, OpenAI, Ollama…):", classes="oc-field-label")
             yield Input(value=self.api_base, placeholder="https://openrouter.ai/api/v1", id="inp-api-base", classes="oc-modal-field", select_on_focus=False)
-            yield Label("API Key (leave empty for built-in rbit Smart Agent):", classes="oc-field-label")
+            yield Label("API key (empty = built-in agent):", classes="oc-field-label")
             yield Input(value=self.api_key, password=True, placeholder="sk-...", id="inp-api-key", classes="oc-modal-field")
             with Horizontal(classes="oc-btn-row"):
                 yield Button("Connect", id="btn-save-api", variant="primary")
@@ -1030,9 +1031,10 @@ class PermissionModal(ModalScreen[str]):
 
     def __init__(self, tool_name: str, detail: str, command: str = "") -> None:
         super().__init__()
-        self.tool_name = tool_name
-        self.detail = detail
-        self.command = command
+        self.tool_name = clean(tool_name)
+        # shown to a person deciding whether to allow it: a control character must not hide or rewrite part of it
+        self.detail = clean(detail)
+        self.command = clean(command)
         self._armed = False
 
     def on_mount(self) -> None:
@@ -1144,8 +1146,8 @@ class QuestionModal(ModalScreen[str | None]):
 
     def __init__(self, question: str, options: list[str]) -> None:
         super().__init__()
-        self.question = question
-        self.options = [o for o in options if o.strip()][:9]
+        self.question = clean(question)
+        self.options = [clean(o) for o in options if clean(o).strip()][:9]
 
     def compose(self) -> ComposeResult:
         with Vertical(classes="oc-modal oc-question"):

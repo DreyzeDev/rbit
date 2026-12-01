@@ -30,6 +30,10 @@ _LIGHT: dict[str, str] = {
     "#4f6a52": "#7fa886", "#6a4f56": "#b78a93",
 }
 
+# The dark themes keep their look, but the faintest greys (2.8-3.4:1 on the near-black page) are lifted so that
+# secondary text such as "(12 matches)" or a pending todo stays readable.
+_DARK: dict[str, str] = {"#585858": "#737373", "#606060": "#7a7a7a", "#686868": "#808080"}
+
 _CONTRAST: dict[str, str] = {
     "#808080": "#bdbdbd", "#8a8a8a": "#c4c4c4", "#6a6a6a": "#b1b1b1", "#686868": "#a9a9a9",
     "#606060": "#a0a0a0", "#585858": "#9b9b9b", "#4a4a4a": "#818181", "#3a3a3a": "#6b6b6b",
@@ -45,7 +49,5 @@ def set_mode(theme_name: str, is_dark: bool) -> None:
 
 def pal(style: str) -> str:
     """`style` with every hex colour translated for the active theme."""
-    table = _LIGHT if MODE == "light" else _CONTRAST if MODE == "contrast" else None
-    if table is None:
-        return style
+    table = _LIGHT if MODE == "light" else _CONTRAST if MODE == "contrast" else _DARK
     return _HEX.sub(lambda m: table.get(m.group(0).lower(), m.group(0)), style)

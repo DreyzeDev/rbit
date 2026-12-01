@@ -521,16 +521,17 @@ def test_palette_translates_hex_colours_per_theme_and_is_idempotent() -> None:
 
     try:
         palette.set_mode("rbit-dark", True)
-        assert palette.pal("bold #eeeeee") == "bold #eeeeee"  # the dark themes are untouched
+        assert palette.pal("bold #eeeeee") == "bold #eeeeee"  # the dark themes keep their look ...
+        assert palette.pal("#585858") == "#737373"  # ... except that the faintest greys are lifted a little
         palette.set_mode("rbit-light", False)
         assert palette.pal("bold #eeeeee") == "bold #161616"
         assert palette.pal("[#808080]x[/] on #141414") == "[#666666]x[/] on #f0f0f0"
         assert palette.pal("#123456") == "#123456"  # unknown colours stay
-        for table in (palette._LIGHT, palette._CONTRAST):
+        for table in (palette._LIGHT, palette._CONTRAST, palette._DARK):
             assert not set(table.values()) & set(table), "a translated colour must not be translated again"
-        for mode in ("light", "contrast"):
+        for mode in ("light", "contrast", "dark"):
             palette.MODE = mode
-            for style in list(palette._LIGHT) + list(palette._CONTRAST):
+            for style in list(palette._LIGHT) + list(palette._CONTRAST) + list(palette._DARK):
                 assert palette.pal(palette.pal(style)) == palette.pal(style)
         palette.set_mode("rbit-contrast", True)
         assert palette.pal("#808080") == "#bdbdbd"
@@ -573,5 +574,106 @@ async def test_switching_to_the_light_theme_rebuilds_the_text_colours(tmp_path: 
             app.theme = "rbit-dark"
             await pilot.pause(0.4)
             assert palette.MODE == "dark"
+    finally:
+        palette.set_mode("rbit-dark", True)
+
+
+# --- control characters never reach the terminal ---------------------------------------------------------
+
+
+def test_clean_removes_escape_sequences_and_control_characters() -> None:
+    from rbit.textsafe import clean
+
+    assert clean("\x1b[31mred\x1b[0m plain") == "red plain"
+    assert clean("title\x1b]0;evil\x07 ok") == "title ok"
+    assert clean("a\x1b]52;c;ZXZpbA==\x1b\\b") == "ab"  # clipboard write attempt (OSC 52)
+    assert clean("x\x1bPq#0;2;0;0;0\x1b\\y") == "xy"
+    assert clean("bell\x07 nul\x00 del\x7f c1\x9b") == "bell nul del c1"
+    assert clean("progress 10%\rprogress 100%\nnext") == "progress 100%\nnext"
+    assert clean("tab\tstays\nand newline") == "tab\tstays\nand newline"
+    assert clean("Привет, 日本語 🚀") == "Привет, 日本語 🚀" and clean("") == "" and clean(None) == ""
+
+
+@pytest.mark.asyncio
+async def test_a_command_with_escape_codes_is_drawn_as_text_everywhere(tmp_path: Path) -> None:
+    from rbit.models import ChatMessage
+    from rbit.modals import PermissionModal, QuestionModal
+    from rbit.widgets import ToolCallCard, UserMessageCard
+
+    evil = "echo \x1b[31mred\x1b[0m \x1b]0;pwned\x07 done"
+    card = ToolCallCard(ToolCallRecord(id="1", name="bash", arguments={"command": evil}, status="success",
+                                       summary="ok\x1b[2J", output="out\x1b[31m red\r\nnext"))
+    for expanded in (False, True):
+        card.expanded = expanded
+        console = Console(width=80, record=True, file=open("/dev/null", "w"))
+        console.print(card.render())
+        text = console.export_text()
+        assert "\x1b" not in text and "\x07" not in text and "echo red  done" in text
+    assert "\x1b" not in str(UserMessageCard(ChatMessage(id="u", role="user", content="hi \x1b[2Jthere")).render().renderables[0])
+
+    app = RbitApp(workspace=tmp_path)
+    async with app.run_test(size=SIZE) as pilot:
+        await pilot.pause()
+        app.push_screen(PermissionModal("ba\x1bsh", evil, command=evil))
+        await pilot.pause(0.3)
+        shown = " ".join(str(w.render()) for w in app.screen.query("Static, Label"))
+        assert "\x1b" not in shown and "echo red  done" in shown
+        await pilot.press("escape")
+        await pilot.pause(0.9)
+        app.push_screen(QuestionModal("Q\x1b[31m?", ["a\x1b[0m", "\x1b[2J", "b"]))
+        await pilot.pause(0.3)
+        assert app.screen.options == ["a", "b"] and app.screen.question == "Q?"
+
+
+@pytest.mark.asyncio
+async def test_status_bar_keeps_the_project_folder_and_never_touches_the_version(tmp_path: Path) -> None:
+    from rbit.widgets import BottomStatusBar
+
+    deep = tmp_path
+    for part in ("a_very_long_directory_name",) * 4 + ("my-project",):
+        deep = deep / part
+    deep.mkdir(parents=True)
+    app = RbitApp(workspace=deep)
+    async with app.run_test(size=(50, 20)) as pilot:
+        await pilot.pause(0.3)
+        bar = app.query_one(BottomStatusBar)
+        console = Console(width=50, record=True, file=open("/dev/null", "w"))
+        console.print(bar.render())
+        line = console.export_text().rstrip("\n")
+        assert len(line) <= 50 and line.startswith("…") and "my-project" in line
+        assert f"{line[:-14].rstrip()}" != "" and "rbit v" in line and line.index("•") - len(line[:line.index("•")].rstrip()) >= 2
+
+
+def test_thinking_line_says_hide_while_its_reasoning_is_open() -> None:
+    from rbit.widgets import ThinkingIndicator
+
+    line = ThinkingIndicator()
+    line.set_reasoning("because")
+    assert "click to show reasoning" in line.render().plain
+    line._expanded = True
+    assert "click to hide" in line.render().plain and "show reasoning" not in line.render().plain.splitlines()[0]
+
+
+@pytest.mark.asyncio
+async def test_previewing_themes_of_the_same_mode_does_not_rebuild_the_chat(tmp_path: Path) -> None:
+    from rbit import palette
+    from rbit.models import ChatMessage
+
+    sess = Session()
+    sess.messages = [ChatMessage(id="u1", role="user", content="hi")]
+    app = RbitApp(workspace=tmp_path, initial_session=sess)
+    rebuilds: list[int] = []
+    try:
+        async with app.run_test(size=(120, 44)) as pilot:
+            await pilot.pause(0.4)
+            original = app._rebuild_chat_view
+            app._rebuild_chat_view = lambda *a, **k: (rebuilds.append(1), original(*a, **k))[1]  # type: ignore[method-assign]
+            for theme in ("nord", "dracula", "tokyo-night"):  # all dark: nothing changes for the text colours
+                app.theme = theme
+                await pilot.pause(0.2)
+            assert rebuilds == []
+            app.theme = "rbit-light"
+            await pilot.pause(0.3)
+            assert rebuilds == [1]  # dark -> light does need it
     finally:
         palette.set_mode("rbit-dark", True)

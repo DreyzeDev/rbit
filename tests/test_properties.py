@@ -274,3 +274,56 @@ def test_valid_tool_arguments_round_trip_untouched(obj: dict[str, Any]) -> None:
 
     assert load_tool_args(json.dumps(obj)) == (obj, "")
     assert load_tool_args(json.dumps(json.dumps(obj)))[0] == obj
+
+
+# --- the terminal UI's pure rendering helpers never raise and never emit control characters ---------------
+
+_UI_TEXT = st.text(max_size=300)
+_TOOL_NAMES = ["bash", "read", "write", "edit", "multi_edit", "apply_patch", "grep", "glob", "webfetch", "todowrite",
+               "symbols", "git", "subagent", "plan", "question", "search", "run_tests", "job", "sql", "mcp__x__y"]
+
+
+@PROFILE
+@given(_UI_TEXT)
+def test_clean_never_leaves_control_characters(text: str) -> None:
+    from rbit.textsafe import clean
+
+    out = clean(text)
+    assert not any(ord(c) < 32 and c not in "\n\t" or 0x7F <= ord(c) <= 0x9F for c in out)
+    assert clean(out) == out  # idempotent
+
+
+@PROFILE
+@given(_UI_TEXT)
+def test_notice_formatting_and_diff_rendering_survive_any_text(text: str) -> None:
+    from rbit.app import format_notice
+    from rbit.modals import markdown_diff_block
+    from rbit.widgets import _render_unified_diff
+
+    assert isinstance(format_notice(text).plain, str)
+    _render_unified_diff(text)
+    _render_unified_diff("--- a\n+++ b\n@@ -1 +1 @@\n" + text)
+    assert markdown_diff_block(text).startswith("`")
+
+
+@PROFILE
+@given(
+    st.sampled_from(_TOOL_NAMES),
+    st.sampled_from(["running", "success", "error", "denied"]),
+    st.dictionaries(st.sampled_from(["command", "filePath", "pattern", "url", "query", "question", "content", "todos"]),
+                    st.one_of(_UI_TEXT, st.lists(st.dictionaries(st.text(max_size=5), st.text(max_size=8), max_size=3), max_size=3)),
+                    max_size=4),
+    _UI_TEXT, _UI_TEXT, st.booleans(),
+)
+def test_tool_cards_render_any_record_without_raising_or_control_characters(name, status, args, summary, output, expanded) -> None:
+    from rich.console import Console
+
+    from rbit.models import ToolCallRecord
+    from rbit.widgets import ToolCallCard
+
+    card = ToolCallCard(ToolCallRecord(id="1", name=name, arguments=args, status=status, summary=summary, output=output))
+    card.expanded = expanded
+    console = Console(width=70, record=True, file=open("/dev/null", "w"))
+    console.print(card.render())
+    text = console.export_text()
+    assert "\x1b" not in text and "\x07" not in text

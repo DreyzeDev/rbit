@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import dataclasses
 import os
 import random
 import re
@@ -25,6 +26,7 @@ from textual.widgets.option_list import Option
 
 from . import __version__
 from .palette import pal
+from .textsafe import clean
 from .models import ChatMessage, ModelInfo, Session, ToolCallRecord, get_model_info
 from .permissions import mode_short_label as permission_mode_label
 
@@ -333,7 +335,7 @@ class ThinkingIndicator(Static):
             spin = SPINNER_FRAMES[self._frame % len(SPINNER_FRAMES)]
             head.append(f"{spin} Thinking...", style=pal("bold #f5a742"))
             if self.has_reasoning:
-                head.append("  click to show reasoning", style=pal("#808080"))
+                head.append("  click to hide" if self._expanded else "  click to show reasoning", style=pal("#808080"))
             return head
         head.append("▾ " if self._expanded else "▸ ", style=pal("bold #808080"))
         head.append(f"Thought for {self._elapsed:.0f}s", style=pal("#808080"))
@@ -412,7 +414,7 @@ class SessionHeaderBar(Static):
         used = session.total_tokens
         pct = min(100, round((used / max(1, info.context_window)) * 100))
         cost = (used / 1000.0) * info.cost_per_1k
-        self._title = session.title or "New Session"
+        self._title = clean(session.title) or "New Session"
         self._stats = f"{used:,}  {pct}% (${cost:.2f})"
         self._latency = api_latency if api_latency else None
         self._used = used
@@ -470,7 +472,7 @@ class UserMessageCard(Static):
         self.msg = msg
 
     def render(self) -> Group:
-        body = Text(self.msg.content, style=pal("#eeeeee"))
+        body = Text(clean(self.msg.content), style=pal("#eeeeee"))
         parts: list[Any] = [body]
         if self.msg.attachments:
             att_line = Text()
@@ -555,6 +557,25 @@ def _append_counts(target: Text, summary: str, base_style: str | None = None) ->
         target.append(f" {suffix}", style=base_style)
 
 
+def _display_args(arguments: Any) -> dict[str, Any]:
+    """Tool arguments as the card may show them. They come from a model, so a "path" can be a list, a number or
+    null: every value is turned into clean text, except the structured ones the card reads itself."""
+    if not isinstance(arguments, dict):
+        return {}
+    shown: dict[str, Any] = {}
+    for key, value in arguments.items():
+        key = str(key)
+        if key in ("todos", "options"):
+            shown[key] = value if isinstance(value, (list, str)) else []
+        elif isinstance(value, str):
+            shown[key] = clean(value)
+        elif value is None:
+            shown[key] = ""
+        else:
+            shown[key] = clean(str(value))[:300]
+    return shown
+
+
 class ToolCallCard(Static):
     """Inline tool call renderer (→ Read, ✱ Glob/Grep, ↗ WebFetch, ← Write/Edit/MultiEdit + diff, $ Bash, # Todos)."""
 
@@ -622,8 +643,33 @@ class ToolCallCard(Static):
         if self.record.pid and self.stop_state == "running":
             self.post_message(self.StopRequested(self.record.pid))
 
+    def _fit(self, text: str, extra: int = 0) -> str:
+        """A long path/URL/command shortened in the middle (`src/very…/module.py`) to fit one line of the card."""
+        room = max(24, (self.size.width or 80) - 8 - extra)
+        first = text.splitlines()[0] if text else ""
+        if len(text.splitlines()) > 1:
+            first += " ⏎"
+        if len(first) <= room:
+            return first
+        head = room // 3
+        return first[:head] + "…" + first[-(room - head - 1):]
+
     def render(self) -> Group:
-        rec = self.record
+        """The card as one or more single lines: nothing wraps under the gutter, long lines end in an ellipsis."""
+        group = self._render_card()
+        for renderable in group.renderables:
+            if isinstance(renderable, Text):
+                renderable.no_wrap = True
+                renderable.overflow = "ellipsis"
+        return group
+
+    def _render_card(self) -> Group:
+        # what is drawn is a cleaned copy: escape sequences in a command, path or output must never reach the terminal
+        raw = self.record
+        rec = dataclasses.replace(
+            raw, summary=clean(raw.summary), output=clean(raw.output), diff=clean(raw.diff),
+            arguments=_display_args(raw.arguments),
+        )
         name = rec.name
         args = rec.arguments or {}
 
@@ -642,21 +688,21 @@ class ToolCallCard(Static):
             if name == "read":
                 fpath = args.get("filePath", ".")
                 line.append("→ ", style=pal("#5c9cf5"))
-                line.append(f"Read {fpath}", style=pal("#a8a8a8"))
+                line.append(f"Read {self._fit(str(fpath), 6)}", style=pal("#a8a8a8"))
             elif name == "glob":
                 pat = args.get("pattern", "*")
                 line.append("✱ ", style=pal("#9d7cd8"))
-                line.append(f'Glob "{pat}" ', style=pal("#a8a8a8"))
+                line.append(f'Glob "{self._fit(str(pat), 24)}" ', style=pal("#a8a8a8"))
                 line.append(f"({rec.summary})", style=pal("#585858"))
             elif name == "grep":
                 pat = args.get("pattern", "")
                 line.append("✱ ", style=pal("#9d7cd8"))
-                line.append(f'Grep "{pat}" ', style=pal("#a8a8a8"))
+                line.append(f'Grep "{self._fit(str(pat), 24)}" ', style=pal("#a8a8a8"))
                 line.append(f"({rec.summary})", style=pal("#585858"))
             elif name == "webfetch":
                 url = args.get("url", "")
                 line.append("↗ ", style=pal("#5c9cf5"))
-                line.append(f"WebFetch {url} ", style=pal("#a8a8a8"))
+                line.append(f"WebFetch {self._fit(str(url), 24)} ", style=pal("#a8a8a8"))
                 line.append(f"({rec.summary})", style=pal("#585858"))
 
             if not self.expanded or not rec.output:
@@ -699,7 +745,7 @@ class ToolCallCard(Static):
                 "← " if not is_err else "✗ ",
                 style=verb_color if not is_err else err_color,
             )
-            header.append(f"{verb} {fpath} ", style=pal("#d8d8d8") if not is_err else err_color)
+            header.append(f"{verb} {self._fit(str(fpath), 24)} ", style=pal("#d8d8d8") if not is_err else err_color)
             _append_counts(
                 header,
                 rec.summary.replace(fpath, "").strip(),
@@ -722,9 +768,11 @@ class ToolCallCard(Static):
                 return Group(header)
             todo_lines = Text()
             raw_todos = args.get("todos") or []
-            for item in raw_todos:
-                st = item.get("status", "pending")
-                content = item.get("content", "")
+            for item in raw_todos if isinstance(raw_todos, list) else []:
+                if not isinstance(item, dict):
+                    continue
+                st = str(item.get("status", "pending"))
+                content = clean(str(item.get("content", "")))
                 if st == "completed":
                     todo_lines.append("[✓] ", style=pal("bold #7fd88f"))
                     todo_lines.append(f"{content}\n", style=pal("strike #808080"))
@@ -765,7 +813,7 @@ class ToolCallCard(Static):
             is_bang = bool(args.get("bang"))
             header = Text()
             header.append("! " if is_bang else "$ ", style=pal("bold #fab283") if not is_err else err_color)
-            header.append(cmd, style=pal("#eeeeee") if not is_err else err_color)
+            header.append(self._fit(str(cmd), 20), style=pal("#eeeeee") if not is_err else err_color)
             if rec.duration_ms:
                 header.append(f"  ({rec.duration_ms}ms)", style=pal("#585858"))
             if rec.pid:
@@ -853,7 +901,7 @@ class AssistantMessageCard(Vertical):
         self.part_of = ""  # id of the reply this card shows a stretch of (see RbitApp._show_reply)
 
     def compose(self) -> ComposeResult:
-        yield Markdown(self.msg.content, classes="assistant-md")
+        yield Markdown(clean(self.msg.content), classes="assistant-md")
         yield Static(self._build_meta_text(), classes="assistant-meta")
 
     def on_resize(self, _event: Any) -> None:
@@ -912,7 +960,7 @@ class AssistantMessageCard(Vertical):
             md = self.query_one(Markdown)
         except NoMatches:
             return
-        await md.update(self.msg.content)
+        await md.update(clean(self.msg.content))
         # Markdown.update reflows a frame later; re-pin only after it landed,
         # otherwise the freshly grown card pushes the tail out of view.
         try:
@@ -938,7 +986,7 @@ class AssistantMessageCard(Vertical):
             # up `self.msg` only for the *initial* frame, not late updates.
             self.call_after_refresh(lambda: self._run_coro_safely(self._finalize_retry()))
             return
-        await md.update(final_msg.content)
+        await md.update(clean(final_msg.content))
         meta.update(self._build_meta_text())
         try:
             scroll = self.parent
@@ -963,7 +1011,7 @@ class AssistantMessageCard(Vertical):
             if attempt < 20:  # not composed yet: try again after the next frame
                 self.set_timer(0.1, lambda: self._run_coro_safely(self.seal(attempt + 1)))
             return
-        await md.update(self.msg.content)
+        await md.update(clean(self.msg.content))
         meta.display = False
 
     async def _finalize_retry(self, attempt: int = 0) -> None:
@@ -982,7 +1030,7 @@ class AssistantMessageCard(Vertical):
                     0.1, lambda: self._run_coro_safely(self._finalize_retry(attempt + 1))
                 )
             return
-        await md.update(self.msg.content)
+        await md.update(clean(self.msg.content))
         meta.update(self._build_meta_text())
         try:
             scroll = self.parent
@@ -1215,16 +1263,16 @@ class SidebarPanel(Vertical):
             for item in session.todos:
                 if item.status == "completed":
                     todo.append("[✓] ", style=pal("bold #7fd88f"))
-                    todo.append(f"{item.content}\n", style=pal("strike #808080"))
+                    todo.append(f"{clean(item.content)}\n", style=pal("strike #808080"))
                 elif item.status == "in_progress":
                     todo.append("[•] ", style=pal("bold #fab283"))
-                    todo.append(f"{item.content}\n", style=pal("#fab283"))
+                    todo.append(f"{clean(item.content)}\n", style=pal("#fab283"))
                 elif item.status == "cancelled":
                     todo.append("[✕] ", style=pal("#e06c75"))
-                    todo.append(f"{item.content}\n", style=pal("#606060"))
+                    todo.append(f"{clean(item.content)}\n", style=pal("#606060"))
                 else:
                     todo.append("[ ] ", style=pal("#686868"))
-                    todo.append(f"{item.content}\n", style=pal("#808080"))
+                    todo.append(f"{clean(item.content)}\n", style=pal("#808080"))
         else:
             todo.append("Todo\n", style=pal("bold #eeeeee"))
             todo.append("No active tasks (/todo)", style=pal("#686868"))
@@ -1247,7 +1295,8 @@ class SidebarPanel(Vertical):
                 # the name gives way to the +N -M counts, and one column stays free at the right edge
                 stats_len = (len(f" +{stat.added}") if stat.added else 0) + (len(f" -{stat.removed}") if stat.removed else 0)
                 room = max(10, inner - stats_len - 1)
-                short_rel = rel if len(rel) <= room else "…" + rel[-(room - 1):]
+                shown_rel = clean(rel)
+                short_rel = shown_rel if len(shown_rel) <= room else "…" + shown_rel[-(room - 1):]
                 from urllib.parse import quote
 
                 from textual.markup import escape as _markup_escape
@@ -1312,7 +1361,7 @@ class AutocompletePopup(OptionList):
         self.clear_options()
         for rel in matches:
             label = Text()
-            label.append(f"@{rel}", style=pal("#eeeeee"))
+            label.append(f"@{clean(rel)}", style=pal("#eeeeee"))
             self.add_option(Option(label, id=rel))
         self.highlighted = 0
         self.display = True
@@ -1355,14 +1404,19 @@ class BottomStatusBar(Static):
             cwd = "~" if str(rel) == "." else "~" + os.sep + str(rel)
         except ValueError:
             pass  # not under the home directory ("/home/user2" is not under "/home/user")
-        left.append(cwd, style=pal("#808080"))
-        if self._branch:
-            left.append(f":{self._branch}", style=pal("#686868"))
-
         right = Text()
         right.append("• ", style=pal("bold #7fd88f"))
         right.append("rbit ", style=pal("bold #eeeeee"))
         right.append(f"v{__version__}", style=pal("#808080"))
+        # on a narrow terminal the path gives way (keeping its tail, the project folder), never runs into the version
+        branch = f":{self._branch}" if self._branch else ""
+        if self.size.width:  # (not laid out yet: nothing to fit)
+            room = self.size.width - len(right.plain) - 2 - len(branch)
+            if len(cwd) > room:
+                cwd = "…" + cwd[-max(1, room - 1):] if room > 1 else ""
+        left.append(cwd, style=pal("#808080"))
+        if branch:
+            left.append(branch, style=pal("#686868"))
 
         grid.add_row(left, right)
         return grid

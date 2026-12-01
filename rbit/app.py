@@ -29,6 +29,7 @@ from textual.worker import get_current_worker
 
 from . import __version__
 from .palette import pal
+from .textsafe import clean
 from .agent import AgentEngine
 from .lsp import LSPManager
 from .mcp import MCPManager
@@ -311,7 +312,7 @@ Screen {
     height: auto;
 }
 
-.oc-modal-list, #palette-list, #autocomplete-popup, #help-scroll, #diff-scroll, #plan-scroll {
+.oc-modal-list, #palette-list, #autocomplete-popup, #help-scroll, #diff-scroll, #plan-scroll, .oc-modal OptionList, .oc-modal VerticalScroll {
     scrollbar-size-vertical: 1;
     scrollbar-background: transparent;
     scrollbar-background-hover: transparent;
@@ -623,6 +624,23 @@ OptionList > .option-list--option-highlighted {
 .-theme-rbit-contrast #prompt-box.mode-plan { border: round #6ec1ff; }
 .-theme-rbit-contrast .oc-modal-foot, .-theme-rbit-contrast .oc-field-label { color: #c4c4c4; }
 .-theme-rbit-contrast .oc-modal-field { border: round #8a8a8a; }
+
+
+/* --- Short terminals (under 24 lines): tighter dialogs, so every choice and key hint stays visible --- */
+.oc-modal { overflow-y: auto; }
+.compact-height .oc-modal { padding: 0 2; max-height: 100%; }
+.compact-height .oc-modal-header { margin-bottom: 0; }
+.compact-height .oc-modal-foot { margin-top: 0; }
+.compact-height .oc-perm-title, .compact-height .oc-perm-detail { margin: 0; }
+.compact-height .oc-perm-note { display: none; }
+.compact-height .oc-question-text { margin: 0; }
+.compact-height .oc-field-label { margin-top: 0; }
+.compact-height .oc-modal-field { border: none; height: 1; margin-bottom: 0; }
+.compact-height .oc-modal-search { margin-bottom: 0; }
+.compact-height .oc-btn-row { margin-top: 0; height: 1; }
+.compact-height .oc-btn-row Button { height: 1; min-width: 10; border: none; margin-right: 1; }
+.compact-height #prompt-meta-row { display: none; }
+.compact-height #prompt-box { padding: 0 1; }
 """
 
 
@@ -834,6 +852,7 @@ class RbitApp(App[None]):
         super().notify(message, title=title, severity=severity, timeout=timeout, markup=markup)  # type: ignore[arg-type]
 
     def on_mount(self) -> None:
+        self.set_class(self.size.height < 24, "compact-height")
         acquired, other_pid = self.storage.acquire_lock()
         if not acquired:
             self.notify(
@@ -1045,7 +1064,10 @@ class RbitApp(App[None]):
         """Hard-coded text colours follow the theme (light page, high-contrast mutes), then everything repaints."""
         from . import palette
 
+        before = palette.MODE
         palette.set_mode(str(getattr(theme, "name", "")), bool(getattr(theme, "dark", True)))
+        if palette.MODE == before:
+            return  # same colour mode (e.g. previewing two dark themes in a row): nothing to rebuild
         try:
             self._sync_ui()  # sidebar, prompt labels and header are built once: rebuild them in the new colours
             if not self.is_busy:
@@ -1233,6 +1255,7 @@ class RbitApp(App[None]):
         self._refresh_mascot()
 
     def on_resize(self, event: events.Resize) -> None:
+        self.set_class(self.size.height < 24, "compact-height")
         self._update_layout_mode()
 
     def on_screen_suspend(self, event: events.ScreenSuspend) -> None:
@@ -1975,7 +1998,7 @@ class RbitApp(App[None]):
         self._has_inline_notices = True
         self._update_layout_mode()
         scroll = self.query_one("#chat-scroll", ChatScroll)
-        content: Any = text if markup else format_notice(text)
+        content: Any = text if markup else format_notice(clean(text))
         scroll.mount(Static(content, classes="system-notice", markup=markup))
         self._smart_scroll_end()
 
