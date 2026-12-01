@@ -419,3 +419,95 @@ def test_readme_screenshots_exist_and_hotkeys_match_the_real_bindings() -> None:
         assert f'"{key}' in source or f",{key}" in source or f"{key}," in source, key
     for dead in ("`Ctrl+X`", "`Ctrl+K`"):
         assert dead not in readme.split("## Горячие клавиши")[1].split("## Слэш-команды")[0]
+
+
+# --- Bit, the mascot -----------------------------------------------------------------------------------
+
+
+def test_every_emotion_renders_every_frame_inside_the_canvas() -> None:
+    from rbit import mascot
+
+    assert len(mascot.EMOTIONS) == 12 and set(mascot.EMOTIONS) == set(mascot.LABELS)
+    for emotion in mascot.EMOTIONS:
+        seen = set()
+        for frame in range(12):
+            grid = mascot.render(emotion, frame)
+            assert len(grid) == mascot.H and all(len(row) == mascot.W for row in grid)
+            assert all(c == "." or c in mascot.PALETTE for row in grid for c in row)
+            seen.add("".join("".join(row) for row in grid))
+        assert any("O" in "".join(row) for row in grid)  # the orange body is there
+    assert len({"".join("".join(r) for r in mascot.render(e, 0)) for e in mascot.EMOTIONS}) == 12  # all look different
+    with pytest.raises(ValueError):
+        mascot.render("furious")
+
+
+def test_moving_emotions_animate_and_still_ones_do_not_flicker() -> None:
+    from rbit import mascot
+
+    def frames(emotion: str) -> set[str]:
+        return {"".join("".join(r) for r in mascot.render(emotion, f)) for f in range(8)}
+
+    for moving in ("idle", "thinking", "working", "sleepy", "success"):
+        assert len(frames(moving)) > 1, moving
+    assert str(mascot.to_text(mascot.render("working", 0))) != str(mascot.to_text(mascot.render("working", 1)))
+
+
+def test_half_block_text_is_eleven_lines_and_uses_the_brand_orange() -> None:
+    from rbit import mascot
+
+    text = mascot.to_text(mascot.render("idle", 0))
+    assert len(text.plain.split("\n")) == mascot.H // 2 == 11
+    assert all(len(line) == mascot.W for line in text.plain.split("\n"))
+    assert any("#fab283" in str(span.style).lower() for span in text.spans)
+    assert set(text.plain) <= {" ", "█", "▀", "▄", "\n"}
+
+
+@pytest.mark.asyncio
+async def test_bit_follows_what_the_agent_does_and_can_be_switched_off(tmp_path: Path) -> None:
+    from rbit.widgets import MascotView
+
+    app = RbitApp(workspace=tmp_path)
+    async with app.run_test(size=(120, 44)) as pilot:
+        await pilot.pause(0.3)
+        home = app.query_one("#home-mascot", MascotView)
+        assert home.display and app._mascot_emotion() == "hello"
+        app._mascot_started -= 10
+        assert app._mascot_emotion() == "idle"
+        app._last_activity -= 200
+        assert app._mascot_emotion() == "sleepy"
+        app._last_activity = __import__("time").monotonic()
+        app.is_busy = True
+        assert app._mascot_emotion() == "thinking"
+        app._tools_running = 1
+        assert app._mascot_emotion() == "working"
+        app._set_mascot("success", 5)  # a finished turn wins for a few seconds
+        assert app._mascot_emotion() == "success" and home.emotion == "success"
+        app._mascot_override = ("error", 0)  # expired
+        assert app._mascot_emotion() == "working"
+        app.is_busy = False
+        app._toggle_mascot("off")
+        await pilot.pause(0.2)
+        assert not app.query_one("#home-mascot").display and app.config_data["mascot"] is False
+        app._toggle_mascot("on")
+        await pilot.pause(0.2)
+        assert app.query_one("#home-mascot").display
+
+
+@pytest.mark.asyncio
+async def test_bit_needs_room_and_sits_in_the_sidebar_during_a_session(tmp_path: Path) -> None:
+    from rbit.models import ChatMessage
+
+    app = RbitApp(workspace=tmp_path)
+    async with app.run_test(size=(120, 30)) as pilot:
+        await pilot.pause(0.3)
+        assert not app.query_one("#home-mascot").display  # too short for the big sprite
+    sess = Session()
+    sess.messages = [ChatMessage(id="u1", role="user", content="hi")]
+    app = RbitApp(workspace=tmp_path, initial_session=sess)
+    async with app.run_test(size=(120, 44)) as pilot:
+        await pilot.pause(0.4)
+        assert app.query_one("#sb-mascot").display and not app.query_one("#home-mascot").display
+    app = RbitApp(workspace=tmp_path, initial_session=sess)
+    async with app.run_test(size=(120, 36)) as pilot:
+        await pilot.pause(0.4)
+        assert not app.query_one("#sb-mascot").display  # not enough height for the sidebar mascot

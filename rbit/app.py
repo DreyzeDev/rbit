@@ -77,6 +77,7 @@ from .widgets import (
     BottomStatusBar,
     ChatScroll,
     HomeLogo,
+    MascotView,
     HomeTipBanner,
     PromptInput,
     PromptModelLabel,
@@ -403,6 +404,23 @@ Screen {
     padding: 1 1;
 }
 
+#home-mascot {
+    width: 100%;
+    max-width: 78;
+    height: 11;
+    content-align: center top;
+    margin-bottom: 1;
+    display: none;
+}
+
+#sb-mascot {
+    dock: bottom;
+    width: 100%;
+    height: 11;
+    content-align: center top;
+    display: none;
+}
+
 .sb-block {
     height: auto;
     margin-bottom: 1;
@@ -680,6 +698,12 @@ class RbitApp(App[None]):
         self._live_card: AssistantMessageCard | None = None
         # Text written before each tool call is sealed into its own card, so the log reads in the order
         # things happened: text, tools, text, tools, final answer.
+        # Bit, the mascot: his emotion follows what the agent is doing (see `_mascot_emotion`)
+        self._mascot_frame = 0
+        self._mascot_override: tuple[str, float] | None = None
+        self._tools_running = 0
+        self._last_activity = time.monotonic()
+        self._mascot_started = time.monotonic()
         self._turn_parts: list[AssistantMessageCard] = []
         self._sealed_text = ""   # cumulative stream text already shown in sealed cards
         self._cum_text = ""      # cumulative stream text received so far
@@ -739,6 +763,7 @@ class RbitApp(App[None]):
     def compose(self) -> ComposeResult:
         with Horizontal(id="workspace-row"):
             with Vertical(id="center-stage", classes="is-home"):
+                yield MascotView("home-mascot")
                 yield HomeLogo()
                 yield SessionHeaderBar()
                 yield ChatScroll(id="chat-scroll")
@@ -828,6 +853,7 @@ class RbitApp(App[None]):
             self.theme = "rbit-dark"
 
         self.set_interval(0.09, self._tick_spinner)
+        self.set_interval(0.4, self._tick_mascot)
         self._detect_git_branch_async()
         if not self.session.messages and self.initial_prompt is None:
             self._recover_unfinished_session()
@@ -976,6 +1002,61 @@ class RbitApp(App[None]):
     def _discover_local_models(self) -> None:
         self._discover_models()
 
+    # --- Bit, the mascot -------------------------------------------------------------------------
+
+    def _mascot_enabled(self) -> bool:
+        return self.config_data.get("mascot", True) is not False
+
+    def _set_mascot(self, emotion: str, hold: float = 5.0) -> None:
+        """Shows `emotion` for `hold` seconds (a turn that ended, a stop, a question), then the state decides."""
+        self._mascot_override = (emotion, time.monotonic() + hold)
+        self._refresh_mascot()
+
+    def _clear_mascot_override(self) -> None:
+        self._mascot_override = None
+        self._refresh_mascot()
+
+    def _mascot_emotion(self) -> str:
+        now = time.monotonic()
+        if self._mascot_override is not None and now < self._mascot_override[1]:
+            return self._mascot_override[0]
+        if self.is_busy:
+            return "working" if self._tools_running > 0 else "thinking"
+        if now - self._last_activity > 120:
+            return "sleepy"
+        if self._is_home_state and now - self._mascot_started < 6:
+            return "hello"
+        return "idle"
+
+    def _refresh_mascot(self) -> None:
+        if not self.is_running:
+            return
+        on = self._mascot_enabled()
+        try:
+            home = self.query_one("#home-mascot", MascotView)
+            side = self.query_one("#sb-mascot", MascotView)
+        except NoMatches:
+            return
+        # room: the home screen needs a tall terminal, the sidebar a tall one with the sidebar showing
+        home.display = on and self._is_home_state and self.size.height >= 34
+        side.display = on and (not self._is_home_state) and self.size.height >= 40 and self.query_one(SidebarPanel).display
+        emotion = self._mascot_emotion()
+        for view in (home, side):
+            if view.display:
+                view.set_state(emotion, self._mascot_frame)
+
+    def _tick_mascot(self) -> None:
+        self._mascot_frame += 1
+        self._refresh_mascot()
+
+    def _toggle_mascot(self, arg: str = "") -> None:
+        want = arg.strip().lower()
+        on = (not self._mascot_enabled()) if want not in ("on", "off") else want == "on"
+        self.config_data["mascot"] = on
+        self.storage.save_config(self.config_data)
+        self._refresh_mascot()
+        self.notify("Bit is back." if on else "Bit is gone (/mascot on brings him back).", timeout=3.0)
+
     def _tick_spinner(self) -> None:
         self._check_event_loop_lag()
         if self.is_busy:
@@ -1097,6 +1178,7 @@ class RbitApp(App[None]):
             scroll.display = True
             sidebar.display = bool(self.config_data.get("sidebar_visible", True)) and not self._is_compact
             sidebar.styles.width = self._sidebar_width
+        self._refresh_mascot()
 
     def on_resize(self, event: events.Resize) -> None:
         self._update_layout_mode()
@@ -1199,12 +1281,20 @@ class RbitApp(App[None]):
         self._sync_ui()
 
     async def _ask_question(self, question: str, options: list[str]) -> str | None:
-        return await self.push_screen_wait(QuestionModal(question, options))
+        self._set_mascot("confused", 600)
+        try:
+            return await self.push_screen_wait(QuestionModal(question, options))
+        finally:
+            self._clear_mascot_override()
 
     async def _ask_permission(self, tool_name: str, detail: str) -> bool:
-        choice = await self.push_screen_wait(
-            PermissionModal(tool_name, detail, command=detail if tool_name == "bash" else "")
-        )
+        self._set_mascot("surprised", 600)
+        try:
+            choice = await self.push_screen_wait(
+                PermissionModal(tool_name, detail, command=detail if tool_name == "bash" else "")
+            )
+        finally:
+            self._clear_mascot_override()
         if choice == "always":
             if tool_name in ("bash", "shell"):
                 self.executor.always_allow_bash = True
@@ -1225,6 +1315,7 @@ class RbitApp(App[None]):
 
     # --- Key Handling ---
     def on_key(self, event: events.Key) -> None:
+        self._last_activity = time.monotonic()
         if len(self.screen_stack) > 1:
             return
 
@@ -2589,6 +2680,9 @@ class RbitApp(App[None]):
 
     async def _show_reply(self, scroll: ChatScroll, reply: ChatMessage) -> None:
         """Renders the finished answer: finalizes the live card or mounts a fresh one."""
+        from .agent import _reply_was_cut_short
+
+        self._set_mascot("error" if _reply_was_cut_short(reply.content or "") else "success", 6.0)
         live_card = self._live_card
         self._live_card = None
         shown = reply
@@ -2716,6 +2810,7 @@ class RbitApp(App[None]):
     def _finalize_interrupted(self) -> bool:
         """Persists the partial streamed answer with an `interrupted` marker."""
         self._mark_running_cards_interrupted()
+        self._set_mascot("sad", 4.0)
         card = self._live_card
         self._live_card = None
         parts, self._turn_parts = self._turn_parts, []
@@ -2937,6 +3032,9 @@ class RbitApp(App[None]):
             return True
         if cmd == "/diff":
             self._cmd_diff()
+            return True
+        if cmd == "/mascot":
+            self._toggle_mascot(arg)
             return True
         if cmd == "/plans":
             self._cmd_plans(arg)
@@ -3577,6 +3675,8 @@ class RbitApp(App[None]):
         self._turn_parts = []
         self._sealed_text = ""
         self._cum_text = ""
+        self._tools_running = 0
+        self._last_activity = _time.monotonic()
         self._interrupted_turn = False
         session.finished = False
         self._schedule_save_session(delay=0.05)
@@ -3585,6 +3685,7 @@ class RbitApp(App[None]):
         last_reply: ChatMessage | None = None
 
         async def on_tool_start(rec: ToolCallRecord) -> None:
+            self._tools_running += 1
             self._settle_thinking()
             if quiet:
                 return
@@ -3606,6 +3707,7 @@ class RbitApp(App[None]):
             self._smart_scroll_end()
 
         async def on_tool_end(rec: ToolCallRecord) -> None:
+            self._tools_running = max(0, self._tools_running - 1)
             card = self._tool_widgets.get(rec.id)
             if card is not None:
                 card.update_record(rec)

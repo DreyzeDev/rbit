@@ -22,6 +22,7 @@ from rbit.modals import CommandPaletteModal, DiffViewerModal, ModelSelectorModal
 from rbit.models import ChatMessage, FileChangeStat, Session, TodoItem, ToolCallRecord  # noqa: E402
 
 SIZE = (118, 36)
+HOME = (118, 42)  # tall enough for Bit on the start screen
 TALL = (118, 46)  # the session view: the whole turn (tool cards + answer) fits without scrolling
 
 
@@ -80,7 +81,7 @@ async def tui() -> None:
 
     ws = demo_workspace()
     home = RbitApp(workspace=ws)
-    async with home.run_test(size=SIZE) as pilot:
+    async with home.run_test(size=HOME) as pilot:
         await pilot.pause(0.6)
         await save(home, "home")
 

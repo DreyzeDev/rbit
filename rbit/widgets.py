@@ -53,6 +53,7 @@ SLASH_COMMANDS: list[tuple[str, str]] = [
     ("/init", "Analyze workspace and build initial Todo plan"),
     ("/plan", "Investigate and save a plan file without touching code"),
     ("/plans", "List saved plans or open one (/plans 1)"),
+    ("/mascot", "Show or hide Bit, the mascot (/mascot on|off)"),
     ("/execute", "Run the agreed plan in Build mode"),
     ("/bug", "Reproduce, bisect and fix a bug"),
     ("/connect", "Connect API provider (OpenRouter / OpenAI / Ollama)"),
@@ -120,6 +121,28 @@ class HomeLogo(Static):
         txt.append("▀▀   ", style="#606060")
         txt.append(" ▀▀▀ ", style="#606060")
         return txt
+
+
+class MascotView(Static):
+    """Bit, the rbit mascot, drawn with half blocks (11 terminal lines). The app sets his emotion."""
+
+    def __init__(self, view_id: str) -> None:
+        super().__init__(id=view_id, classes="mascot")
+        self.emotion = "idle"
+        self.frame = 0
+
+    def set_state(self, emotion: str, frame: int) -> None:
+        if (emotion, frame) != (self.emotion, self.frame):
+            self.emotion, self.frame = emotion, frame
+            self.refresh()
+
+    def render(self) -> Text:
+        from .mascot import render as draw
+        from .mascot import to_text
+
+        text = to_text(draw(self.emotion, self.frame))
+        text.justify = "center"
+        return text
 
 
 class HomeTipBanner(Static):
@@ -1087,6 +1110,7 @@ class SidebarPanel(Vertical):
         yield Static(id="sb-ollama", classes="sb-block")
         yield Static(id="sb-todo", classes="sb-block")
         yield Static(id="sb-files", classes="sb-block")
+        yield MascotView("sb-mascot")
 
     def refresh_all(
         self,
