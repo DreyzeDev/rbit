@@ -6,6 +6,18 @@ All notable changes to rbit are documented here. The format follows
 
 ## [Unreleased]
 
+## [1.7.3] - 2026-12-01
+
+### Added
+
+- **GitHub Update Banner & `/update`:** non-blocking startup check for new releases on `DreyzeDev/rbit` with an inline update banner (`#update-banner`) and `/update` (`rbit update`) command.
+
+### Changed
+
+- **Accurate Context & Exact API Cost Tracking:** per-model provider `context_window` discovery, active context tracking (`session.active_context_tokens` instead of cumulative totals), split `input` / `cached` / `output` pricing and exact provider `cost_usd` tracking.
+- **Improved Auto-Compaction:** uses `active_context_tokens`, updates `last_context_tokens` immediately after compacting, and preserves compacted message costs.
+- **Redesigned Right Sidebar:** workspace + active model header, color-coded context progress bar, aligned `Tokens` / `Spent` / `Perms` metrics, auto-hidden empty blocks, and scrollable layout.
+
 ## [1.7.2] - 2026-12-01
 
 ### Added
