@@ -511,3 +511,67 @@ async def test_bit_needs_room_and_sits_in_the_sidebar_during_a_session(tmp_path:
     async with app.run_test(size=(120, 36)) as pilot:
         await pilot.pause(0.4)
         assert not app.query_one("#sb-mascot").display  # not enough height for the sidebar mascot
+
+
+# --- themes: hard-coded colours follow the theme ---------------------------------------------------------
+
+
+def test_palette_translates_hex_colours_per_theme_and_is_idempotent() -> None:
+    from rbit import palette
+
+    try:
+        palette.set_mode("rbit-dark", True)
+        assert palette.pal("bold #eeeeee") == "bold #eeeeee"  # the dark themes are untouched
+        palette.set_mode("rbit-light", False)
+        assert palette.pal("bold #eeeeee") == "bold #161616"
+        assert palette.pal("[#808080]x[/] on #141414") == "[#666666]x[/] on #f0f0f0"
+        assert palette.pal("#123456") == "#123456"  # unknown colours stay
+        for table in (palette._LIGHT, palette._CONTRAST):
+            assert not set(table.values()) & set(table), "a translated colour must not be translated again"
+        for mode in ("light", "contrast"):
+            palette.MODE = mode
+            for style in list(palette._LIGHT) + list(palette._CONTRAST):
+                assert palette.pal(palette.pal(style)) == palette.pal(style)
+        palette.set_mode("rbit-contrast", True)
+        assert palette.pal("#808080") == "#bdbdbd"
+    finally:
+        palette.set_mode("rbit-dark", True)
+
+
+def _luminance(hex_colour: str) -> float:
+    r, g, b = (int(hex_colour[i:i + 2], 16) / 255 for i in (1, 3, 5))
+    return 0.2126 * r + 0.7152 * g + 0.0722 * b
+
+
+def test_every_translated_light_foreground_is_dark_enough_for_a_white_page() -> None:
+    from rbit import palette
+
+    for dark_hex, light_hex in palette._LIGHT.items():
+        # strong and muted text colours (those that were light on the dark theme) must read on white
+        if _luminance(dark_hex) > 0.5 and dark_hex not in ("#f7ccd0", "#d4f7dc"):
+            assert _luminance(light_hex) < 0.62, (dark_hex, light_hex)
+
+
+@pytest.mark.asyncio
+async def test_switching_to_the_light_theme_rebuilds_the_text_colours(tmp_path: Path) -> None:
+    from rbit import palette
+    from rbit.models import ChatMessage
+
+    sess = Session()
+    sess.title = "demo"
+    sess.messages = [ChatMessage(id="u1", role="user", content="hi")]
+    app = RbitApp(workspace=tmp_path, initial_session=sess)
+    try:
+        async with app.run_test(size=(120, 44)) as pilot:
+            await pilot.pause(0.4)
+            app.theme = "rbit-light"
+            await pilot.pause(0.5)
+            assert palette.MODE == "light"
+            title = app.query_one("#sb-title").content
+            colours = {str(span.style) for span in getattr(title, "spans", [])} | {str(getattr(title, "style", ""))}
+            assert not any("#eeeeee" in c for c in colours), colours  # no near-white text left on the light page
+            app.theme = "rbit-dark"
+            await pilot.pause(0.4)
+            assert palette.MODE == "dark"
+    finally:
+        palette.set_mode("rbit-dark", True)

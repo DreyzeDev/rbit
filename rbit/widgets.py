@@ -24,6 +24,7 @@ from textual.widgets import Input, Markdown, OptionList, Static
 from textual.widgets.option_list import Option
 
 from . import __version__
+from .palette import pal
 from .models import ChatMessage, ModelInfo, Session, ToolCallRecord, get_model_info
 from .permissions import mode_short_label as permission_mode_label
 
@@ -94,7 +95,7 @@ def detect_git_branch(workspace: Path) -> str:
 
 
 def agent_accent(mode: str) -> str:
-    return "#fab283" if mode == "build" else "#5c9cf5"
+    return pal("#fab283") if mode == "build" else pal("#5c9cf5")
 
 
 class HomeLogo(Static):
@@ -105,21 +106,21 @@ class HomeLogo(Static):
 
     def render(self) -> Text:
         txt = Text(justify="center")
-        txt.append("        ██▄     ", style="bold #8a8a8a")
-        txt.append("██  ", style="bold #fab283")
-        txt.append(" ██▄  \n", style="bold #eeeeee")
-        txt.append("██▄▀▀   ██▄▄▄   ", style="bold #9e9e9e")
-        txt.append("▄▄  ", style="bold #eeeeee")
-        txt.append("▀██▀▀ \n", style="bold #eeeeee")
-        txt.append("██▀     ██▀ ██  ", style="bold #b8b8b8")
-        txt.append("██   ", style="bold #eeeeee")
-        txt.append("██   \n", style="bold #eeeeee")
-        txt.append("██      ██▄▄██  ", style="bold #9e9e9e")
-        txt.append("██   ", style="bold #d8d8d8")
-        txt.append("██▄▄ \n", style="bold #d8d8d8")
-        txt.append("▀▀      ▀▀▀▀▀   ", style="#484848")
-        txt.append("▀▀   ", style="#606060")
-        txt.append(" ▀▀▀ ", style="#606060")
+        txt.append("        ██▄     ", style=pal("bold #8a8a8a"))
+        txt.append("██  ", style=pal("bold #fab283"))
+        txt.append(" ██▄  \n", style=pal("bold #eeeeee"))
+        txt.append("██▄▀▀   ██▄▄▄   ", style=pal("bold #9e9e9e"))
+        txt.append("▄▄  ", style=pal("bold #eeeeee"))
+        txt.append("▀██▀▀ \n", style=pal("bold #eeeeee"))
+        txt.append("██▀     ██▀ ██  ", style=pal("bold #b8b8b8"))
+        txt.append("██   ", style=pal("bold #eeeeee"))
+        txt.append("██   \n", style=pal("bold #eeeeee"))
+        txt.append("██      ██▄▄██  ", style=pal("bold #9e9e9e"))
+        txt.append("██   ", style=pal("bold #d8d8d8"))
+        txt.append("██▄▄ \n", style=pal("bold #d8d8d8"))
+        txt.append("▀▀      ▀▀▀▀▀   ", style=pal("#484848"))
+        txt.append("▀▀   ", style=pal("#606060"))
+        txt.append(" ▀▀▀ ", style=pal("#606060"))
         return txt
 
 
@@ -159,10 +160,10 @@ class HomeTipBanner(Static):
     def render(self) -> Text:
         pre, hi, post = self._tip
         t = Text(justify="center")
-        t.append("● Tip ", style="bold #fab283")
-        t.append(pre, style="#808080")
-        t.append(hi, style="bold #eeeeee")
-        t.append(post, style="#808080")
+        t.append("● Tip ", style=pal("bold #fab283"))
+        t.append(pre, style=pal("#808080"))
+        t.append(hi, style=pal("bold #eeeeee"))
+        t.append(post, style=pal("#808080"))
         return t
 
 
@@ -204,15 +205,15 @@ class PromptModelLabel(Static):
     ) -> None:
         info = get_model_info(model_id, extra_models)
         t = Text()
-        t.append(f"  {info.name}", style="#eeeeee")
+        t.append(f"  {info.name}", style=pal("#eeeeee"))
         try:
             narrow = self.app.size.width < 56
         except Exception:  # noqa: BLE001 - not mounted yet
             narrow = False
         if not narrow:  # the provider is the first thing to give way on a narrow terminal
-            t.append(f"  {info.provider}", style="#808080")
+            t.append(f"  {info.provider}", style=pal("#808080"))
         if effort and effort != "auto":
-            t.append(f"  effort:{effort}", style="#fab283")
+            t.append(f"  effort:{effort}", style=pal("#fab283"))
         self.update(t)
 
     def on_click(self, _event: events.Click) -> None:
@@ -259,24 +260,24 @@ class PromptSubHints(Static):
             # the model's own "Thinking..." is already the live line in the chat: say what is being done instead
             if not shown or shown.lower().startswith("thinking"):
                 shown = "Working…"
-            left.append(shown[:70] + ("…" if len(shown) > 70 else ""), style="#808080")
+            left.append(shown[:70] + ("…" if len(shown) > 70 else ""), style=pal("#808080"))
             if self._busy_since is not None:
                 import time
 
                 elapsed = int(time.monotonic() - self._busy_since)
                 if elapsed >= 3:
-                    left.append(f"  {elapsed // 60}:{elapsed % 60:02d}" if elapsed >= 60 else f"  {elapsed}s", style="#606060")
-            right.append("esc", style="bold #eeeeee")
-            right.append(" interrupt", style="#808080")
+                    left.append(f"  {elapsed // 60}:{elapsed % 60:02d}" if elapsed >= 60 else f"  {elapsed}s", style=pal("#606060"))
+            right.append("esc", style=pal("bold #eeeeee"))
+            right.append(" interrupt", style=pal("#808080"))
         else:
-            right.append("tab", style="#eeeeee")
-            right.append(" agents   ", style="#808080")
+            right.append("tab", style=pal("#eeeeee"))
+            right.append(" agents   ", style=pal("#808080"))
             try:
                 palette_key = self.app.key_for("open_palette", "ctrl+p")  # type: ignore[attr-defined]
             except Exception:  # noqa: BLE001 - hints must never break rendering
                 palette_key = "ctrl+p"
-            right.append(palette_key, style="#eeeeee")
-            right.append(" commands", style="#808080")
+            right.append(palette_key, style=pal("#eeeeee"))
+            right.append(" commands", style=pal("#808080"))
 
         grid.add_row(left, right)
         return grid
@@ -330,16 +331,16 @@ class ThinkingIndicator(Static):
         head = Text()
         if self._active:
             spin = SPINNER_FRAMES[self._frame % len(SPINNER_FRAMES)]
-            head.append(f"{spin} Thinking...", style="bold #f5a742")
+            head.append(f"{spin} Thinking...", style=pal("bold #f5a742"))
             if self.has_reasoning:
-                head.append("  click to show reasoning", style="#808080")
+                head.append("  click to show reasoning", style=pal("#808080"))
             return head
-        head.append("▾ " if self._expanded else "▸ ", style="bold #808080")
-        head.append(f"Thought for {self._elapsed:.0f}s", style="#808080")
+        head.append("▾ " if self._expanded else "▸ ", style=pal("bold #808080"))
+        head.append(f"Thought for {self._elapsed:.0f}s", style=pal("#808080"))
         if self.has_reasoning:
             head.append(
                 "  click to hide" if self._expanded else "  click to show reasoning",
-                style="#606060",
+                style=pal("#606060"),
             )
         return head
 
@@ -353,7 +354,7 @@ class ThinkingIndicator(Static):
         text = Text()
         text.append_text(head)
         text.append("\n")
-        text.append(body, style="#8f8f8f")
+        text.append(body, style=pal("#8f8f8f"))
         return text
 
 
@@ -424,14 +425,14 @@ class SessionHeaderBar(Static):
         grid.add_column(justify="left", ratio=1)
         grid.add_column(justify="right")
         left = Text()
-        left.append("# ", style="bold #808080")
-        left.append(self._title, style="bold #eeeeee")
+        left.append("# ", style=pal("bold #808080"))
+        left.append(self._title, style=pal("bold #eeeeee"))
         right = Text()
-        right.append(f"{self._used:,}", style="#c8c8c8")
-        right.append(f"  {self._pct}%", style="#808080")
-        right.append(f"  ${self._cost:.2f}", style="#808080")
+        right.append(f"{self._used:,}", style=pal("#c8c8c8"))
+        right.append(f"  {self._pct}%", style=pal("#808080"))
+        right.append(f"  ${self._cost:.2f}", style=pal("#808080"))
         if self._latency is not None:
-            right.append(f"  api {self._latency:.1f}s", style="#686868")
+            right.append(f"  api {self._latency:.1f}s", style=pal("#686868"))
         grid.add_row(left, right)
         return grid
 
@@ -441,7 +442,7 @@ def _image_halfblocks(path: Path, cols: int = 28) -> Text:
     try:
         from PIL import Image
     except ImportError:
-        return Text("(preview unavailable: pip install Pillow)", style="#8a8a8a")
+        return Text("(preview unavailable: pip install Pillow)", style=pal("#8a8a8a"))
     im = Image.open(path).convert("RGB")
     rows = max(8, cols // 2)
     im = im.resize((cols, rows * 2))
@@ -469,12 +470,12 @@ class UserMessageCard(Static):
         self.msg = msg
 
     def render(self) -> Group:
-        body = Text(self.msg.content, style="#eeeeee")
+        body = Text(self.msg.content, style=pal("#eeeeee"))
         parts: list[Any] = [body]
         if self.msg.attachments:
             att_line = Text()
             for att in self.msg.attachments:
-                att_line.append(f" @{att} ", style="bold #0a0a0a on #fab283")
+                att_line.append(f" @{att} ", style=pal("bold #0a0a0a on #fab283"))
                 att_line.append(" ")
             parts.append(att_line)
             for att in self.msg.attachments:
@@ -493,8 +494,8 @@ def _render_unified_diff(diff_text: str) -> Text:
     new_ln = 0
     lines = diff_text.splitlines()
     shown = 0
-    add_style = "#d4f7dc on #13261a"
-    del_style = "#f7ccd0 on #2b1418"
+    add_style = pal("#d4f7dc on #13261a")
+    del_style = pal("#f7ccd0 on #2b1418")
     in_hunk = False
     for raw in lines:
         if not in_hunk and (raw.startswith("---") or raw.startswith("+++")):
@@ -511,33 +512,34 @@ def _render_unified_diff(diff_text: str) -> Text:
                 old_ln, new_ln = 1, 1
             continue
         if shown >= 55:
-            out.append("   ... diff truncated ...\n", style="dim #808080")
+            out.append("   ... diff truncated ...\n", style=pal("dim #808080"))
             break
         if raw.startswith("+"):
-            out.append(f" {new_ln:>4} ", style="#4f6a52")
-            out.append("+ ", style="bold #7fd88f")
+            out.append(f" {new_ln:>4} ", style=pal("#4f6a52"))
+            out.append("+ ", style=pal("bold #7fd88f"))
             out.append(f"{raw[1:]}\n", style=add_style)
             new_ln += 1
             shown += 1
         elif raw.startswith("-"):
-            out.append(f" {old_ln:>4} ", style="#6a4f56")
-            out.append("- ", style="bold #e06c75")
+            out.append(f" {old_ln:>4} ", style=pal("#6a4f56"))
+            out.append("- ", style=pal("bold #e06c75"))
             out.append(f"{raw[1:]}\n", style=del_style)
             old_ln += 1
             shown += 1
         else:
             content = raw[1:] if raw.startswith(" ") else raw
-            out.append(f" {new_ln:>4} ", style="#3a3a3a")
-            out.append("  ", style="#3a3a3a")
-            out.append(f"{content}\n", style="#8a8a8a")
+            out.append(f" {new_ln:>4} ", style=pal("#3a3a3a"))
+            out.append("  ", style=pal("#3a3a3a"))
+            out.append(f"{content}\n", style=pal("#8a8a8a"))
             old_ln += 1
             new_ln += 1
             shown += 1
     return out
 
 
-def _append_counts(target: Text, summary: str, base_style: str = "#808080") -> None:
+def _append_counts(target: Text, summary: str, base_style: str | None = None) -> None:
     """Appends a tool summary, tinting the `(+N -M)` counters green/red."""
+    base_style = base_style or pal("#808080")
     match = re.search(r"\(\+(\d+) -(\d+)\)", summary)
     if not match:
         target.append(summary, style=base_style)
@@ -545,9 +547,9 @@ def _append_counts(target: Text, summary: str, base_style: str = "#808080") -> N
     prefix = summary[: match.start()].strip()
     if prefix:
         target.append(f"{prefix} ", style=base_style)
-    target.append(f"+{match.group(1)}", style="bold #7fd88f")
+    target.append(f"+{match.group(1)}", style=pal("bold #7fd88f"))
     target.append(" ", style=base_style)
-    target.append(f"-{match.group(2)}", style="bold #e06c75")
+    target.append(f"-{match.group(2)}", style=pal("bold #e06c75"))
     suffix = summary[match.end():].strip()
     if suffix:
         target.append(f" {suffix}", style=base_style)
@@ -627,60 +629,60 @@ class ToolCallCard(Static):
 
         if rec.status == "running":
             line = Text()
-            line.append("~ ", style="#808080")
-            line.append(f"{self._format_label(name, args)}...", style="italic #808080")
+            line.append("~ ", style=pal("#808080"))
+            line.append(f"{self._format_label(name, args)}...", style=pal("italic #808080"))
             return Group(line)
 
         is_err = rec.status != "success"
-        err_color = "#e06c75"
+        err_color = pal("#e06c75")
 
         # 1. Inline search/read/fetch tools
         if name in ("read", "glob", "grep", "webfetch") and not is_err:
             line = Text()
             if name == "read":
                 fpath = args.get("filePath", ".")
-                line.append("→ ", style="#5c9cf5")
-                line.append(f"Read {fpath}", style="#a8a8a8")
+                line.append("→ ", style=pal("#5c9cf5"))
+                line.append(f"Read {fpath}", style=pal("#a8a8a8"))
             elif name == "glob":
                 pat = args.get("pattern", "*")
-                line.append("✱ ", style="#9d7cd8")
-                line.append(f'Glob "{pat}" ', style="#a8a8a8")
-                line.append(f"({rec.summary})", style="#585858")
+                line.append("✱ ", style=pal("#9d7cd8"))
+                line.append(f'Glob "{pat}" ', style=pal("#a8a8a8"))
+                line.append(f"({rec.summary})", style=pal("#585858"))
             elif name == "grep":
                 pat = args.get("pattern", "")
-                line.append("✱ ", style="#9d7cd8")
-                line.append(f'Grep "{pat}" ', style="#a8a8a8")
-                line.append(f"({rec.summary})", style="#585858")
+                line.append("✱ ", style=pal("#9d7cd8"))
+                line.append(f'Grep "{pat}" ', style=pal("#a8a8a8"))
+                line.append(f"({rec.summary})", style=pal("#585858"))
             elif name == "webfetch":
                 url = args.get("url", "")
-                line.append("↗ ", style="#5c9cf5")
-                line.append(f"WebFetch {url} ", style="#a8a8a8")
-                line.append(f"({rec.summary})", style="#585858")
+                line.append("↗ ", style=pal("#5c9cf5"))
+                line.append(f"WebFetch {url} ", style=pal("#a8a8a8"))
+                line.append(f"({rec.summary})", style=pal("#585858"))
 
             if not self.expanded or not rec.output:
                 return Group(line)
             preview = "\n".join(rec.output.splitlines()[:20])
-            return Group(line, Text(preview, style="#686868"))
+            return Group(line, Text(preview, style=pal("#686868")))
 
         # 2. Symbols / diagnostics / lint / git / subagent
         if name in ("symbols", "diagnostics", "lint", "git", "subagent") and not is_err:
             icons = {
-                "symbols": ("#", "#5c9cf5"),
-                "diagnostics": ("!", "#fab283"),
-                "lint": ("~", "#e5c07b"),
-                "git": ("*", "#9d7cd8"),
-                "subagent": ("↳", "#7fd88f"),
+                "symbols": ("#", pal("#5c9cf5")),
+                "diagnostics": ("!", pal("#fab283")),
+                "lint": ("~", pal("#e5c07b")),
+                "git": ("*", pal("#9d7cd8")),
+                "subagent": ("↳", pal("#7fd88f")),
             }
             icon, icon_color = icons[name]
             line = Text()
             line.append(f"{icon} ", style=icon_color)
-            line.append(f"{name.capitalize()} ", style="#a8a8a8")
+            line.append(f"{name.capitalize()} ", style=pal("#a8a8a8"))
             if rec.summary:
-                line.append(f"({rec.summary})", style="#585858")
+                line.append(f"({rec.summary})", style=pal("#585858"))
             if not self.expanded or not rec.output:
                 return Group(line)
             preview = "\n".join(rec.output.splitlines()[:20])
-            return Group(line, Text(preview, style="#686868"))
+            return Group(line, Text(preview, style=pal("#686868")))
 
         # 3. Write / Edit / MultiEdit with inline diff block
         if name in ("write", "edit", "multi_edit", "apply_patch"):
@@ -688,34 +690,34 @@ class ToolCallCard(Static):
             verb = {"write": "Write", "edit": "Edit", "multi_edit": "MultiEdit", "apply_patch": "Patch"}[name]
             header = Text()
             verb_color = {
-                "write": "#7fd88f",
-                "edit": "#fab283",
-                "multi_edit": "#fab283",
-                "apply_patch": "#9d7cd8",
+                "write": pal("#7fd88f"),
+                "edit": pal("#fab283"),
+                "multi_edit": pal("#fab283"),
+                "apply_patch": pal("#9d7cd8"),
             }[name]
             header.append(
                 "← " if not is_err else "✗ ",
                 style=verb_color if not is_err else err_color,
             )
-            header.append(f"{verb} {fpath} ", style="#d8d8d8" if not is_err else err_color)
+            header.append(f"{verb} {fpath} ", style=pal("#d8d8d8") if not is_err else err_color)
             _append_counts(
                 header,
                 rec.summary.replace(fpath, "").strip(),
-                base_style="#808080" if not is_err else err_color,
+                base_style=pal("#808080") if not is_err else err_color,
             )
             if not self.expanded:
                 return Group(header)
             if rec.diff:
                 return Group(header, _render_unified_diff(rec.diff))
             if rec.output:
-                return Group(header, Text(rec.output, style=err_color if is_err else "#808080"))
+                return Group(header, Text(rec.output, style=err_color if is_err else pal("#808080")))
             return Group(header)
 
         # 3. TodoWrite checklist block
         if name == "todowrite":
             header = Text()
-            header.append("# ", style="bold #fab283")
-            header.append("Todos", style="bold #eeeeee")
+            header.append("# ", style=pal("bold #fab283"))
+            header.append("Todos", style=pal("bold #eeeeee"))
             if not self.expanded:
                 return Group(header)
             todo_lines = Text()
@@ -724,37 +726,37 @@ class ToolCallCard(Static):
                 st = item.get("status", "pending")
                 content = item.get("content", "")
                 if st == "completed":
-                    todo_lines.append("[✓] ", style="bold #7fd88f")
-                    todo_lines.append(f"{content}\n", style="strike #808080")
+                    todo_lines.append("[✓] ", style=pal("bold #7fd88f"))
+                    todo_lines.append(f"{content}\n", style=pal("strike #808080"))
                 elif st == "in_progress":
-                    todo_lines.append("[•] ", style="bold #fab283")
-                    todo_lines.append(f"{content}\n", style="#eeeeee")
+                    todo_lines.append("[•] ", style=pal("bold #fab283"))
+                    todo_lines.append(f"{content}\n", style=pal("#eeeeee"))
                 else:
-                    todo_lines.append("[ ] ", style="#585858")
-                    todo_lines.append(f"{content}\n", style="#9a9a9a")
+                    todo_lines.append("[ ] ", style=pal("#585858"))
+                    todo_lines.append(f"{content}\n", style=pal("#9a9a9a"))
             return Group(header, todo_lines)
 
         # 3b. Plan saved as a file / a question put to the user: one tidy line each, no raw block
         if name == "plan" and str(args.get("action") or "write").lower() == "write":
             header = Text()
-            header.append("≡ " if not is_err else "✗ ", style="bold #fab283" if not is_err else err_color)
-            header.append("Plan ", style="bold #eeeeee" if not is_err else err_color)
+            header.append("≡ " if not is_err else "✗ ", style=pal("bold #fab283") if not is_err else err_color)
+            header.append("Plan ", style=pal("bold #eeeeee") if not is_err else err_color)
             path = rec.summary.split(": ", 1)[1] if rec.summary.startswith("plan saved: ") else rec.summary
-            header.append(path, style="#d8d8d8" if not is_err else err_color)
+            header.append(path, style=pal("#d8d8d8") if not is_err else err_color)
             if not self.expanded or is_err:
                 return Group(header)
             preview = "\n".join(str(args.get("content") or "").splitlines()[:20])
-            return Group(header, Text(preview, style="#808080"))
+            return Group(header, Text(preview, style=pal("#808080")))
         if name == "question":
             header = Text()
-            header.append("? ", style="bold #fab283" if not is_err else err_color)
-            header.append(" ".join(str(args.get("question") or "").split())[:110], style="#d8d8d8")
+            header.append("? ", style=pal("bold #fab283") if not is_err else err_color)
+            header.append(" ".join(str(args.get("question") or "").split())[:110], style=pal("#d8d8d8"))
             if is_err:
-                header.append(f"  ({rec.summary})", style="#585858")
+                header.append(f"  ({rec.summary})", style=pal("#585858"))
                 return Group(header)
             answer = Text()
-            answer.append("  → ", style="#7fd88f")
-            answer.append(" ".join((rec.output or "").split())[:200], style="#eeeeee")
+            answer.append("  → ", style=pal("#7fd88f"))
+            answer.append(" ".join((rec.output or "").split())[:200], style=pal("#eeeeee"))
             return Group(header, answer)
 
         # 4. Bash command block (agent bash or !bang command)
@@ -762,23 +764,23 @@ class ToolCallCard(Static):
             cmd = args.get("command", "")
             is_bang = bool(args.get("bang"))
             header = Text()
-            header.append("! " if is_bang else "$ ", style="bold #fab283" if not is_err else err_color)
-            header.append(cmd, style="#eeeeee" if not is_err else err_color)
+            header.append("! " if is_bang else "$ ", style=pal("bold #fab283") if not is_err else err_color)
+            header.append(cmd, style=pal("#eeeeee") if not is_err else err_color)
             if rec.duration_ms:
-                header.append(f"  ({rec.duration_ms}ms)", style="#585858")
+                header.append(f"  ({rec.duration_ms}ms)", style=pal("#585858"))
             if rec.pid:
                 if self.stop_state == "stopped":
-                    header.append(f"  ⏹ stopped (pid {rec.pid})", style="#808080")
+                    header.append(f"  ⏹ stopped (pid {rec.pid})", style=pal("#808080"))
                 else:
                     # only this segment stops the process (a click anywhere else toggles the card)
-                    header.append(f"  ⏹ stop (pid {rec.pid})", style=Style(color="#e06c75", bold=True, meta={"@click": "stop_process"}))
+                    header.append(f"  ⏹ stop (pid {rec.pid})", style=Style(color=pal("#e06c75"), bold=True, meta={"@click": "stop_process"}))
             if not self.expanded or not rec.output:
                 return Group(header)
             body = Text()
             out_lines = rec.output.splitlines()[:24]
             for idx, raw_line in enumerate(out_lines):
-                body.append("  │ ", style="#3a3a3a")
-                body.append(raw_line, style=err_color if is_err else "#9a9a9a")
+                body.append("  │ ", style=pal("#3a3a3a"))
+                body.append(raw_line, style=err_color if is_err else pal("#9a9a9a"))
                 if idx < len(out_lines) - 1:
                     body.append("\n")
             return Group(header, body)
@@ -792,22 +794,22 @@ class ToolCallCard(Static):
                 summary = summary[len(prefix):].lstrip(" :·-")
                 break
         header = Text()
-        header.append("✗ " if is_err else "• ", style=err_color if is_err else "#808080")
+        header.append("✗ " if is_err else "• ", style=err_color if is_err else pal("#808080"))
         shown_name = {"sql": "SQL", "lsp": "LSP", "mcp": "MCP"}.get(name.lower(), name.replace("_", " ").capitalize())
-        header.append(shown_name, style=err_color if is_err else "#a8a8a8")
+        header.append(shown_name, style=err_color if is_err else pal("#a8a8a8"))
         if summary:
-            header.append(f"  {summary}", style=err_color if is_err else "#686868")
+            header.append(f"  {summary}", style=err_color if is_err else pal("#686868"))
         out_lines = (rec.output or "").splitlines()
         if not out_lines or (not self.expanded and not is_err):
             return Group(header)
         shown = out_lines[: 20 if self.expanded else 6]
         body = Text()
         for idx, raw_line in enumerate(shown):
-            body.append("  │ ", style="#3a3a3a")
-            body.append(raw_line, style=err_color if is_err else "#9a9a9a")
+            body.append("  │ ", style=pal("#3a3a3a"))
+            body.append(raw_line, style=err_color if is_err else pal("#9a9a9a"))
             body.append("\n" if idx < len(shown) - 1 else "")
         if not self.expanded and len(out_lines) > len(shown):
-            body.append(f"\n  … {len(out_lines) - len(shown)} more line(s), click to expand", style="#585858")
+            body.append(f"\n  … {len(out_lines) - len(shown)} more line(s), click to expand", style=pal("#585858"))
         return Group(header, body)
 
     def _format_label(self, name: str, args: dict) -> str:
@@ -883,13 +885,13 @@ class AssistantMessageCard(Vertical):
             suffix = " · streaming..."
         else:
             suffix = ""
-        meta.append(f"{self.msg.agent.capitalize()} · {info.name}{suffix}", style="#808080")
+        meta.append(f"{self.msg.agent.capitalize()} · {info.name}{suffix}", style=pal("#808080"))
         if self.msg.pinned:
-            meta.append(" pinned", style="#f5a742")
+            meta.append(" pinned", style=pal("#f5a742"))
         if self.msg.tokens and info.cost_per_1k:
-            meta.append(f" · ${self.msg.tokens / 1000 * info.cost_per_1k:.4f}", style="#808080")
+            meta.append(f" · ${self.msg.tokens / 1000 * info.cost_per_1k:.4f}", style=pal("#808080"))
         if self.msg.interrupted:
-            meta.append(" · interrupted", style="italic #e5c07b")
+            meta.append(" · interrupted", style=pal("italic #e5c07b"))
         return meta
 
     async def update_stream(self, new_markdown: str) -> None:
@@ -1131,54 +1133,54 @@ class SidebarPanel(Vertical):
         cost = (used / 1000.0) * info.cost_per_1k
 
         # 1. Workspace
-        title_txt = Text(self.workspace.name or str(self.workspace), style="bold #eeeeee")
+        title_txt = Text(self.workspace.name or str(self.workspace), style=pal("bold #eeeeee"))
         self.query_one("#sb-title", Static).update(title_txt)
 
         # 2. Context
         ctx = Text()
-        ctx.append("Context\n", style="bold #eeeeee")
-        ctx.append(f"{used:,} tokens\n", style="#808080")
-        ctx.append(f"{pct}% used\n", style="#808080")
-        ctx.append(f"${cost:.2f} spent", style="#808080")
+        ctx.append("Context\n", style=pal("bold #eeeeee"))
+        ctx.append(f"{used:,} tokens\n", style=pal("#808080"))
+        ctx.append(f"{pct}% used\n", style=pal("#808080"))
+        ctx.append(f"${cost:.2f} spent", style=pal("#808080"))
         if permission_mode:
-            accent = "#e06c75" if permission_mode == "auto" else "#fab283"
+            accent = pal("#e06c75") if permission_mode == "auto" else pal("#fab283")
             ctx.append(f"\n{permission_mode_label(permission_mode)}", style=accent)
         if checkpoints_count:
-            ctx.append(f"\n{checkpoints_count} checkpoint{'s' if checkpoints_count != 1 else ''}", style="#fab283")
+            ctx.append(f"\n{checkpoints_count} checkpoint{'s' if checkpoints_count != 1 else ''}", style=pal("#fab283"))
         self.query_one("#sb-context", Static).update(ctx)
 
         # 3. MCP (real connected servers; /mcp manages them)
         mcp = Text()
-        mcp.append("MCP\n", style="bold #eeeeee")
+        mcp.append("MCP\n", style=pal("bold #eeeeee"))
         configured = list((mcp_configs or {}).keys())
         if not configured:
-            mcp.append("No servers (/mcp add)", style="#686868")
+            mcp.append("No servers (/mcp add)", style=pal("#686868"))
         else:
             for name in configured[:6]:
                 status = (mcp_status or {}).get(name) or {}
                 if status.get("connected"):
-                    mcp.append("• ", style="bold #7fd88f")
-                    mcp.append(f"{name} ", style="#eeeeee")
+                    mcp.append("• ", style=pal("bold #7fd88f"))
+                    mcp.append(f"{name} ", style=pal("#eeeeee"))
                     count = int(status.get("tools") or 0)
-                    mcp.append(f"{count} tool{'s' if count != 1 else ''}", style="#808080")
+                    mcp.append(f"{count} tool{'s' if count != 1 else ''}", style=pal("#808080"))
                 else:
-                    mcp.append("• ", style="bold #e06c75")
-                    mcp.append(f"{name} ", style="#eeeeee")
+                    mcp.append("• ", style=pal("bold #e06c75"))
+                    mcp.append(f"{name} ", style=pal("#eeeeee"))
                     error = str(status.get("error") or "idle")
-                    mcp.append(error[:16], style="#808080")
+                    mcp.append(error[:16], style=pal("#808080"))
                 mcp.append("\n")
             if len(configured) > 6:
-                mcp.append(f"+{len(configured) - 6} more\n", style="#686868")
+                mcp.append(f"+{len(configured) - 6} more\n", style=pal("#686868"))
         self.query_one("#sb-mcp", Static).update(mcp)
 
         # 4. LSP: only the servers that are actually configured; "ready" means a client is running.
         lsp_block = self.query_one("#sb-lsp", Static)
         lsp = Text()
-        lsp.append("LSP\n", style="bold #eeeeee")
+        lsp.append("LSP\n", style=pal("bold #eeeeee"))
         for name, running in (lsp_servers or [])[:6]:
-            lsp.append("• ", style="bold #7fd88f" if running else "#808080")
-            lsp.append(f"{name} ", style="#eeeeee")
-            lsp.append("running" if running else "idle", style="#808080")
+            lsp.append("• ", style=pal("bold #7fd88f") if running else pal("#808080"))
+            lsp.append(f"{name} ", style=pal("#eeeeee"))
+            lsp.append("running" if running else "idle", style=pal("#808080"))
             lsp.append("\n")
         lsp_block.display = bool(lsp_servers)
         lsp_block.update(lsp)
@@ -1188,20 +1190,20 @@ class SidebarPanel(Vertical):
         local_models = [m for m in (extra_models or []) if "ollama" in m.provider.lower()]
         ollama_block = self.query_one("#sb-ollama", Static)
         ollama = Text()
-        ollama.append("Ollama\n", style="bold #eeeeee")
+        ollama.append("Ollama\n", style=pal("bold #eeeeee"))
         if ollama_online is False:
-            ollama.append("• ", style="#808080")
-            ollama.append("not running ", style="#eeeeee")
-            ollama.append("localhost:11434", style="#808080")
+            ollama.append("• ", style=pal("#808080"))
+            ollama.append("not running ", style=pal("#eeeeee"))
+            ollama.append("localhost:11434", style=pal("#808080"))
         elif ollama_online is None:
-            ollama.append("• ", style="#808080")
-            ollama.append("checking… ", style="#eeeeee")
-            ollama.append(f"{len(local_models)} configured", style="#808080")
+            ollama.append("• ", style=pal("#808080"))
+            ollama.append("checking… ", style=pal("#eeeeee"))
+            ollama.append(f"{len(local_models)} configured", style=pal("#808080"))
         else:
-            ollama.append("• ", style="bold #7fd88f")
-            ollama.append("online ", style="#eeeeee")
+            ollama.append("• ", style=pal("bold #7fd88f"))
+            ollama.append("online ", style=pal("#eeeeee"))
             count = len(local_models)
-            ollama.append(f"{count} model{'s' if count != 1 else ''}", style="#808080")
+            ollama.append(f"{count} model{'s' if count != 1 else ''}", style=pal("#808080"))
         ollama_block.display = ollama_online is True or bool(local_models)
         ollama_block.update(ollama)
 
@@ -1209,34 +1211,34 @@ class SidebarPanel(Vertical):
         todo = Text()
         done = sum(1 for t in session.todos if t.status == "completed")
         if session.todos:
-            todo.append(f"Todo ({done}/{len(session.todos)})\n", style="bold #eeeeee")
+            todo.append(f"Todo ({done}/{len(session.todos)})\n", style=pal("bold #eeeeee"))
             for item in session.todos:
                 if item.status == "completed":
-                    todo.append("[✓] ", style="bold #7fd88f")
-                    todo.append(f"{item.content}\n", style="strike #808080")
+                    todo.append("[✓] ", style=pal("bold #7fd88f"))
+                    todo.append(f"{item.content}\n", style=pal("strike #808080"))
                 elif item.status == "in_progress":
-                    todo.append("[•] ", style="bold #fab283")
-                    todo.append(f"{item.content}\n", style="#fab283")
+                    todo.append("[•] ", style=pal("bold #fab283"))
+                    todo.append(f"{item.content}\n", style=pal("#fab283"))
                 elif item.status == "cancelled":
-                    todo.append("[✕] ", style="#e06c75")
-                    todo.append(f"{item.content}\n", style="#606060")
+                    todo.append("[✕] ", style=pal("#e06c75"))
+                    todo.append(f"{item.content}\n", style=pal("#606060"))
                 else:
-                    todo.append("[ ] ", style="#686868")
-                    todo.append(f"{item.content}\n", style="#808080")
+                    todo.append("[ ] ", style=pal("#686868"))
+                    todo.append(f"{item.content}\n", style=pal("#808080"))
         else:
-            todo.append("Todo\n", style="bold #eeeeee")
-            todo.append("No active tasks (/todo)", style="#686868")
+            todo.append("Todo\n", style=pal("bold #eeeeee"))
+            todo.append("No active tasks (/todo)", style=pal("#686868"))
         self.query_one("#sb-todo", Static).update(todo)
 
         # 6. Modified Files (click a file to open its session diff)
         files = session.modified_files
         if not files:
             fblock = Text()
-            fblock.append("Modified Files\n", style="bold #eeeeee")
-            fblock.append("No modified files", style="#686868")
+            fblock.append("Modified Files\n", style=pal("bold #eeeeee"))
+            fblock.append("No modified files", style=pal("#686868"))
             self.query_one("#sb-files", Static).update(fblock)
         else:
-            lines = ["[bold #eeeeee]Modified Files[/]"]
+            lines = [pal("[bold #eeeeee]Modified Files[/]")]
             try:
                 inner = int(self.query_one("#sb-files", Static).size.width) or 30
             except Exception:  # noqa: BLE001 - not laid out yet
@@ -1256,9 +1258,9 @@ class SidebarPanel(Vertical):
                 safe = quote(rel.replace("\\", "/"), safe="/")
                 line = f"[@click=app.open_file_diff('{safe}')]{_markup_escape(short_rel)}[/]"
                 if stat.added:
-                    line += f" [#7fd88f]+{stat.added}[/]"
+                    line += pal(f" [#7fd88f]+{stat.added}[/]")
                 if stat.removed:
-                    line += f" [#e06c75]-{stat.removed}[/]"
+                    line += pal(f" [#e06c75]-{stat.removed}[/]")
                 lines.append(line)
             self.query_one("#sb-files", Static).update("\n".join(lines))
 
@@ -1310,7 +1312,7 @@ class AutocompletePopup(OptionList):
         self.clear_options()
         for rel in matches:
             label = Text()
-            label.append(f"@{rel}", style="#eeeeee")
+            label.append(f"@{rel}", style=pal("#eeeeee"))
             self.add_option(Option(label, id=rel))
         self.highlighted = 0
         self.display = True
@@ -1353,14 +1355,14 @@ class BottomStatusBar(Static):
             cwd = "~" if str(rel) == "." else "~" + os.sep + str(rel)
         except ValueError:
             pass  # not under the home directory ("/home/user2" is not under "/home/user")
-        left.append(cwd, style="#808080")
+        left.append(cwd, style=pal("#808080"))
         if self._branch:
-            left.append(f":{self._branch}", style="#686868")
+            left.append(f":{self._branch}", style=pal("#686868"))
 
         right = Text()
-        right.append("• ", style="bold #7fd88f")
-        right.append("rbit ", style="bold #eeeeee")
-        right.append(f"v{__version__}", style="#808080")
+        right.append("• ", style=pal("bold #7fd88f"))
+        right.append("rbit ", style=pal("bold #eeeeee"))
+        right.append(f"v{__version__}", style=pal("#808080"))
 
         grid.add_row(left, right)
         return grid

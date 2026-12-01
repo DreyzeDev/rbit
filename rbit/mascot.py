@@ -323,6 +323,16 @@ def render(emotion: str, frame: int = 0) -> Grid:
 
 # ---- output -----------------------------------------------------------------------------------------
 
+#: On a light theme a few pale parts of the picture (bubbles, panel, spark) would vanish: use stronger ones.
+_LIGHT_PARTS = {"Q": "#c6cbd8", "C": "#dfe3ea", "M": "#6f7787", "Y": "#e6a800", "G": "#1a7f37", "B": "#2a7fd0", "W": "#ffffff"}
+
+
+def _colour(ch: str) -> str:
+    from . import palette
+
+    return _LIGHT_PARTS.get(ch, PALETTE[ch]) if palette.MODE == "light" else PALETTE[ch]
+
+
 def to_text(g: Grid) -> Any:
     """Rich Text with half blocks: each terminal cell carries two pixel rows."""
     from rich.style import Style
@@ -337,13 +347,13 @@ def to_text(g: Grid) -> Any:
             if top == "." and bottom == ".":
                 out.append(" ")
             elif top == bottom:
-                out.append("█", style=Style(color=PALETTE[top]))
+                out.append("█", style=Style(color=_colour(top)))
             elif bottom == ".":
-                out.append("▀", style=Style(color=PALETTE[top]))
+                out.append("▀", style=Style(color=_colour(top)))
             elif top == ".":
-                out.append("▄", style=Style(color=PALETTE[bottom]))
+                out.append("▄", style=Style(color=_colour(bottom)))
             else:
-                out.append("▀", style=Style(color=PALETTE[top], bgcolor=PALETTE[bottom]))
+                out.append("▀", style=Style(color=_colour(top), bgcolor=_colour(bottom)))
         if y + 2 < rows:
             out.append("\n")
     return out

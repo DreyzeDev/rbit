@@ -15,6 +15,7 @@ from textual.screen import ModalScreen
 from textual.widgets import Button, Input, Label, Markdown, OptionList, Static
 from textual.widgets.option_list import Option
 
+from .palette import pal
 from .models import (
     AVAILABLE_MODELS,
     CheckpointMeta,
@@ -74,7 +75,7 @@ def _modal_header(title: str) -> Table:
     grid = Table.grid(expand=True)
     grid.add_column(justify="left", ratio=1)
     grid.add_column(justify="right")
-    grid.add_row(Text(title, style="bold #eeeeee"), Text("esc", style="#808080"))
+    grid.add_row(Text(title, style=pal("bold #eeeeee")), Text("esc", style=pal("#808080")))
     return grid
 
 
@@ -235,7 +236,7 @@ class PromptHistoryModal(ModalScreen[str | None]):
                 ol.add_option(Option(Text(item[:160].replace("\n", " ")), id=option_id))
         if not ol.option_count:
             empty = "No matching prompts." if self._query else "No prompt history yet."
-            ol.add_option(Option(Text(empty, style="#808080"), disabled=True))
+            ol.add_option(Option(Text(empty, style=pal("#808080")), disabled=True))
         else:
             ol.highlighted = 0
 
@@ -355,7 +356,7 @@ class CommandPaletteModal(ModalScreen[str | None]):
         olist = self.query_one("#palette-list", OptionList)
         if spaced:
             olist.add_option(None)
-        olist.add_option(Option(Text(title, style="bold #fab283"), disabled=True))
+        olist.add_option(Option(Text(title, style=pal("bold #fab283")), disabled=True))
 
     def _populate(self, query: str) -> None:
         q = query.lower().strip()
@@ -368,7 +369,7 @@ class CommandPaletteModal(ModalScreen[str | None]):
             last_title = next(
                 (item[2] for item in PALETTE_ITEMS if item[1] == self.recents[0]), self.recents[0]
             )
-            foot.update(Text(f"last used: {last_title}", style="#808080"))
+            foot.update(Text(f"last used: {last_title}", style=pal("#808080")))
         else:
             foot.update("")
 
@@ -517,7 +518,7 @@ class ModelSelectorModal(ModalScreen[str | None]):
             if m.provider != last_prov and not q:
                 if last_prov:
                     olist.add_option(None)
-                olist.add_option(Option(Text(m.provider, style="bold #fab283"), disabled=True))
+                olist.add_option(Option(Text(m.provider, style=pal("bold #fab283")), disabled=True))
                 last_prov = m.provider
             matched_ids.append(m.id)
             right = "Free" if m.cost_per_1k == 0 else format_context_window(m.context_window)
@@ -654,7 +655,7 @@ class EffortSelectorModal(ModalScreen[str | None]):
         with Vertical(classes="oc-modal"):
             yield Static(_modal_header("Reasoning effort"), classes="oc-modal-header")
             if self.model_id:
-                yield Label(Text.assemble(("Model  ", "#808080"), (self.model_id, "bold #fab283")), classes="oc-modal-sub")
+                yield Label(Text.assemble(("Model  ", pal("#808080")), (self.model_id, pal("bold #fab283"))), classes="oc-modal-sub")
             yield OptionList(id="effort-list", classes="oc-modal-list")
             yield Label(
                 "Sent only to reasoning models (o-series, DeepSeek R, QwQ, thinking models).",
@@ -775,7 +776,7 @@ class CheckpointModal(ModalScreen[tuple[str, str] | None]):
     def on_mount(self) -> None:
         olist = self.query_one("#cp-list", OptionList)
         if not self.checkpoints:
-            olist.add_option(Option(Text("No checkpoints yet — type a label above to create one", style="#808080"), disabled=True))
+            olist.add_option(Option(Text("No checkpoints yet — type a label above to create one", style=pal("#808080")), disabled=True))
             self.query_one("#cp-input", Input).focus()
         else:
             for cp in self.checkpoints:
@@ -1059,9 +1060,9 @@ class PermissionModal(ModalScreen[str]):
             yield Label(_PERMISSION_TITLES.get(tool, f"Allow {self.tool_name}?"), classes="oc-perm-title")
             # The text comes from the model: show it verbatim. In markup mode a `[...]` would be
             # swallowed (hiding part of the command) or crash the UI.
-            yield Static(Text(("$ " if is_shell else "") + _fold_text(detail), style="bold #eeeeee"), classes="oc-perm-detail")
+            yield Static(Text(("$ " if is_shell else "") + _fold_text(detail), style=pal("bold #eeeeee")), classes="oc-perm-detail")
             if note:
-                yield Static(Text(note, style="#808080"), classes="oc-perm-note")
+                yield Static(Text(note, style=pal("#808080")), classes="oc-perm-note")
             keys = [("y", "allow once")]
             if prefix and is_shell:
                 shown = prefix if exact else f"{prefix}…"
@@ -1070,7 +1071,7 @@ class PermissionModal(ModalScreen[str]):
                 keys.append(("a", "allow ALL commands this session" if is_shell else "always allow"))
             keys.append(("esc", "reject"))
             for key, what in keys:
-                yield Label(Text.assemble((f"{key:>3}  ", "bold #fab283"), (what, "#a8a8a8")), classes="oc-key-line")
+                yield Label(Text.assemble((f"{key:>3}  ", pal("bold #fab283")), (what, pal("#a8a8a8"))), classes="oc-key-line")
 
     def action_allow_once(self) -> None:
         if self._armed:

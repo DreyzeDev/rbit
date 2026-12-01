@@ -28,6 +28,7 @@ from textual.widgets import Input, Markdown, OptionList, Static
 from textual.worker import get_current_worker
 
 from . import __version__
+from .palette import pal
 from .agent import AgentEngine
 from .lsp import LSPManager
 from .mcp import MCPManager
@@ -586,6 +587,42 @@ OptionList > .option-list--option-highlighted {
 .oc-btn-row Button {
     margin-right: 1;
 }
+
+
+/* --- Light theme: the dark theme's hard-coded greys and accents would vanish on a white page --- */
+.-theme-rbit-light #session-header { border-bottom: solid #dcdcdc; }
+.-theme-rbit-light #sidebar { border-left: solid #dcdcdc; }
+.-theme-rbit-light .sb-block { border-bottom: solid #e2e2e2; }
+.-theme-rbit-light .user-card { border-left: thick #c0c0c0; }
+.-theme-rbit-light .user-card.mode-build { border-left: thick #b9570a; }
+.-theme-rbit-light .user-card.mode-plan { border-left: thick #1f5fbf; }
+.-theme-rbit-light .tool-card:hover { background: #f0f0f0; }
+.-theme-rbit-light .assistant-md MarkdownFence { background: #f3f3f6; color: #1a1a1a; }
+.-theme-rbit-light .system-notice { color: #505050; }
+.-theme-rbit-light #prompt-box, .-theme-rbit-light #autocomplete-popup, .-theme-rbit-light .oc-modal { border: round #cfcfcf; }
+.-theme-rbit-light #prompt-box.mode-build { border: round #b9570a; }
+.-theme-rbit-light #prompt-box.mode-plan { border: round #1f5fbf; }
+.-theme-rbit-light OptionList > .option-list--option-highlighted,
+.-theme-rbit-light #autocomplete-popup > .option-list--option-highlighted { background: #b9570a; color: #ffffff; }
+.-theme-rbit-light .oc-modal-foot, .-theme-rbit-light .oc-field-label { color: #666666; }
+.-theme-rbit-light .oc-modal-field { border: round #c9c9c9; }
+.-theme-rbit-light .oc-modal-field:focus { border: round #b9570a; }
+.-theme-rbit-light #chat-scroll, .-theme-rbit-light Screen,
+.-theme-rbit-light .oc-modal-list, .-theme-rbit-light #palette-list, .-theme-rbit-light #autocomplete-popup,
+.-theme-rbit-light #help-scroll, .-theme-rbit-light #diff-scroll, .-theme-rbit-light #plan-scroll {
+    scrollbar-color: #c8c8c8; scrollbar-color-hover: #a0a0a0; scrollbar-color-active: #b9570a;
+}
+
+/* --- High contrast: borders and muted text a step brighter --- */
+.-theme-rbit-contrast #session-header { border-bottom: solid #6b6b6b; }
+.-theme-rbit-contrast #sidebar { border-left: solid #6b6b6b; }
+.-theme-rbit-contrast .sb-block { border-bottom: solid #4a4a4a; }
+.-theme-rbit-contrast .system-notice { color: #dcdcdc; }
+.-theme-rbit-contrast #prompt-box, .-theme-rbit-contrast #autocomplete-popup, .-theme-rbit-contrast .oc-modal { border: round #6b6b6b; }
+.-theme-rbit-contrast #prompt-box.mode-build { border: round #ffd166; }
+.-theme-rbit-contrast #prompt-box.mode-plan { border: round #6ec1ff; }
+.-theme-rbit-contrast .oc-modal-foot, .-theme-rbit-contrast .oc-field-label { color: #c4c4c4; }
+.-theme-rbit-contrast .oc-modal-field { border: round #8a8a8a; }
 """
 
 
@@ -601,15 +638,15 @@ def format_notice(text: str) -> Text:
         if index:
             out.append("\n")
         if line.startswith("# "):
-            out.append(line[2:], style="bold #eeeeee")
+            out.append(line[2:], style=pal("bold #eeeeee"))
             continue
         position = 0
         for found in re.finditer(r"\*\*(.+?)\*\*|`([^`\n]+)`", line):
             out.append(line[position:found.start()])
             if found.group(1) is not None:
-                out.append(found.group(1), style="bold #eeeeee")
+                out.append(found.group(1), style=pal("bold #eeeeee"))
             else:
-                out.append(found.group(2), style="#fab283")
+                out.append(found.group(2), style=pal("#fab283"))
             position = found.end()
         out.append(line[position:])
     return out
@@ -846,6 +883,8 @@ class RbitApp(App[None]):
         self.register_theme(RBIT_LIGHT)
         self.register_theme(RBIT_HIGH_CONTRAST)
 
+        self.theme_changed_signal.subscribe(self, self._on_theme_changed)
+
         desired_theme = self.config_data.get("theme", "rbit-dark")
         if desired_theme in self.available_themes:
             self.theme = desired_theme
@@ -1001,6 +1040,19 @@ class RbitApp(App[None]):
 
     def _discover_local_models(self) -> None:
         self._discover_models()
+
+    def _on_theme_changed(self, theme: Any) -> None:
+        """Hard-coded text colours follow the theme (light page, high-contrast mutes), then everything repaints."""
+        from . import palette
+
+        palette.set_mode(str(getattr(theme, "name", "")), bool(getattr(theme, "dark", True)))
+        try:
+            self._sync_ui()  # sidebar, prompt labels and header are built once: rebuild them in the new colours
+            if not self.is_busy:
+                self._rebuild_chat_view()  # cards whose text was built earlier (reply footers, notices)
+            self.screen.refresh(layout=True)
+        except Exception:  # noqa: BLE001 - a theme switch must never crash the UI
+            pass
 
     # --- Bit, the mascot -------------------------------------------------------------------------
 
@@ -2037,7 +2089,7 @@ class RbitApp(App[None]):
             if not skills:
                 self.notify(tr("no_skills"), severity="warning")
                 return
-            lines = ["[bold #eeeeee]Skills[/]"]
+            lines = [pal("[bold #eeeeee]Skills[/]")]
             for name, meta in skills.items():
                 lines.append(
                     f"  • [bold]{markup_escape(str(name))}[/] — "
@@ -2156,7 +2208,7 @@ class RbitApp(App[None]):
             self._reload_mcp()
             return
 
-        lines = ["[bold #eeeeee]MCP servers[/]", ""]
+        lines = [pal("[bold #eeeeee]MCP servers[/]"), ""]
         if not configs and not legacy:
             lines.append("  (none configured — /mcp add <name> <command>)")
         for name in list(configs) + [n for n in legacy if n not in configs]:
@@ -2164,21 +2216,21 @@ class RbitApp(App[None]):
             if status.get("connected"):
                 count = int(status.get("tools") or 0)
                 lines.append(
-                    f"  [bold #7fd88f]●[/] [bold]{markup_escape(str(name))}[/] — {count} tool(s), "
-                    f"{markup_escape(str(status.get('transport', 'stdio')))}"
+                    pal(f"  [bold #7fd88f]●[/] [bold]{markup_escape(str(name))}[/] — {count} tool(s), "
+                    f"{markup_escape(str(status.get('transport', 'stdio')))}")
                 )
             else:
                 error = status.get("error") or "not connected"
-                lines.append(f"  [bold #e06c75]●[/] [bold]{markup_escape(str(name))}[/] — {markup_escape(str(error))}")
+                lines.append(pal(f"  [bold #e06c75]●[/] [bold]{markup_escape(str(name))}[/] — {markup_escape(str(error))}"))
         if self.mcp.tools:
             lines.append("")
-            lines.append("[bold #eeeeee]Tools[/]")
+            lines.append(pal("[bold #eeeeee]Tools[/]"))
             for exposed, tool in self.mcp.tools.items():
                 lines.append(
                     f"  • [bold]{markup_escape(str(exposed))}[/] — {markup_escape(str(tool.description)[:80])}"
                 )
         lines.append("")
-        lines.append("[#808080]/mcp add <name> <command…> · /mcp add <name> --url <url> · /mcp reload[/]")
+        lines.append(pal("[#808080]/mcp add <name> <command…> · /mcp add <name> --url <url> · /mcp reload[/]"))
         self._post_notice("\n".join(lines), markup=True)
 
     @work(exclusive=True, group="rbit-mcp-reload")
