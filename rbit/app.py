@@ -50,6 +50,10 @@ from .modals import (
     QuestionModal,
     SearchResultsModal,
     SessionPickerModal,
+    SkillCreateModal,
+    SkillDetailModal,
+    SkillInstallModal,
+    SkillLibraryModal,
     ThemeSelectorModal,
     TodoManagerModal,
 )
@@ -479,6 +483,21 @@ ModalScreen {
     background: transparent;
     border: none;
     padding: 0;
+}
+
+#skill-list {
+    max-height: 14;
+}
+
+#skill-desc {
+    margin: 1 0 0 0;
+    height: auto;
+    max-height: 2;
+}
+
+#skill-detail-scroll {
+    max-height: 6;
+    margin-bottom: 1;
 }
 
 .oc-modal-list:focus {
@@ -1622,6 +1641,7 @@ class RbitApp(App[None]):
             "cost": lambda: self._cmd_info("/cost"),
             "diff": self._cmd_diff,
             "plans": self._cmd_plans,
+            "skills": self.action_open_skills,
             "compact": self._cmd_compact,
             "retry": self._cmd_retry,
             "fork": lambda: self._cmd_fork(""),
@@ -2105,33 +2125,18 @@ class RbitApp(App[None]):
         """name → meta (description/mode/attach) + body, from project and global skills."""
         return load_skills(self.workspace)
 
-    def _cmd_skill(self, arg: str) -> None:
+    def _run_skill_by_name(self, name: str, args_text: str = "") -> None:
         skills = self._load_skills()
-        parts = arg.split(maxsplit=1)
-        if not parts or not parts[0]:
-            if not skills:
-                self.notify(tr("no_skills"), severity="warning")
-                return
-            lines = [pal("[bold #eeeeee]Skills[/]")]
-            for name, meta in skills.items():
-                lines.append(
-                    f"  • [bold]{markup_escape(str(name))}[/] — "
-                    f"{markup_escape(str(meta.get('description') or '(no description)'))}"
-                    f"  → /skill {markup_escape(str(name))}"
-                )
-            self._post_notice("\n".join(lines), markup=True)
-            return
-        name = parts[0].strip()
-        if name not in skills:
+        match = next((k for k in skills if k.lower() == name.lower()), None)
+        if match is None:
             self.notify(f"Skill not found: {name}", severity="warning")
             return
-        meta = skills[name]
-        args_text = parts[1].strip() if len(parts) > 1 else ""
+        meta = skills[match]
         body = meta.get("body", "")
         prompt = body.replace("{args}", args_text)
         if args_text and "{args}" not in body:
             prompt = f"{prompt}\n\n{args_text}"
-        if meta.get("mode") in ("build", "plan"):
+        if meta.get("mode") in ("build", "plan", "review", "debug", "ask"):
             self.agent_mode = meta["mode"]
         attach_refs = " ".join(
             format_at_ref(a.strip()) for a in meta.get("attach", "").split(",") if a.strip()
@@ -2139,6 +2144,122 @@ class RbitApp(App[None]):
         if attach_refs:
             prompt = f"{prompt}\n\n{attach_refs}"
         self._submit_prompt(prompt)
+
+    @work
+    async def action_open_skills(self) -> None:
+        from .install import InstallError, install_skill
+        from .skills import create_skill, fork_skill_to_personal, personal_skill_dir
+
+        while True:
+            skills = self._load_skills()
+            res = await self.push_screen_wait(SkillLibraryModal(skills))
+            if not res:
+                break
+            action, payload = res
+            if action == "detail" and payload:
+                meta = skills.get(payload)
+                if not meta:
+                    continue
+                detail_act = await self.push_screen_wait(SkillDetailModal(meta))
+                if detail_act == "run":
+                    self._run_skill_by_name(payload)
+                    return
+                if detail_act == "fork":
+                    try:
+                        path = fork_skill_to_personal(payload, self.workspace)
+                        self.notify(f"Скопирован в личную библиотеку: {path}", timeout=4.0)
+                    except (KeyError, FileExistsError) as exc:
+                        self.notify(str(exc), severity="warning")
+                continue
+            if action == "run" and payload:
+                self._run_skill_by_name(payload)
+                return
+            if action == "show" and payload:
+                self._cmd_skill(f"show {payload}")
+                break
+            if action == "fork" and payload:
+                try:
+                    path = fork_skill_to_personal(payload, self.workspace)
+                    self.notify(f"Скопирован в личную библиотеку: {path}", timeout=4.0)
+                except (KeyError, FileExistsError) as exc:
+                    self.notify(str(exc), severity="warning")
+                continue
+            if action == "create":
+                form = await self.push_screen_wait(SkillCreateModal())
+                if form:
+                    target_dir = (
+                        self._skills_dir()
+                        if form.get("scope") == "project"
+                        else personal_skill_dir()
+                    )
+                    try:
+                        path = create_skill(
+                            form["name"],
+                            directory=target_dir,
+                            description=form.get("description", ""),
+                            category=form.get("category", "general"),
+                        )
+                        self.notify(f"Скилл создан: {path}", timeout=4.0)
+                        self._post_notice(f"Создан скилл `{form['name']}`: {path}\nЗапуск: `/skill {form['name']}`")
+                    except FileExistsError as exc:
+                        self.notify(str(exc), severity="warning")
+                break
+            if action == "install":
+                form = await self.push_screen_wait(SkillInstallModal())
+                if form:
+                    self.notify("Устанавливаю скилл...", timeout=2.5)
+                    try:
+                        result = await asyncio.to_thread(
+                            install_skill,
+                            form["source"],
+                            workspace=self.workspace,
+                            name=form.get("name", ""),
+                        )
+                        self.notify(f"Установлен: {result.name}", timeout=4.0)
+                        self._post_notice(f"{result.describe()}\nЗапуск: `/skill {result.name}`")
+                    except InstallError as exc:
+                        self.notify(f"Ошибка установки: {exc}", severity="error")
+                break
+        self.query_one("#prompt-input", Input).focus()
+
+    def _cmd_skill(self, arg: str) -> None:
+        from .skills import search_skills
+
+        parts = arg.split(maxsplit=1)
+        if not parts or not parts[0]:
+            self.action_open_skills()
+            return
+        skills = self._load_skills()
+        name = parts[0].strip()
+        rest = parts[1].strip() if len(parts) > 1 else ""
+        if name == "search" and name not in skills:
+            matched = search_skills(skills, rest)
+            if not matched:
+                self.notify(f"No skills matched: {rest}", severity="warning")
+                return
+            lines = [pal(f"[bold #eeeeee]Skills matching `{markup_escape(rest)}`[/]")]
+            for sname, meta in matched.items():
+                src = meta.get("source") or "builtin"
+                lines.append(
+                    f"  • [bold]{markup_escape(str(sname))}[/] {markup_escape(f'[{src}]')} — "
+                    f"{markup_escape(str(meta.get('description') or '(no description)'))}"
+                )
+            self._post_notice("\n".join(lines), markup=True)
+            return
+        if name == "show" and name not in skills:
+            target = next((k for k in skills if k.lower() == rest.lower()), None)
+            if target is None:
+                self.notify(f"Skill not found: {rest}", severity="warning")
+                return
+            meta = skills[target]
+            header = (
+                f"[bold #eeeeee]{markup_escape(meta['name'])}[/] "
+                f"[{markup_escape(meta.get('source', ''))}] · {markup_escape(meta.get('category', 'general'))}\n"
+                f"{markup_escape(meta.get('description', ''))}\n"
+            )
+            self._post_notice(header + "\n" + markup_escape(meta.get("body", "")), markup=True)
+            return
+        self._run_skill_by_name(name, rest)
 
     def key_for(self, action: str, default: str = "") -> str:
         """The first key currently bound to `action` (shown in hints, so they follow rebinding)."""

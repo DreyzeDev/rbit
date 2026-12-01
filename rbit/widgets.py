@@ -33,6 +33,7 @@ from .permissions import mode_short_label as permission_mode_label
 
 SLASH_COMMANDS: list[tuple[str, str]] = [
     ("/models", "List and switch AI models (incl. local Ollama)"),
+    ("/skill", "Open Skill Library (run, create personal/project, or install)"),
     ("/themes", "Switch color theme (live preview)"),
     ("/effort", "Select reasoning effort (auto / low / medium / high)"),
     ("/permissions", "Choose what rbit may do without asking (ask / commands / edits / auto)"),

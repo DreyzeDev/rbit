@@ -1108,6 +1108,120 @@ def _run_agent(workspace: Path, cmd: str, name: str | None) -> int:
     return 1
 
 
+def _run_skill_library(workspace: Path, cmd: str, parsed: argparse.Namespace) -> int:
+    """CLI handler for `rbit skill` / `rbit skills` library management."""
+    from rbit.skills import (
+        builtin_skill_dir,
+        create_skill,
+        fork_skill_to_personal,
+        load_skills,
+        personal_skill_dir,
+        remove_personal_skill,
+        search_skills,
+        skills_by_category,
+    )
+
+    console = Console()
+    if cmd == "path":
+        p_dir = personal_skill_dir()
+        proj_dir = workspace / ".rbit" / "skills"
+        b_dir = builtin_skill_dir()
+        if getattr(parsed, "json", False):
+            print(json.dumps({"personal": str(p_dir), "project": str(proj_dir), "builtin": str(b_dir)}, ensure_ascii=False))
+            return 0
+        console.print(f"[bold]Personal library:[/] {markup_escape(str(p_dir))}")
+        console.print(f"[bold]Project skills:[/]   {markup_escape(str(proj_dir))}")
+        console.print(f"[bold]Built-in library:[/] {markup_escape(str(b_dir))}")
+        return 0
+
+    if cmd in ("list", "search"):
+        skills = load_skills(workspace)
+        query = getattr(parsed, "query", "") or ""
+        category = getattr(parsed, "category", "") or ""
+        source = getattr(parsed, "source", "") or ""
+        filtered = search_skills(skills, query, category=category, source=source)
+        if getattr(parsed, "json", False):
+            print(json.dumps(filtered, ensure_ascii=False, indent=2))
+            return 0
+        if not filtered:
+            console.print("No skills matched.")
+            return 0
+        grouped = skills_by_category(filtered)
+        console.print(f"[bold #eeeeee]Skill Library[/] ({len(filtered)} skills)")
+        for cat, items in grouped.items():
+            console.print(f"\n[bold #fab283]{markup_escape(cat.upper())}[/]")
+            for meta in items:
+                src = meta.get("source") or "builtin"
+                desc = meta.get("description") or "(no description)"
+                console.print(
+                    f"  • [bold]{markup_escape(meta['name'])}[/] "
+                    f"[#8e8ea0]{markup_escape(f'[{src}]')}[/] — {markup_escape(desc)}"
+                )
+        return 0
+
+    if cmd == "show":
+        name = getattr(parsed, "name", "") or ""
+        skills = load_skills(workspace)
+        match = next((k for k in skills if k.lower() == name.strip().lower()), None)
+        if match is None:
+            console.print(f"[red]Skill not found:[/] {markup_escape(name)}")
+            return 1
+        meta = skills[match]
+        src_badge = f"[{meta.get('source', '')}]"
+        console.print(f"[bold #eeeeee]{markup_escape(meta['name'])}[/] {markup_escape(src_badge)}")
+        console.print(f"Category: {markup_escape(meta.get('category', 'general'))}")
+        if meta.get("tags"):
+            console.print(f"Tags:     {markup_escape(meta['tags'])}")
+        if meta.get("mode"):
+            console.print(f"Mode:     {markup_escape(meta['mode'])}")
+        if meta.get("attach"):
+            console.print(f"Attach:   {markup_escape(meta['attach'])}")
+        console.print(f"Path:     {markup_escape(meta.get('path', ''))}\n")
+        console.print(meta.get("body", ""))
+        return 0
+
+    if cmd == "create":
+        name = getattr(parsed, "name", "") or ""
+        target_dir = (workspace / ".rbit" / "skills") if getattr(parsed, "project", False) else personal_skill_dir()
+        try:
+            path = create_skill(
+                name,
+                directory=target_dir,
+                description=getattr(parsed, "description", "") or "",
+                category=getattr(parsed, "category", "") or "general",
+                tags=getattr(parsed, "tags", "") or "",
+                mode=getattr(parsed, "mode", "") or "",
+                attach=getattr(parsed, "attach", "") or "",
+                force=bool(getattr(parsed, "force", False)),
+            )
+        except FileExistsError as exc:
+            console.print(f"[red]{markup_escape(str(exc))}[/]")
+            return 1
+        scope = "project" if getattr(parsed, "project", False) else "personal"
+        console.print(f"[bold #7fd88f]OK[/] Created {scope} skill: {markup_escape(str(path))}")
+        return 0
+
+    if cmd == "fork":
+        name = getattr(parsed, "name", "") or ""
+        try:
+            path = fork_skill_to_personal(name, workspace, force=bool(getattr(parsed, "force", False)))
+        except (KeyError, FileExistsError) as exc:
+            console.print(f"[red]{markup_escape(str(exc))}[/]")
+            return 1
+        console.print(f"[bold #7fd88f]OK[/] Forked skill to personal library: {markup_escape(str(path))}")
+        return 0
+
+    if cmd == "remove":
+        name = getattr(parsed, "name", "") or ""
+        if remove_personal_skill(name):
+            console.print(f"[bold #7fd88f]OK[/] Removed personal skill: {markup_escape(name)}")
+            return 0
+        console.print(f"[yellow]Personal skill not found:[/] {markup_escape(name)}")
+        return 1
+
+    return 1
+
+
 def _changed_files(workspace: Path) -> list[str]:
     """Changed (non-deleted) files relative to the workspace directory."""
     try:
@@ -2503,30 +2617,73 @@ def main(argv: list[str] | None = None) -> int:
             parsed = p.parse_args(rest)
             return _run_selftest(_resolve_workspace(parsed.dir), parsed.json)
 
-        if sub == "skill":
+        if sub in ("skill", "skills"):
             p = argparse.ArgumentParser(
-                prog="rbit skill", description="Install and list skills"
+                prog="rbit skill",
+                description="Manage personal, project, and built-in skill libraries (and install external skills)",
             )
-            p.add_argument(
-                "action",
-                nargs="?",
-                default="list",
-                choices=["list", "install", "verify"],
-            )
-            p.add_argument("source", nargs="?", help="Git URL or local path (for install)")
-            p.add_argument("--name", help="Override the installed skill name")
-            p.add_argument("--force", action="store_true", help="Replace a differing install")
-            p.add_argument("--json", action="store_true")
             p.add_argument("-d", "--dir", help="Workspace directory")
+            sub2 = p.add_subparsers(dest="skill_cmd")
+
+            list_p = sub2.add_parser("list", aliases=["ls"], help="List skills in the library")
+            list_p.add_argument("-c", "--category", default="", help="Filter by category")
+            list_p.add_argument("-s", "--source", default="", choices=["", "personal", "project", "builtin"], help="Filter by source")
+            list_p.add_argument("--json", action="store_true", help="Output JSON")
+
+            search_p = sub2.add_parser("search", help="Search skills by keyword or tag")
+            search_p.add_argument("query", help="Search query")
+            search_p.add_argument("-c", "--category", default="", help="Filter by category")
+            search_p.add_argument("-s", "--source", default="", choices=["", "personal", "project", "builtin"], help="Filter by source")
+            search_p.add_argument("--json", action="store_true", help="Output JSON")
+
+            show_p = sub2.add_parser("show", help="Show a skill's metadata and instructions")
+            show_p.add_argument("name", help="Skill name")
+
+            create_p = sub2.add_parser("create", help="Create a skill in personal (~/.rbit/skills) or project (.rbit/skills) library")
+            create_p.add_argument("name", help="Skill name")
+            create_p.add_argument("--description", default="", help="Short description")
+            create_p.add_argument("--category", default="general", help="Category (e.g. engineering, design, testing)")
+            create_p.add_argument("--tags", default="", help="Comma-separated tags")
+            create_p.add_argument("--mode", default="", help="Optional agent mode (build, plan, review, debug, ask)")
+            create_p.add_argument("--attach", default="", help="Optional auto-attachments (e.g. diff, staged)")
+            create_p.add_argument("--project", action="store_true", help="Save in project .rbit/skills instead of personal ~/.rbit/skills")
+            create_p.add_argument("--force", action="store_true", help="Overwrite if exists")
+
+            fork_p = sub2.add_parser("fork", help="Copy a built-in/project skill into your personal library (~/.rbit/skills) to customize")
+            fork_p.add_argument("name", help="Skill name to fork")
+            fork_p.add_argument("--force", action="store_true", help="Overwrite if exists")
+
+            rm_p = sub2.add_parser("remove", aliases=["rm"], help="Remove a skill from your personal library (~/.rbit/skills)")
+            rm_p.add_argument("name", help="Personal skill name")
+
+            path_p = sub2.add_parser("path", help="Show skill library directories")
+            path_p.add_argument("--json", action="store_true", help="Output JSON")
+
+            inst_p = sub2.add_parser("install", help="Install a skill from a Git URL or local path")
+            inst_p.add_argument("source", help="Git URL or local path")
+            inst_p.add_argument("--name", help="Override the installed skill name")
+            inst_p.add_argument("--force", action="store_true", help="Replace a differing install")
+
+            ver_p = sub2.add_parser("verify", help="Verify installed external skills against their sources")
+            ver_p.add_argument("--json", action="store_true", help="Output JSON")
+
             parsed = p.parse_args(rest)
-            return _run_skill(
-                _resolve_workspace(parsed.dir),
-                parsed.action,
-                parsed.source,
-                parsed.name,
-                parsed.force,
-                parsed.json,
-            )
+            cmd = parsed.skill_cmd or "list"
+            if cmd == "ls":
+                cmd = "list"
+            elif cmd == "rm":
+                cmd = "remove"
+            ws = _resolve_workspace(parsed.dir)
+            if cmd in ("install", "verify"):
+                return _run_skill(
+                    ws,
+                    cmd,
+                    getattr(parsed, "source", None),
+                    getattr(parsed, "name", None),
+                    bool(getattr(parsed, "force", False)),
+                    bool(getattr(parsed, "json", False)),
+                )
+            return _run_skill_library(ws, cmd, parsed)
 
         # `rbit plugin add|check|update` manage package plugins (the second `plugin` block below);
         # `remove` goes there too unless the name is an installed project plugin.

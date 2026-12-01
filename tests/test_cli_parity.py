@@ -326,7 +326,7 @@ def test_risk_analysis_and_cli(tmp_path: Path, capsys: pytest.CaptureFixture[str
     assert "score" in capsys.readouterr().out
 
 @pytest.mark.asyncio
-async def test_auto_design_skill_triggers_without_visual_direction(tmp_path: Path) -> None:
+async def test_rbit_design_skill_does_not_auto_activate(tmp_path: Path) -> None:
     captured: list[dict] = []
 
     def handler(request: httpx.Request) -> httpx.Response:
@@ -360,9 +360,8 @@ async def test_auto_design_skill_triggers_without_visual_direction(tmp_path: Pat
         return captured[-1]["messages"][0]["content"]
 
     system = await run("make a landing page for a coffee shop")
-    assert "AUTO-ACTIVATED SKILL `rbit-design`" in system
-    system = await run("make a landing page with dark minimalist style")
     assert "AUTO-ACTIVATED SKILL" not in system
+    assert "rbit-design" in system
 
 def test_config_get_set_list_validate(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
     assert _run_config(tmp_path, "set", "websearch.provider", "tavily") == 0

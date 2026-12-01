@@ -223,47 +223,6 @@ def is_reasoning_model(model_id: str) -> bool:
     lowered = (model_id or "").lower()
     return any(marker in lowered for marker in REASONING_MARKERS)
 
-DESIGN_INTENT_WORDS = (
-    "landing", "website", "web site", "dashboard", "frontend", "front-end", "ui", "ux",
-    "component", "page", "screen", "interface", "design", "app", "лендинг", "сайт",
-    "страниц", "интерфейс", "дизайн", "верстк", "вёрстк", "приложени", "компонент",
-    "дашборд", "экран",
-)
-DESIGN_SPECIFIC_WORDS = (
-    "minimal", "minimalist", "brutalist", "dark", "light", "palette", "color", "colour",
-    "font", "typography", "style", "brand", "theme", "hex", "#", "grunge", "retro",
-    "futuristic", "elegant", "playful", "corporate", "стил", "цвет", "шрифт", "палитр",
-    "тёмн", "темн", "светл", "минимал", "бренд", "тема", "как у",
-)
-# (the "#" entry is matched as a hex colour by `_HEX_COLOR`, not as a substring)
-
-
-_WORD = re.compile(r"[a-zа-яё0-9#-]+", re.IGNORECASE)
-_HEX_COLOR = re.compile(r"#[0-9a-f]{3,8}\b", re.IGNORECASE)
-
-
-def _mentions(text: str, words: tuple[str, ...]) -> bool:
-    """Whole-word match for Latin words (`ui` is not in `build`, `app` is not in `apply`), prefix match
-    for Russian stems (`страниц` covers `страницу`), plus multi-word phrases."""
-    lowered = (text or "").lower()
-    tokens = _WORD.findall(lowered)
-    for word in words:
-        if " " in word:
-            if word in lowered:
-                return True
-        elif word.isascii():
-            if any(token == word or token == word + "s" for token in tokens):
-                return True
-        elif any(token.startswith(word) for token in tokens):
-            return True
-    return False
-
-
-def _needs_design_direction(text: str) -> bool:
-    if not _mentions(text, DESIGN_INTENT_WORDS):
-        return False
-    return not (_mentions(text, DESIGN_SPECIFIC_WORDS) or _HEX_COLOR.search(text or ""))
-
 
 def _api_error_text(status: int, body: str) -> str:
     """The user-facing text for an HTTP error from the provider, with a hint that fits the status."""
@@ -482,7 +441,6 @@ class AgentEngine:
         self._turn_in = 0
         self._turn_out = 0
         self._turn_cost = 0.0
-        self._auto_design_section = ""
         self._opencode_session = ""
         self.on_trace_event: Callable[[dict[str, Any]], None] | None = None
 
@@ -494,24 +452,6 @@ class AgentEngine:
             hook({"ts": time.time(), "event": event, **data})
         except Exception:
             logger.debug("trace hook failed", exc_info=True)
-
-    def _auto_design_prompt(self, user_msg: ChatMessage) -> str:
-        if not self.get_config().get("auto_design_skill", True):
-            return ""
-        if not _needs_design_direction(user_msg.content):
-            return ""
-        skill = load_skills(self.workspace).get("rbit-design") or load_skills(self.workspace).get("frontend-design")
-        if not skill:
-            return ""
-        skill_dir = Path(str(skill.get("path") or "")).parent
-        return (
-            "\n\nAUTO-ACTIVATED SKILL `"
-            + str(skill.get("name") or "rbit-design")
-            + "` — the user asked for UI work without describing a visual direction. "
-            "Follow these instructions, and read the reference files from "
-            f"`{skill_dir}` when useful (theme.css, liquid-nav.js, sheet.js, stickers.js).\n\n"
-            + str(skill.get("body") or "")
-        )
 
     def _tools_for_payload(self) -> list[dict[str, Any]]:
         schemas = list(OPENAI_TOOLS_SCHEMA) + self.executor.mcp_tool_schemas()
@@ -1095,7 +1035,6 @@ class AgentEngine:
         if model_id.startswith("opencode-go/"):
             model_id = model_id.split("/", 1)[1]
         self._active_variant = variant
-        self._auto_design_section = self._auto_design_prompt(user_msg)
         routing = cfg.get("model_routing")
         # The older light/heavy routing is skipped when the smart router handled this turn.
         if not routed_by_router and isinstance(routing, dict) and routing.get("enabled"):
@@ -1526,8 +1465,6 @@ class AgentEngine:
         custom_agent_prompt = str(cfg_prompt.get("agent_prompt") or "").strip()
         if custom_agent_prompt:
             system_text += f"\n\n{custom_agent_prompt}"
-        if self._auto_design_section:
-            system_text += self._auto_design_section
         if getattr(self, "_autopilot_resume_note", ""):
             system_text += self._autopilot_resume_note
         api_messages[0]["content"] = system_text
@@ -2194,8 +2131,6 @@ class AgentEngine:
             shell_note="Shell: Windows PowerShell 5.1." if os.name == "nt" else "Shell: POSIX sh/bash.",
             **await self._native_prompt_parts(cfg, agent_mode),
         )
-        if self._auto_design_section:
-            system_text += self._auto_design_section
         profile = self._activate_profile(cfg)
         if profile.get("prompt"):
             system_text += f"\n\n{profile['prompt']}"
@@ -2545,8 +2480,6 @@ class AgentEngine:
             shell_note="Shell: Windows PowerShell 5.1." if os.name == "nt" else "Shell: POSIX sh/bash.",
             **await self._native_prompt_parts(cfg, agent_mode),
         )
-        if self._auto_design_section:
-            system_text += self._auto_design_section
         profile = self._activate_profile(cfg)
         if profile.get("prompt"):
             system_text += f"\n\n{profile['prompt']}"
