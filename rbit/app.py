@@ -203,6 +203,20 @@ Screen {
 }
 
 /* --- Home Logo & Tip --- */
+#update-banner {
+    display: none;
+    width: 100%;
+    height: auto;
+    padding: 0 2;
+    background: #2b221a;
+    color: #fab283;
+    border-bottom: solid #4a3525;
+}
+
+#update-banner.visible {
+    display: block;
+}
+
 #home-logo {
     width: 100%;
     max-width: 78;
@@ -407,7 +421,9 @@ Screen {
     height: 1fr;
     background: $surface;
     border-left: solid #1c1c1c;
-    padding: 1 1;
+    padding: 1 2;
+    overflow-y: auto;
+    scrollbar-size: 0 0;
 }
 
 #home-mascot {
@@ -837,6 +853,7 @@ class RbitApp(App[None]):
     def compose(self) -> ComposeResult:
         with Horizontal(id="workspace-row"):
             with Vertical(id="center-stage", classes="is-home"):
+                yield Static("", id="update-banner")
                 yield MascotView("home-mascot")
                 yield HomeLogo()
                 yield SessionHeaderBar()
@@ -941,6 +958,7 @@ class RbitApp(App[None]):
         self.query_one("#prompt-input", Input).focus()
         self._discover_models()
         self._connect_mcp()
+        self._check_for_updates_on_startup()
 
         if self.initial_prompt:
             self.set_timer(0.15, lambda: self._submit_prompt(self.initial_prompt or ""))
@@ -1361,6 +1379,7 @@ class RbitApp(App[None]):
             mcp_configs=self.mcp.configs,
             permission_mode=self.executor.current_permission_mode(),
             lsp_servers=[(d.name, d.name in getattr(self.lsp, "_clients", {})) for d in self.lsp.servers],
+            git_branch=self.git_branch,
         )
         self.query_one(BottomStatusBar).update_bar(self.workspace, self.git_branch)
 
@@ -1630,6 +1649,7 @@ class RbitApp(App[None]):
             "rewind": self.action_open_checkpoints,
             "export": lambda: self._cmd_export(""),
             "doctor": self._cmd_doctor,
+            "update": self._cmd_update,
             "toggle_agent": self.action_toggle_agent,
             "toggle_sidebar": self.action_toggle_sidebar,
             "stop_background": self.action_stop_background,
@@ -2076,7 +2096,7 @@ class RbitApp(App[None]):
         threshold = int(self.config_data.get("auto_compact_at", 85))
         if not info.context_window:
             return
-        pct = self.session.total_tokens / info.context_window * 100
+        pct = self.session.active_context_tokens / info.context_window * 100
         if pct >= threshold:
             self.notify(tr("auto_compact", pct=pct), timeout=3.0)
             self._start_compact()
@@ -3159,6 +3179,9 @@ class RbitApp(App[None]):
         if cmd == "/doctor":
             self._cmd_doctor()
             return True
+        if cmd == "/update":
+            self._cmd_update()
+            return True
         if cmd in ("/todo", "/todos"):
             if arg:
                 self.session.todos.append(TodoItem(id=short_id(), content=arg, status="pending", priority="medium"))
@@ -3390,6 +3413,45 @@ class RbitApp(App[None]):
         else:
             self._post_notice(msg)
 
+    @work(exclusive=True, group="update-check")
+    async def _check_for_updates_on_startup(self) -> None:
+        from .updater import check_github_update
+
+        info = await check_github_update()
+        if not info:
+            return
+        self._available_update = info
+        try:
+            banner = self.query_one("#update-banner", Static)
+            banner.update(
+                f"Доступно обновление rbit v{info.latest} (сейчас v{info.current}) — введите /update"
+            )
+            banner.add_class("visible")
+        except NoMatches:
+            pass
+        self.notify(
+            f"Доступна новая версия rbit v{info.latest} — введите /update",
+            title="Обновление",
+            timeout=8.0,
+        )
+
+    @work(exclusive=True, group="self-update")
+    async def _cmd_update(self) -> None:
+        from .updater import perform_update
+
+        self._post_notice("Проверяю и устанавливаю обновление rbit с GitHub…")
+        ok, msg = await perform_update()
+        if ok:
+            try:
+                self.query_one("#update-banner", Static).remove_class("visible")
+            except NoMatches:
+                pass
+            self._post_notice(msg)
+            self.notify("Обновление завершено", timeout=4.0)
+        else:
+            self._post_notice(msg)
+            self.notify("Не удалось обновить rbit", severity="error", timeout=5.0)
+
     def _cmd_doctor(self) -> None:
         api_ok = (
             "Configured"
@@ -3520,6 +3582,8 @@ class RbitApp(App[None]):
             except Exception as exc:
                 summary_text = self.engine._heuristic_summary(older) + f"\n\n(LLM summary failed: {exc})"
 
+            compacted_cost = round(sum(max(0.0, float(m.cost_usd or 0.0)) for m in older if not m.pinned), 6)
+            compacted_priced = any(m.cost_priced for m in older if not m.pinned)
             summary_msg = ChatMessage(
                 id=short_id(),
                 role="assistant",
@@ -3529,9 +3593,12 @@ class RbitApp(App[None]):
                 agent=self.agent_mode,
                 model=self.config_data.get("model", "rbit/smart-local"),
                 tokens=max(24, count_tokens(summary_text)),
+                cost_usd=compacted_cost,
+                cost_priced=compacted_priced,
             )
             # Pinned messages survive compaction.
             session.messages = [summary_msg, *pinned, *session.messages[-2:]]
+            session.last_context_tokens = self.engine.estimate_request_tokens(session, agent_mode=self.agent_mode)
             self.storage.save_session(session)
             if session is self.session:
                 self._rebuild_chat_view()

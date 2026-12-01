@@ -63,6 +63,7 @@ SLASH_COMMANDS: list[tuple[str, str]] = [
     ("/connect", "Connect API provider (OpenRouter / OpenAI / Ollama)"),
     ("/clear", "Clear current session messages"),
     ("/help", "Show keyboard shortcuts and commands"),
+    ("/update", "Update rbit to the latest version from GitHub"),
     ("/exit", "Exit rbit"),
 ]
 
@@ -412,11 +413,12 @@ class SessionHeaderBar(Static):
         api_latency: float | None = None,
     ) -> None:
         info = get_model_info(model_id, extra_models)
-        used = session.total_tokens
+        used = session.active_context_tokens
         pct = min(100, round((used / max(1, info.context_window)) * 100))
-        cost = (used / 1000.0) * info.cost_per_1k
+        cost = session.total_cost_usd
+        cost_str = f"${cost:.4f}" if 0 < cost < 0.01 else f"${cost:.2f}"
         self._title = clean(session.title) or "New Session"
-        self._stats = f"{used:,}  {pct}% (${cost:.2f})"
+        self._stats = f"{used:,}  {pct}% ({cost_str})"
         self._latency = api_latency if api_latency else None
         self._used = used
         self._pct = pct
@@ -937,7 +939,9 @@ class AssistantMessageCard(Vertical):
         meta.append(f"{self.msg.agent.capitalize()} · {info.name}{suffix}", style=pal("#808080"))
         if self.msg.pinned:
             meta.append(" pinned", style=pal("#f5a742"))
-        if self.msg.tokens and info.cost_per_1k:
+        if self.msg.cost_priced and self.msg.cost_usd > 0:
+            meta.append(f" · ${self.msg.cost_usd:.4f}", style=pal("#808080"))
+        elif self.msg.tokens and info.cost_per_1k:
             meta.append(f" · ${self.msg.tokens / 1000 * info.cost_per_1k:.4f}", style=pal("#808080"))
         if self.msg.interrupted:
             meta.append(" · interrupted", style=pal("italic #e5c07b"))
@@ -1175,119 +1179,139 @@ class SidebarPanel(Vertical):
         mcp_configs: dict[str, dict[str, Any]] | None = None,
         permission_mode: str = "",
         lsp_servers: list[tuple[str, bool]] | None = None,
+        git_branch: str = "",
     ) -> None:
         info = get_model_info(model_id, extra_models)
-        used = session.total_tokens
+        used = session.active_context_tokens
         pct = min(100, round((used / max(1, info.context_window)) * 100))
-        cost = (used / 1000.0) * info.cost_per_1k
+        cost = session.total_cost_usd
+        cost_str = f"${cost:.4f}" if 0 < cost < 0.1 else f"${cost:.2f}"
 
-        # 1. Workspace
-        title_txt = Text(self.workspace.name or str(self.workspace), style=pal("bold #eeeeee"))
-        self.query_one("#sb-title", Static).update(title_txt)
+        # 1. Workspace + Active Model
+        head = Text()
+        head.append(self.workspace.name or str(self.workspace), style=pal("bold #eeeeee"))
+        if git_branch:
+            head.append(f"  {git_branch}", style=pal("#808080"))
+        head.append("\n")
+        head.append(f"{info.name}", style=pal("#fab283"))
+        if info.provider:
+            head.append(f" · {info.provider}", style=pal("#686868"))
+        self.query_one("#sb-title", Static).update(head)
 
-        # 2. Context
+        # 2. Context + Visual Progress Bar + Spend
+        bar_width = 18
+        filled = max(0, min(bar_width, round(bar_width * pct / 100)))
+        bar_color = "#7fd88f" if pct < 60 else ("#fab283" if pct < 85 else "#e06c75")
         ctx = Text()
-        ctx.append("Context\n", style=pal("bold #eeeeee"))
-        ctx.append(f"{used:,} tokens\n", style=pal("#808080"))
-        ctx.append(f"{pct}% used\n", style=pal("#808080"))
-        ctx.append(f"${cost:.2f} spent", style=pal("#808080"))
+        ctx.append("Context", style=pal("bold #eeeeee"))
+        ctx.append(f"  {pct}%\n", style=pal(f"bold {bar_color}"))
+        ctx.append("━" * filled, style=pal(bar_color))
+        ctx.append("─" * (bar_width - filled), style=pal("#2c2c2c"))
+        ctx.append("\n")
+        ctx.append("Tokens  ", style=pal("#686868"))
+        ctx.append(f"{used:,} / {info.context_window:,}\n", style=pal("#c8c8c8"))
+        ctx.append("Spent   ", style=pal("#686868"))
+        ctx.append(cost_str, style=pal("bold #eeeeee" if cost > 0 else "#808080"))
         if permission_mode:
-            accent = pal("#e06c75") if permission_mode == "auto" else pal("#fab283")
-            ctx.append(f"\n{permission_mode_label(permission_mode)}", style=accent)
+            accent = "#e06c75" if permission_mode == "auto" else "#fab283"
+            ctx.append("\nPerms   ", style=pal("#686868"))
+            ctx.append(permission_mode_label(permission_mode).replace("perms: ", ""), style=pal(accent))
         if checkpoints_count:
-            ctx.append(f"\n{checkpoints_count} checkpoint{'s' if checkpoints_count != 1 else ''}", style=pal("#fab283"))
+            ctx.append("\nSaved   ", style=pal("#686868"))
+            ctx.append(f"{checkpoints_count} checkpoint{'s' if checkpoints_count != 1 else ''}", style=pal("#fab283"))
         self.query_one("#sb-context", Static).update(ctx)
 
-        # 3. MCP (real connected servers; /mcp manages them)
-        mcp = Text()
-        mcp.append("MCP\n", style=pal("bold #eeeeee"))
+        # 3. MCP (hidden when no servers configured)
+        mcp_block = self.query_one("#sb-mcp", Static)
         configured = list((mcp_configs or {}).keys())
-        if not configured:
-            mcp.append("No servers (/mcp add)", style=pal("#686868"))
-        else:
+        mcp_block.display = bool(configured)
+        if configured:
+            mcp = Text()
+            mcp.append(f"MCP ({len(configured)})\n", style=pal("bold #eeeeee"))
             for name in configured[:6]:
                 status = (mcp_status or {}).get(name) or {}
                 if status.get("connected"):
-                    mcp.append("• ", style=pal("bold #7fd88f"))
+                    mcp.append("● ", style=pal("bold #7fd88f"))
                     mcp.append(f"{name} ", style=pal("#eeeeee"))
                     count = int(status.get("tools") or 0)
-                    mcp.append(f"{count} tool{'s' if count != 1 else ''}", style=pal("#808080"))
+                    mcp.append(f"{count}t", style=pal("#808080"))
                 else:
-                    mcp.append("• ", style=pal("bold #e06c75"))
+                    mcp.append("● ", style=pal("bold #e06c75"))
                     mcp.append(f"{name} ", style=pal("#eeeeee"))
                     error = str(status.get("error") or "idle")
-                    mcp.append(error[:16], style=pal("#808080"))
+                    mcp.append(error[:14], style=pal("#808080"))
                 mcp.append("\n")
             if len(configured) > 6:
-                mcp.append(f"+{len(configured) - 6} more\n", style=pal("#686868"))
-        self.query_one("#sb-mcp", Static).update(mcp)
+                mcp.append(f"+{len(configured) - 6} more", style=pal("#686868"))
+            mcp_block.update(mcp)
 
-        # 4. LSP: only the servers that are actually configured; "ready" means a client is running.
+        # 4. LSP (hidden when none configured)
         lsp_block = self.query_one("#sb-lsp", Static)
-        lsp = Text()
-        lsp.append("LSP\n", style=pal("bold #eeeeee"))
-        for name, running in (lsp_servers or [])[:6]:
-            lsp.append("• ", style=pal("bold #7fd88f") if running else pal("#808080"))
-            lsp.append(f"{name} ", style=pal("#eeeeee"))
-            lsp.append("running" if running else "idle", style=pal("#808080"))
-            lsp.append("\n")
         lsp_block.display = bool(lsp_servers)
-        lsp_block.update(lsp)
+        if lsp_servers:
+            lsp = Text()
+            lsp.append("LSP\n", style=pal("bold #eeeeee"))
+            for name, running in (lsp_servers or [])[:6]:
+                lsp.append("● ", style=pal("bold #7fd88f") if running else pal("#808080"))
+                lsp.append(f"{name} ", style=pal("#eeeeee"))
+                lsp.append("ready" if running else "idle", style=pal("#808080"))
+                lsp.append("\n")
+            lsp_block.update(lsp)
 
-        # 4b. Ollama: shown when it is up or when Ollama models are configured; a missing optional
-        # service is not an error, so it is simply left out.
+        # 4b. Ollama (hidden when unused)
         local_models = [m for m in (extra_models or []) if "ollama" in m.provider.lower()]
         ollama_block = self.query_one("#sb-ollama", Static)
-        ollama = Text()
-        ollama.append("Ollama\n", style=pal("bold #eeeeee"))
-        if ollama_online is False:
-            ollama.append("• ", style=pal("#808080"))
-            ollama.append("not running ", style=pal("#eeeeee"))
-            ollama.append("localhost:11434", style=pal("#808080"))
-        elif ollama_online is None:
-            ollama.append("• ", style=pal("#808080"))
-            ollama.append("checking… ", style=pal("#eeeeee"))
-            ollama.append(f"{len(local_models)} configured", style=pal("#808080"))
-        else:
-            ollama.append("• ", style=pal("bold #7fd88f"))
-            ollama.append("online ", style=pal("#eeeeee"))
-            count = len(local_models)
-            ollama.append(f"{count} model{'s' if count != 1 else ''}", style=pal("#808080"))
         ollama_block.display = ollama_online is True or bool(local_models)
-        ollama_block.update(ollama)
+        if ollama_block.display:
+            ollama = Text()
+            ollama.append("Ollama\n", style=pal("bold #eeeeee"))
+            if ollama_online is False:
+                ollama.append("● ", style=pal("#808080"))
+                ollama.append("offline", style=pal("#808080"))
+            elif ollama_online is None:
+                ollama.append("● ", style=pal("#808080"))
+                ollama.append("checking…", style=pal("#808080"))
+            else:
+                ollama.append("● ", style=pal("bold #7fd88f"))
+                ollama.append(f"online · {len(local_models)} models", style=pal("#c8c8c8"))
+            ollama_block.update(ollama)
 
         # 5. Todo
+        todo_block = self.query_one("#sb-todo", Static)
         todo = Text()
         done = sum(1 for t in session.todos if t.status == "completed")
         if session.todos:
-            todo.append(f"Todo ({done}/{len(session.todos)})\n", style=pal("bold #eeeeee"))
+            todo.append("Todo", style=pal("bold #eeeeee"))
+            todo.append(f"  {done}/{len(session.todos)}\n", style=pal("#7fd88f" if done == len(session.todos) else "#fab283"))
             for item in session.todos:
                 if item.status == "completed":
-                    todo.append("[✓] ", style=pal("bold #7fd88f"))
-                    todo.append(f"{clean(item.content)}\n", style=pal("strike #808080"))
+                    todo.append("✓ ", style=pal("bold #7fd88f"))
+                    todo.append(f"{clean(item.content)}\n", style=pal("strike #686868"))
                 elif item.status == "in_progress":
-                    todo.append("[•] ", style=pal("bold #fab283"))
+                    todo.append("● ", style=pal("bold #fab283"))
                     todo.append(f"{clean(item.content)}\n", style=pal("#fab283"))
                 elif item.status == "cancelled":
-                    todo.append("[✕] ", style=pal("#e06c75"))
+                    todo.append("✕ ", style=pal("#e06c75"))
                     todo.append(f"{clean(item.content)}\n", style=pal("#606060"))
                 else:
-                    todo.append("[ ] ", style=pal("#686868"))
-                    todo.append(f"{clean(item.content)}\n", style=pal("#808080"))
+                    todo.append("○ ", style=pal("#686868"))
+                    todo.append(f"{clean(item.content)}\n", style=pal("#a0a0a0"))
         else:
-            todo.append("Todo\n", style=pal("bold #eeeeee"))
-            todo.append("No active tasks (/todo)", style=pal("#686868"))
-        self.query_one("#sb-todo", Static).update(todo)
+            todo.append("Todo  ", style=pal("bold #eeeeee"))
+            todo.append("none (/todo)", style=pal("#686868"))
+        todo_block.update(todo)
 
         # 6. Modified Files (click a file to open its session diff)
         files = session.modified_files
         if not files:
             fblock = Text()
-            fblock.append("Modified Files\n", style=pal("bold #eeeeee"))
-            fblock.append("No modified files", style=pal("#686868"))
+            fblock.append("Files  ", style=pal("bold #eeeeee"))
+            fblock.append("none", style=pal("#686868"))
             self.query_one("#sb-files", Static).update(fblock)
         else:
-            lines = [pal("[bold #eeeeee]Modified Files[/]")]
+            tot_add = sum(int(s.added) for s in files.values())
+            tot_rem = sum(int(s.removed) for s in files.values())
+            lines = [pal(f"[bold #eeeeee]Files ({len(files)})[/]  [#7fd88f]+{tot_add}[/] [#e06c75]-{tot_rem}[/]")]
             try:
                 inner = int(self.query_one("#sb-files", Static).size.width) or 30
             except Exception:  # noqa: BLE001 - not laid out yet
@@ -1312,6 +1336,8 @@ class SidebarPanel(Vertical):
                 if stat.removed:
                     line += pal(f" [#e06c75]-{stat.removed}[/]")
                 lines.append(line)
+            if len(files) > 10:
+                lines.append(pal(f"[#686868]+{len(files) - 10} more[/]"))
             self.query_one("#sb-files", Static).update("\n".join(lines))
 
 

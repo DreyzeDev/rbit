@@ -60,6 +60,7 @@ PALETTE_ITEMS: list[tuple[str, str, str, str]] = [
     ("System", "effort", "Switch reasoning effort", "/effort"),
     ("System", "connect", "Connect provider / API key", "/connect"),
     ("System", "doctor", "Run system & API diagnostics", "/doctor"),
+    ("System", "update", "Update rbit from GitHub", "/update"),
     ("System", "help", "Help & keybindings", "/help"),
     ("System", "exit", "Exit rbit", "ctrl+q"),
 ]

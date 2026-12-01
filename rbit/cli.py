@@ -312,9 +312,11 @@ async def _run_headless(args: argparse.Namespace) -> int:
 
     if cfg.get("auto_compact", True) and len(session.messages) >= 8:
         info = get_model_info(model_id, engine.extra_models)
-        if info.context_window and session.total_tokens / info.context_window * 100 >= int(cfg.get("auto_compact_at", 85)):
+        if info.context_window and session.active_context_tokens / info.context_window * 100 >= int(cfg.get("auto_compact_at", 85)):
             older = list(session.messages[:-2])
             if older:
+                compacted_cost = round(sum(max(0.0, float(m.cost_usd or 0.0)) for m in older if not m.pinned), 6)
+                compacted_priced = any(m.cost_priced for m in older if not m.pinned)
                 summary_text = await engine.summarize_session(older, model_id)
                 summary_msg = ChatMessage(
                     id=short_id(),
@@ -322,8 +324,11 @@ async def _run_headless(args: argparse.Namespace) -> int:
                     content=f"**[Compacted]** {len(older)} earlier message(s) → handoff summary\n\n{summary_text}",
                     agent=agent_mode,
                     model=model_id,
+                    cost_usd=compacted_cost,
+                    cost_priced=compacted_priced,
                 )
                 session.messages = [summary_msg] + session.messages[-2:]
+                session.last_context_tokens = engine.estimate_request_tokens(session, agent_mode=agent_mode)
                 storage.save_session(session)
 
     user_msg = ChatMessage(
@@ -3005,6 +3010,13 @@ def main(argv: list[str] | None = None) -> int:
             p.add_argument("-d", "--dir", help="Workspace directory")
             parsed = p.parse_args(rest)
             return _run_agent(_resolve_workspace(parsed.dir), parsed.agent_cmd or "list", getattr(parsed, "name", None))
+
+        if sub == "update":
+            from rbit.updater import perform_update_sync
+
+            ok, msg = perform_update_sync()
+            Console().print(msg)
+            return 0 if ok else 1
 
         if sub == "backup":
             p = argparse.ArgumentParser(prog="rbit backup", description="Archive the .rbit state directory")

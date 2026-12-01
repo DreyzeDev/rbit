@@ -133,6 +133,11 @@ class ChatMessage:
     model: str = ""
     timestamp: str = field(default_factory=now_iso)
     tokens: int = 0
+    input_tokens: int = 0
+    output_tokens: int = 0
+    cached_tokens: int = 0
+    cost_usd: float = 0.0
+    cost_priced: bool = False
     duration_s: float = 0.0
     interrupted: bool = False
     attachments: list[str] = field(default_factory=list)
@@ -157,6 +162,11 @@ class ChatMessage:
             model=data.get("model", ""),
             timestamp=data.get("timestamp", now_iso()),
             tokens=_as_int(data.get("tokens")),
+            input_tokens=_as_int(data.get("input_tokens")),
+            output_tokens=_as_int(data.get("output_tokens")),
+            cached_tokens=_as_int(data.get("cached_tokens")),
+            cost_usd=_as_float(data.get("cost_usd")),
+            cost_priced=bool(data.get("cost_priced", False)),
             duration_s=_as_float(data.get("duration_s")),
             interrupted=bool(data.get("interrupted", False)),
             attachments=list(data.get("attachments") or []),
@@ -233,6 +243,7 @@ class Session:
     modified_files: dict[str, FileChangeStat] = field(default_factory=dict)
     finished: bool = True
     archived: bool = False
+    last_context_tokens: int = 0
 
     @property
     def total_tokens(self) -> int:
@@ -248,6 +259,21 @@ class Session:
                 )
         return total
 
+    @property
+    def active_context_tokens(self) -> int:
+        """Best-known current context window occupancy (never cumulative across turns)."""
+        if self.last_context_tokens > 0:
+            return self.last_context_tokens
+        return sum(
+            count_tokens(m.content) + sum(count_tokens(tc.output) for tc in m.tool_calls)
+            for m in self.messages
+        )
+
+    @property
+    def total_cost_usd(self) -> float:
+        """Exact accumulated API spend in USD across all messages in this session."""
+        return round(sum(max(0.0, float(m.cost_usd or 0.0)) for m in self.messages), 6)
+
     def to_dict(self) -> dict[str, Any]:
         return {
             "schema_version": SESSION_SCHEMA_VERSION,
@@ -259,6 +285,7 @@ class Session:
             "modified_files": {k: v.to_dict() for k, v in self.modified_files.items()},
             "finished": self.finished,
             "archived": self.archived,
+            "last_context_tokens": self.last_context_tokens,
         }
 
     @classmethod
@@ -276,6 +303,7 @@ class Session:
             },
             finished=data.get("finished", True),
             archived=bool(data.get("archived", False)),
+            last_context_tokens=_as_int(data.get("last_context_tokens")),
         )
 
 
@@ -286,6 +314,9 @@ class ModelInfo:
     provider: str
     context_window: int = 200_000
     cost_per_1k: float = 0.003
+    input_cost_per_1k: float = 0.0
+    output_cost_per_1k: float = 0.0
+    cached_input_cost_per_1k: float = 0.0
     is_local_smart: bool = False
     #: False when the price is unknown, so no cost may be invented for the model.
     priced: bool = True
@@ -297,6 +328,9 @@ class ModelInfo:
             "provider": self.provider,
             "context_window": self.context_window,
             "cost_per_1k": self.cost_per_1k,
+            "input_cost_per_1k": self.input_cost_per_1k,
+            "output_cost_per_1k": self.output_cost_per_1k,
+            "cached_input_cost_per_1k": self.cached_input_cost_per_1k,
             "priced": self.priced,
         }
 
@@ -304,6 +338,11 @@ class ModelInfo:
     def from_dict(cls, data: dict[str, Any]) -> "ModelInfo":
         provider = str(data.get("provider") or "Custom")
         cost = _as_float(data.get("cost_per_1k"))
+        in_cost = _as_float(data.get("input_cost_per_1k"))
+        out_cost = _as_float(data.get("output_cost_per_1k"))
+        cached_cost = _as_float(data.get("cached_input_cost_per_1k"))
+        if not cost and (in_cost or out_cost):
+            cost = round((in_cost + out_cost) / 2, 6)
         # A model with no price is unpriced (no cost may be invented, strict budgets refuse it) unless it is
         # local (Ollama) or the entry says `"priced": true` — a deliberately free model.
         priced = _as_bool(data["priced"]) if "priced" in data else infer_priced(cost, provider)
@@ -313,6 +352,9 @@ class ModelInfo:
             provider=provider,
             context_window=_as_int(data.get("context_window")) or 200_000,
             cost_per_1k=cost,
+            input_cost_per_1k=in_cost,
+            output_cost_per_1k=out_cost,
+            cached_input_cost_per_1k=cached_cost,
             priced=priced,
         )
 
@@ -364,27 +406,43 @@ AVAILABLE_MODELS: list[ModelInfo] = [
 ]
 
 
+def _infer_context_window(model_id: str) -> int:
+    lowered = (model_id or "").lower()
+    if any(k in lowered for k in ("gemini-2.", "gemini-3", "gemini-4", "gpt-4.1", "grok-4")):
+        return 1_000_000
+    if any(k in lowered for k in ("claude-", "sonnet", "opus", "haiku", "o1", "o3", "o4")):
+        return 200_000
+    if any(k in lowered for k in ("deepseek", "gpt-4o", "gpt-5", "mistral", "qwen")):
+        return 128_000
+    return 128_000
+
+
 def get_model_info(model_id: str, extra_models: list[ModelInfo] | None = None) -> ModelInfo:
-    for m in AVAILABLE_MODELS:
-        if m.id == model_id:
-            return m
     if extra_models:
+        # Provider-discovered metadata reflects the live provider's real context window and pricing.
         for m in extra_models:
             if m.id == model_id:
                 return m
-    if extra_models and "/" not in model_id:
-        # the request path strips the `ollama/` prefix: a stripped id still means the discovered local
-        # model (32k window, free), not an unknown "Custom" one with a 200k window and a price
-        for m in extra_models:
-            if m.id == f"ollama/{model_id}":
-                return m
+        if "/" not in model_id:
+            for m in extra_models:
+                if m.id == f"ollama/{model_id}":
+                    return m
+    for m in AVAILABLE_MODELS:
+        if m.id == model_id:
+            return m
     if model_id.startswith("ollama/"):
         clean = model_id.split("/", 1)[1]
         return ModelInfo(id=model_id, name=f"{clean} (Local)", provider="Ollama", context_window=32_768, cost_per_1k=0.0)
     # Unknown model: `priced=False` — the usage ledger must not book a made-up
     # price for it (the default cost_per_1k stays only as a conservative guard
     # estimate for per-turn spending caps).
-    return ModelInfo(id=model_id, name=model_id, provider="Custom", priced=False)
+    return ModelInfo(
+        id=model_id,
+        name=model_id,
+        provider="Custom",
+        context_window=_infer_context_window(model_id),
+        priced=False,
+    )
 
 def search_session(
     session: Session, query: str, limit: int = 100
