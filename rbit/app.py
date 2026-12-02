@@ -421,7 +421,7 @@ Screen {
     height: 1fr;
     background: $surface;
     border-left: solid #1c1c1c;
-    padding: 1 2;
+    padding: 1 1;
     overflow-y: auto;
     scrollbar-size: 0 0;
 }
@@ -1149,8 +1149,8 @@ class RbitApp(App[None]):
         except NoMatches:
             return
         # room: the home screen needs a tall terminal, the sidebar a tall one with the sidebar showing
-        home.display = on and self._is_home_state and self.size.height >= 34
-        side.display = on and (not self._is_home_state) and self.size.height >= 40 and self.query_one(SidebarPanel).display
+        home.display = on and self._is_home_state and self.size.height >= 28
+        side.display = on and (not self._is_home_state) and self.size.height >= 30 and self.query_one(SidebarPanel).display
         emotion = self._mascot_emotion()
         for view in (home, side):
             if view.display:
@@ -1685,6 +1685,39 @@ class RbitApp(App[None]):
         self.config_data["palette_recents"] = recents[:keep]
         self._save_config()
 
+    def _on_delete_model(self, model_id: str) -> bool:
+        removed = self.engine.remove_provider_model(model_id)
+        if not removed:
+            return False
+        models = self.engine.persistable_provider_models()
+        if models:
+            self.config_data["provider_models"] = models
+        else:
+            self.config_data.pop("provider_models", None)
+        if self.config_data.get("model") == model_id:
+            self.config_data["model"] = "rbit/smart-local"
+        self._save_config()
+        self._sync_ui()
+        return True
+
+    def _on_delete_provider(self, provider_name: str) -> int:
+        removed = self.engine.remove_provider(provider_name)
+        models = self.engine.persistable_provider_models()
+        if models:
+            self.config_data["provider_models"] = models
+        else:
+            self.config_data.pop("provider_models", None)
+            self.config_data.pop("api_key", None)
+            self.config_data.pop("api_base", None)
+        from .models import AVAILABLE_MODELS
+
+        known_ids = {m.id for m in AVAILABLE_MODELS} | {m.id for m in self.engine.extra_models}
+        if self.config_data.get("model") not in known_ids:
+            self.config_data["model"] = "rbit/smart-local"
+        self._save_config()
+        self._sync_ui()
+        return removed
+
     @work
     async def action_open_models(self) -> None:
         self.engine.add_provider_models(self.engine.load_cached_provider_models(self.config_data))
@@ -1694,6 +1727,8 @@ class RbitApp(App[None]):
                 self.config_data.get("model", "rbit/smart-local"),
                 extra_models=self.engine.extra_models,
                 accepts_model_refresh=True,
+                on_delete_model=self._on_delete_model,
+                on_delete_provider=self._on_delete_provider,
             )
         )
         if chosen:
@@ -1828,6 +1863,20 @@ class RbitApp(App[None]):
             )
         )
         if res is not None:
+            if not res["api_key"]:
+                self.config_data.pop("api_key", None)
+                self.config_data.pop("api_base", None)
+                self.config_data.pop("provider_models", None)
+                self.engine.clear_provider_models()
+                from .models import AVAILABLE_MODELS
+
+                if self.config_data.get("model") not in {m.id for m in AVAILABLE_MODELS}:
+                    self.config_data["model"] = "rbit/smart-local"
+                self._save_config()
+                self._sync_ui()
+                self.notify("Disconnected provider and cleared cached provider models", timeout=3.5)
+                self.query_one("#prompt-input", Input).focus()
+                return
             self.config_data["api_base"] = res["api_base"]
             self.config_data["api_key"] = res["api_key"]
             self._save_config()

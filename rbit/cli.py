@@ -2906,15 +2906,58 @@ def main(argv: list[str] | None = None) -> int:
             parsed = p.parse_args(rest)
             return _run_github(_resolve_workspace(parsed.dir), parsed.kind, parsed.number, parsed.json)
 
-        if sub == "models":
-            p = argparse.ArgumentParser(prog="rbit models", description="List available models")
+        if sub in ("model", "models"):
+            p = argparse.ArgumentParser(prog="rbit models", description="List or delete available/cached models and providers")
             p.add_argument("provider", nargs="?", help="Filter by provider prefix (e.g. glm, am)")
             p.add_argument("--verbose", action="store_true", help="Include cost and context metadata")
             p.add_argument("--refresh", action="store_true", help="Refresh the provider model cache")
+            p.add_argument("--remove", metavar="MODEL_ID", help="Remove a cached provider model by ID")
+            p.add_argument("--remove-provider", metavar="PROVIDER", help="Remove all cached models of a provider")
+            p.add_argument("--clear", action="store_true", help="Remove all cached provider models")
+            p.add_argument("--disconnect", action="store_true", help="With --clear, also remove api_key/api_base and reset model")
             p.add_argument("--json", action="store_true", help="Output JSON")
             p.add_argument("-d", "--dir", help="Workspace directory")
             parsed = p.parse_args(rest)
-            return _run_models(_resolve_workspace(parsed.dir), parsed.provider, parsed.verbose, parsed.refresh, parsed.json)
+            ws = _resolve_workspace(parsed.dir)
+            if parsed.remove or parsed.remove_provider or parsed.clear:
+                storage = StorageManager(ws)
+                cfg = storage.load_config()
+                cached = list(cfg.get("provider_models") or [])
+                console = Console()
+                if parsed.remove:
+                    new_cached = [m for m in cached if not (isinstance(m, dict) and m.get("id") == parsed.remove)]
+                    if len(new_cached) == len(cached):
+                        console.print(f"[yellow]Model not found:[/] {markup_escape(parsed.remove)}")
+                        return 1
+                    if new_cached:
+                        cfg["provider_models"] = new_cached
+                    else:
+                        cfg.pop("provider_models", None)
+                    if cfg.get("model") == parsed.remove:
+                        cfg["model"] = "rbit/smart-local"
+                    storage.save_config(cfg)
+                    console.print(f"[bold #7fd88f]OK[/] Removed model: {markup_escape(parsed.remove)}")
+                    return 0
+                if parsed.remove_provider:
+                    target = parsed.remove_provider.strip().lower()
+                    new_cached = [m for m in cached if not (isinstance(m, dict) and str(m.get("provider", "")).strip().lower() == target)]
+                    removed = len(cached) - len(new_cached)
+                    if new_cached:
+                        cfg["provider_models"] = new_cached
+                    else:
+                        cfg.pop("provider_models", None)
+                    storage.save_config(cfg)
+                    console.print(f"[bold #7fd88f]OK[/] Removed {removed} model(s) for provider: {markup_escape(parsed.remove_provider)}")
+                    return 0
+                cfg.pop("provider_models", None)
+                if parsed.disconnect:
+                    cfg.pop("api_key", None)
+                    cfg.pop("api_base", None)
+                    cfg["model"] = "rbit/smart-local"
+                storage.save_config(cfg)
+                console.print(f"[bold #7fd88f]OK[/] Cleared {len(cached)} cached provider model(s).")
+                return 0
+            return _run_models(ws, parsed.provider, parsed.verbose, parsed.refresh, parsed.json)
 
         if sub == "auth":
             p = argparse.ArgumentParser(prog="rbit auth", description="Manage provider credentials")

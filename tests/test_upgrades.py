@@ -119,3 +119,67 @@ async def test_exact_context_and_cost_on_run_turn_and_compact(tmp_path: Path) ->
     assert session.last_context_tokens == 1500
     assert session.active_context_tokens == 1500
     assert session.total_cost_usd == pytest.approx(0.012345, abs=1e-6)
+
+
+def test_agent_engine_remove_model_and_provider(tmp_path: Path) -> None:
+    session = Session()
+    executor = ToolExecutor(workspace=tmp_path, session=session, get_config=dict)
+    engine = AgentEngine(workspace=tmp_path, executor=executor, get_config=dict)
+    engine.add_provider_models(
+        [
+            ModelInfo(id="p1/m1", name="M1", provider="ProvA"),
+            ModelInfo(id="p1/m2", name="M2", provider="ProvA"),
+            ModelInfo(id="p2/m3", name="M3", provider="ProvB"),
+        ]
+    )
+    assert engine.remove_provider_model("p1/m1") is True
+    assert engine.remove_provider_model("missing") is False
+    assert [m.id for m in engine.extra_models] == ["p1/m2", "p2/m3"]
+    assert engine.remove_provider("prova") == 1
+    assert [m.id for m in engine.extra_models] == ["p2/m3"]
+    assert engine.clear_provider_models() == 1
+    assert engine.extra_models == []
+
+
+@pytest.mark.asyncio
+async def test_model_selector_modal_delete_model_and_provider() -> None:
+    from textual.app import App, ComposeResult
+    from textual.widgets import OptionList
+    from rbit.modals import ModelSelectorModal
+
+    deleted_models: list[str] = []
+    deleted_providers: list[str] = []
+    extra = [
+        ModelInfo(id="custom/a", name="Custom A", provider="MyProv"),
+        ModelInfo(id="custom/b", name="Custom B", provider="MyProv"),
+    ]
+
+    class _Host(App[None]):
+        def compose(self) -> ComposeResult:
+            return []
+
+    app = _Host()
+    async with app.run_test() as pilot:
+        modal = ModelSelectorModal(
+            "rbit/smart-local",
+            extra_models=extra,
+            on_delete_model=lambda mid: deleted_models.append(mid) or True,
+            on_delete_provider=lambda prov: deleted_providers.append(prov) or 1,
+        )
+        app.push_screen(modal)
+        await pilot.pause()
+
+        olist = modal.query_one("#model-list", OptionList)
+        idx = olist.get_option_index("custom/a")
+        olist.highlighted = idx
+        modal.action_delete_model()
+        await pilot.pause()
+        assert deleted_models == ["custom/a"]
+        assert all(m.id != "custom/a" for m in modal.all_models)
+
+        idx_b = olist.get_option_index("custom/b")
+        olist.highlighted = idx_b
+        modal.action_delete_provider()
+        await pilot.pause()
+        assert deleted_providers == ["MyProv"]
+        assert all(m.provider != "MyProv" for m in modal.all_models)

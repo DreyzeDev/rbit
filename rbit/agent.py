@@ -782,6 +782,25 @@ class AgentEngine:
     def persistable_provider_models(self) -> list[dict[str, Any]]:
         return [m.to_dict() for m in self.extra_models if m.provider != "Ollama Local"]
 
+    def remove_provider_model(self, model_id: str) -> bool:
+        """Removes a single discovered/provider model from `extra_models`."""
+        before = len(self.extra_models)
+        self.extra_models = [m for m in self.extra_models if m.id != model_id]
+        return len(self.extra_models) < before
+
+    def remove_provider(self, provider_name: str) -> int:
+        """Removes all models belonging to `provider_name` (case-insensitive)."""
+        target = (provider_name or "").strip().lower()
+        before = len(self.extra_models)
+        self.extra_models = [m for m in self.extra_models if (m.provider or "").strip().lower() != target]
+        return before - len(self.extra_models)
+
+    def clear_provider_models(self) -> int:
+        """Removes all non-local provider models."""
+        before = len(self.extra_models)
+        self.extra_models = [m for m in self.extra_models if m.provider == "Ollama Local"]
+        return before - len(self.extra_models)
+
     async def validate_api_key(self, api_base: str, api_key: str) -> tuple[bool, str]:
         """Checks a provider key with GET /models and returns a human-readable result."""
         ok, message, _ = await self.fetch_provider_models(api_base, api_key)

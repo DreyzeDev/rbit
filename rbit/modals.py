@@ -440,13 +440,20 @@ class CommandPaletteModal(ModalScreen[str | None]):
 
 
 class ModelSelectorModal(ModalScreen[str | None]):
-    BINDINGS = [Binding("escape", "cancel", "Close")]
+    BINDINGS = [
+        Binding("escape", "cancel", "Close"),
+        Binding("delete", "delete_model", "Delete model"),
+        Binding("ctrl+d", "delete_model", "Delete model"),
+        Binding("ctrl+x", "delete_provider", "Delete provider"),
+    ]
 
     def __init__(
         self,
         active_model: str,
         extra_models: list[ModelInfo] | None = None,
         accepts_model_refresh: bool = False,
+        on_delete_model: Any = None,
+        on_delete_provider: Any = None,
     ) -> None:
         super().__init__()
         self.active_model = active_model
@@ -454,6 +461,9 @@ class ModelSelectorModal(ModalScreen[str | None]):
         #: Opt-in only: the startup worker used to race with the user opening
         #: the picker, so the list changed under their cursor.
         self.accepts_model_refresh = accepts_model_refresh
+        self.on_delete_model = on_delete_model
+        self.on_delete_provider = on_delete_provider
+        self._builtin_ids = {m.id for m in AVAILABLE_MODELS}
         self.all_models: list[ModelInfo] = list(AVAILABLE_MODELS)
         existing_ids = {m.id for m in self.all_models}
         for em in extra_models or []:
@@ -498,6 +508,7 @@ class ModelSelectorModal(ModalScreen[str | None]):
             yield Static(_modal_header("Select model"), classes="oc-modal-header")
             yield Input(placeholder="Search models or enter custom provider/model...", id="model-search", classes="oc-modal-search")
             yield OptionList(id="model-list", classes="oc-modal-list")
+            yield Label("enter select · del/ctrl+d delete model · ctrl+x delete provider · esc close", classes="oc-modal-foot")
 
     def on_mount(self) -> None:
         self._populate("")
@@ -564,6 +575,43 @@ class ModelSelectorModal(ModalScreen[str | None]):
 
     def key_up(self) -> None:
         self.query_one("#model-list", OptionList).action_cursor_up()
+
+    def _highlighted_model(self) -> ModelInfo | None:
+        olist = self.query_one("#model-list", OptionList)
+        if olist.highlighted is None:
+            return None
+        opt = olist.get_option_at_index(olist.highlighted)
+        if not opt.id:
+            return None
+        return next((m for m in self.all_models if m.id == opt.id), None)
+
+    def action_delete_model(self) -> None:
+        m = self._highlighted_model()
+        if m is None:
+            return
+        if m.id in self._builtin_ids:
+            self.app.notify("Built-in models cannot be deleted", severity="warning", timeout=2.5)
+            return
+        removed = self.on_delete_model(m.id) if callable(self.on_delete_model) else True
+        if removed:
+            self.all_models = [x for x in self.all_models if x.id != m.id]
+            q = self.query_one("#model-search", Input).value
+            self._populate(q)
+            self.app.notify(f"Deleted model: {m.name}", timeout=2.5)
+
+    def action_delete_provider(self) -> None:
+        m = self._highlighted_model()
+        if m is None:
+            return
+        if m.id in self._builtin_ids and not any(x.provider == m.provider and x.id not in self._builtin_ids for x in self.all_models):
+            self.app.notify("Built-in provider cannot be deleted", severity="warning", timeout=2.5)
+            return
+        provider = m.provider
+        count = self.on_delete_provider(provider) if callable(self.on_delete_provider) else 0
+        self.all_models = [x for x in self.all_models if not (x.provider == provider and x.id not in self._builtin_ids)]
+        q = self.query_one("#model-search", Input).value
+        self._populate(q)
+        self.app.notify(f"Deleted provider `{provider}` ({count} models)", timeout=3.0)
 
     def action_cancel(self) -> None:
         self.dismiss(None)
