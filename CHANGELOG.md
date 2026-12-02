@@ -6,6 +6,16 @@ All notable changes to rbit are documented here. The format follows
 
 ## [Unreleased]
 
+## [1.7.4] - 2026-12-02
+
+### Added
+
+- **Model & Provider Deletion:** delete individual cached models (`Del` / `Ctrl+D`) or entire providers (`Ctrl+X`) in `F2` (`ModelSelectorModal`), clear cached models on `Reset to Local` in `/connect`, and manage via `rbit models --remove / --remove-provider / --clear`.
+
+### Fixed
+
+- **Mascot Rendering in Sidebar:** restored `#sidebar` horizontal padding (`padding: 1 1`) so 30-column half-block mascot frames never wrap, and lowered terminal height thresholds (`>= 30` sidebar, `>= 28` home) so Bit stays visible on standard terminal sizes.
+
 ## [1.7.3] - 2026-12-01
 
 ### Added
