@@ -29,17 +29,25 @@ final class AppState: ObservableObject {
     private var toastTask: Task<Void, Never>?
 
     init() {
-        let loaded = AppSettings.load()
-        self.settings = loaded
-        self.token = loaded.serverURL.isEmpty ? nil : KeychainStore.readToken()
+        var loaded = AppSettings.load()
         if loaded.serverURL.isEmpty {
-            KeychainStore.deleteToken()
-        }
-
-        if !loaded.serverURL.isEmpty {
-            Task { [weak self] in
-                await self?.bootstrap()
+            loaded.serverURL = CloudBetaDefaults.serverURL
+            if loaded.modelID.isEmpty {
+                loaded.modelID = CloudBetaDefaults.defaultModelID
             }
+            loaded.save()
+        }
+        self.settings = loaded
+        var savedToken = KeychainStore.readToken()
+        if (savedToken == nil || savedToken?.isEmpty == true),
+           loaded.serverURL == CloudBetaDefaults.serverURL {
+            savedToken = CloudBetaDefaults.token
+            KeychainStore.saveToken(CloudBetaDefaults.token)
+        }
+        self.token = savedToken
+
+        Task { [weak self] in
+            await self?.bootstrap()
         }
     }
 
@@ -56,10 +64,13 @@ final class AppState: ObservableObject {
     }
 
     var workspaceName: String {
+        if settings.serverURL == CloudBetaDefaults.serverURL {
+            return "rbit Cloud (Beta)"
+        }
         if let name = serverStatus?.workspace?.name, !name.isEmpty {
             return name
         }
-        return "rbit CLI"
+        return "rbit Cloud"
     }
 
     var serverVersion: String {
@@ -137,6 +148,18 @@ final class AppState: ObservableObject {
     }
 
     func bootstrap() async {
+        if settings.serverURL.isEmpty {
+            settings.serverURL = CloudBetaDefaults.serverURL
+            if settings.modelID.isEmpty {
+                settings.modelID = CloudBetaDefaults.defaultModelID
+            }
+            saveSettings()
+        }
+        if (token == nil || token?.isEmpty == true),
+           settings.serverURL == CloudBetaDefaults.serverURL {
+            token = CloudBetaDefaults.token
+            KeychainStore.saveToken(CloudBetaDefaults.token)
+        }
         guard let base = RbitClient.parseBaseURL(settings.serverURL) else {
             connection = .disconnected
             return
@@ -257,6 +280,19 @@ final class AppState: ObservableObject {
         }
     }
 
+    func connectToCloudBeta() {
+        Task { [weak self] in
+            guard let self else { return }
+            let error = await self.validateAndSave(
+                rawURL: CloudBetaDefaults.serverURL,
+                token: CloudBetaDefaults.token
+            )
+            if let error {
+                self.showToast(error, .error)
+            }
+        }
+    }
+
     func disconnect() {
         pollTask?.cancel()
         pollTask = nil
@@ -364,15 +400,6 @@ final class AppState: ObservableObject {
     func startTurn(prompt rawPrompt: String, sessionID: String?) -> Bool {
         let prompt = rawPrompt.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !prompt.isEmpty else { return false }
-        guard let client else {
-            selectedTab = .settings
-            showToast("Подключите rbit CLI в Настройках.", .info)
-            return false
-        }
-        guard connection.isOnline else {
-            showToast("Нет связи с ПК. Проверьте подключение в Настройках.", .info)
-            return false
-        }
         if activeTurn != nil || isStartingTurn {
             showToast("rbit уже работает. Дождитесь ответа или нажмите «Стоп».", .info)
             return false
@@ -383,6 +410,14 @@ final class AppState: ObservableObject {
 
         streamTask = Task { [weak self] in
             guard let self else { return }
+            if self.client == nil || !self.connection.isOnline {
+                await self.bootstrap()
+            }
+            guard let client = self.client, self.connection.isOnline else {
+                self.isStartingTurn = false
+                self.showToast("Облако запускается или недоступно. Попробуйте ещё раз.", .info)
+                return
+            }
             var targetSessionID = sessionID
             do {
                 if targetSessionID == nil {

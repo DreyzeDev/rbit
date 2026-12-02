@@ -58,7 +58,7 @@ struct AddServerView: View {
         HStack(alignment: .center) {
             VStack(alignment: .leading, spacing: 7) {
                 BrandMark(size: 26)
-                Text("Подключить ПК")
+                Text("Подключить сервер")
                     .font(RbitFont.ui(25, weight: .bold))
                     .foregroundStyle(Color.rbitText)
             }
@@ -70,7 +70,7 @@ struct AddServerView: View {
     }
 
     private var intro: some View {
-        Text("rbit на iPhone управляет rbit CLI на компьютере. Телефон и ПК должны быть в одной Wi-Fi сети.")
+        Text("По умолчанию rbit работает через облако. Здесь можно подключить свой сервер или ПК по адресу.")
             .font(RbitFont.ui(12))
             .foregroundStyle(Color.rbitDim)
             .fixedSize(horizontal: false, vertical: true)

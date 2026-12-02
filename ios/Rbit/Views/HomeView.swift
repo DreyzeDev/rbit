@@ -44,7 +44,7 @@ struct HomeView: View {
         VStack(alignment: .leading, spacing: 12) {
             HeroWordmark(size: 80)
 
-            Text("терминальный AI-агент на вашем ПК")
+            Text("облачный AI-агент · Beta")
                 .font(RbitFont.mono(12, weight: .medium))
                 .foregroundStyle(Color.rbitAccent)
 
@@ -58,7 +58,7 @@ struct HomeView: View {
                 )
                 .frame(width: 220, height: 1)
 
-            Text("Опишите задачу — rbit CLI выполнит её на компьютере и вернёт результат сюда.")
+            Text("Опишите задачу — облачный компьютер rbit выполнит её без подключения к ПК и вернёт результат сюда.")
                 .font(RbitFont.ui(13))
                 .foregroundStyle(Color.rbitDim)
                 .fixedSize(horizontal: false, vertical: true)
@@ -70,7 +70,7 @@ struct HomeView: View {
         ComposerView(
             text: $prompt,
             sessionID: nil,
-            placeholder: "Что сделать на компьютере?"
+            placeholder: "Что сделать в облаке?"
         ) {
             guard app.startTurn(prompt: prompt, sessionID: nil) else { return }
             prompt = ""

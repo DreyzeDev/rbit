@@ -25,9 +25,15 @@ enum AppTheme: String, Codable, CaseIterable, Identifiable, Hashable {
     }
 }
 
+enum CloudBetaDefaults {
+    static let serverURL = "https://husejnovsla--rbit-cloud-beta-web.us-east.modal.run"
+    static let token = "rbit_beta_KTHsNeyz3FnIIk0-rfxUKPWugr7bOM_e"
+    static let defaultModelID = "rbit-flash 5.3"
+}
+
 struct AppSettings: Codable, Equatable {
-    var serverURL: String = ""
-    var modelID: String = ""
+    var serverURL: String = CloudBetaDefaults.serverURL
+    var modelID: String = CloudBetaDefaults.defaultModelID
     var effort: String = "auto"
     var agent: String = "build"
     var displayName: String = "rbit user"
@@ -39,8 +45,14 @@ struct AppSettings: Codable, Equatable {
 
     static func load() -> AppSettings {
         guard let data = UserDefaults.standard.data(forKey: storageKey),
-              let value = try? JSONDecoder().decode(AppSettings.self, from: data) else {
+              var value = try? JSONDecoder().decode(AppSettings.self, from: data) else {
             return AppSettings()
+        }
+        if value.serverURL.isEmpty {
+            value.serverURL = CloudBetaDefaults.serverURL
+            if value.modelID.isEmpty {
+                value.modelID = CloudBetaDefaults.defaultModelID
+            }
         }
         return value
     }

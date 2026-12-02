@@ -51,7 +51,7 @@ struct SettingsView: View {
             Text("Имя и инициалы показываются на аватаре.")
         }
         .confirmationDialog(
-            "Отключить ПК?",
+            "Отключить сервер?",
             isPresented: $showDisconnect,
             titleVisibility: .visible
         ) {
@@ -60,7 +60,7 @@ struct SettingsView: View {
             }
             Button("Отмена", role: .cancel) {}
         } message: {
-            Text("Токен будет удалён с iPhone. Чаты останутся на компьютере.")
+            Text("Токен будет удалён с iPhone. Чаты сохранятся в облаке.")
         }
         .sheet(isPresented: $showModelPicker) {
             ModelPickerSheet().environmentObject(app)
@@ -132,8 +132,8 @@ struct SettingsView: View {
             if app.isConfigured {
                 SettingsSection {
                     settingsRow(
-                        icon: "desktopcomputer",
-                        title: "Компьютер",
+                        icon: "cloud",
+                        title: "Среда",
                         subtitle: app.serverStatus?.workspace?.path ?? app.settings.serverURL,
                         value: app.connection.isOnline ? "на связи" : "нет связи",
                         valueColor: statusColor
@@ -201,20 +201,27 @@ struct SettingsView: View {
                 SettingsSection {
                     VStack(alignment: .leading, spacing: 12) {
                         HStack(spacing: 9) {
-                            Image(systemName: "desktopcomputer")
+                            Image(systemName: "cloud")
                                 .foregroundStyle(Color.rbitAccent)
-                            Text("ПК не подключён")
+                            Text("Облако не подключено")
                                 .font(RbitFont.ui(14, weight: .semibold))
                                 .foregroundStyle(Color.rbitText)
                         }
-                        Text("Запустите `rbit mobile` на компьютере и добавьте адрес с токеном.")
+                        Text("Подключите встроенный облачный компьютер rbit Cloud (Beta) в один тап или укажите свой сервер.")
                             .font(RbitFont.ui(11))
                             .foregroundStyle(Color.rbitDim)
                             .fixedSize(horizontal: false, vertical: true)
-                        Button("Добавить ПК") {
-                            app.isAddServerPresented = true
+                        HStack(spacing: 8) {
+                            Button("rbit Cloud (Beta)") {
+                                app.connectToCloudBeta()
+                            }
+                            .buttonStyle(RbitGhostButtonStyle())
+
+                            Button("Свой сервер") {
+                                app.isAddServerPresented = true
+                            }
+                            .buttonStyle(RbitGhostButtonStyle())
                         }
-                        .buttonStyle(RbitGhostButtonStyle())
                     }
                     .padding(14)
                     .frame(maxWidth: .infinity, alignment: .leading)
@@ -299,26 +306,29 @@ struct SettingsView: View {
 
     private var serverSection: some View {
         VStack(alignment: .leading, spacing: 8) {
-            SectionLabel(text: "Сервер rbit")
+            SectionLabel(text: "Облако и свой сервер")
 
             VStack(alignment: .leading, spacing: 12) {
-                Text("Запуск на компьютере в папке проекта")
+                Text("По умолчанию используется rbit Cloud (Beta) на Modal. При желании можно переключиться на свой ПК.")
                     .font(RbitFont.ui(12, weight: .medium))
                     .foregroundStyle(Color.rbitText)
                 CommandBlock(command: "rbit mobile -d C:\\path\\to\\project")
                 HStack(spacing: 8) {
                     Button {
+                        app.connectToCloudBeta()
+                    } label: {
+                        Label("Cloud Beta", systemImage: "cloud")
+                    }
+                    .buttonStyle(RbitGhostButtonStyle())
+
+                    Button {
                         app.isAddServerPresented = true
                     } label: {
-                        Label("Подключить", systemImage: "qrcode.viewfinder")
+                        Label("Свой сервер", systemImage: "qrcode.viewfinder")
                     }
                     .buttonStyle(RbitGhostButtonStyle())
 
                     Spacer()
-
-                    Text("порт 8333")
-                        .font(RbitFont.mono(9))
-                        .foregroundStyle(Color.rbitFaint)
                 }
             }
             .rbitCard(padding: 14, radius: 18)
