@@ -111,13 +111,11 @@ def body(g: Grid, arms: str = "down", bob: int = 0, hello: bool = False) -> None
     elif arms == "type":  # both hands forward, low
         box(g, ox + 0, oy + 7, 3, 2, "D")
         box(g, ox + 13, oy + 7, 3, 2, "D")
-    if hello:  # right arm waves
-        for yy in range(5, 8):
-            for xx in (14, 15):
-                put(g, ox + xx, oy + yy, "O")
-        box(g, ox + 14, oy + 0, 2, 4, "D")
-        put(g, ox + 14, oy + 0, "O")
-        put(g, ox + 15, oy + 0, "L")
+    if hello:  # right arm waves cleanly (keep shoulder natural, raise hand up-right)
+        box(g, ox + 14, oy + 5, 2, 3, "O")  # blend away the lowered arm
+        box(g, ox + 14, oy + 1, 2, 4, "D")
+        put(g, ox + 14, oy + 1, "O")
+        put(g, ox + 15, oy + 1, "L")
         put(g, ox + 13, oy + 4, "D")
 
 
@@ -145,7 +143,7 @@ MOUTH = {
     "grin": {"K": rect(6, 8, 4, 1), "P": [(7, 9), (8, 9)]},
     "flat": {"K": rect(6, 8, 4, 1)},
     "frown": {"K": [(6, 9), (7, 8), (8, 8), (9, 9)]},
-    "wave": {"K": [(6, 8), (7, 9), (8, 8), (9, 9)]},
+    "wave": {"K": [(6, 8), (7, 8), (8, 9), (9, 9)]},
     "o": {"K": rect(7, 7, 2, 2)},
     "tiny": {"K": [(7, 8)]},
     "side": {"K": [(9, 8), (10, 8)]},
@@ -165,14 +163,12 @@ def merge(*parts: dict[str, list[tuple[int, int]]]) -> dict[str, list[tuple[int,
 # ---- accessories (canvas coordinates) ---------------------------------------------------------------
 
 def bubbles(g: Grid, n: int = 3, bob: int = 0) -> None:
-    """A thought bubble that grows: dot, small circle, then a cloud with "..." in it."""
-    if n >= 1:
-        put(g, OX + 15, OY + 5 + bob, "Q")
-    if n >= 2:
-        box(g, OX + 16, OY + 3 + bob, 2, 2, "Q")
-    if n >= 3:
-        sprite(g, OX + 17, OY - 3 + bob, [".XXXXXX.", "XXXXXXXX", "XXXXXXXX", ".XXXXXX."], "Q")
-        for dx in (2, 4, 6):
+    """A thought bubble with animated 1..3 dots."""
+    put(g, OX + 15, OY + 4 + bob, "Q")
+    box(g, OX + 16, OY + 2 + bob, 2, 2, "Q")
+    sprite(g, OX + 17, OY - 3 + bob, [".XXXXXX.", "XXXXXXXX", "XXXXXXXX", ".XXXXXX."], "Q")
+    for idx, dx in enumerate((2, 4, 6), 1):
+        if idx <= n:
             put(g, OX + 17 + dx - 1, OY - 3 + bob + 1, "M")
 
 
@@ -211,8 +207,8 @@ def sparkle(g: Grid, x: int, y: int, c: str = "Y") -> None:
 
 
 def sweat(g: Grid, bob: int = 0) -> None:
-    sprite(g, OX + 15, OY + 0 + bob, ["X", "X", "X"], "B")
-    put(g, OX + 15, OY + 0 + bob, "W")
+    sprite(g, OX + 17, OY + 0 + bob, [".X", "XX", "XX"], "B")
+    put(g, OX + 17, OY + 1 + bob, "W")
 
 
 def heart(g: Grid, x: int, y: int) -> None:
@@ -270,9 +266,12 @@ def render(emotion: str, frame: int = 0) -> Grid:
         bubbles(g, n=1 + frame % 3)
     elif e == "working":
         body(g, arms="type")
-        brow = {"D": [(3, 3), (4, 3), (5, 4), (10, 4), (11, 3), (12, 3)]}
-        shift = 1 if frame % 4 in (1, 2) else 0  # eyes dart left and right as he reads
-        eyes = {"K": rect(4 + shift, 5, 2, 2) + rect(10 + shift, 5, 2, 2)}
+        brow = {"D": [(3, 3), (4, 3), (5, 3), (10, 3), (11, 3), (12, 3)]}
+        shift = 1 if frame % 4 in (1, 2) else 0  # eyes dart slightly right as he reads
+        eyes = {
+            "K": rect(4 + shift, 5, 2, 2) + rect(10 + shift, 5, 2, 2),
+            "W": [(4 + shift, 5), (10 + shift, 5)],
+        }
         face(g, merge(eyes, brow, MOUTH["flat"]))
         terminal_panel(g, blink=frame % 2 == 0)
     elif e == "success":
@@ -287,15 +286,13 @@ def render(emotion: str, frame: int = 0) -> Grid:
     elif e == "error":
         body(g)
         xl = [(3, 4), (5, 4), (4, 5), (3, 6), (5, 6)]
-        xr = [(9, 4), (11, 4), (10, 5), (9, 6), (11, 6)]
+        xr = [(10, 4), (12, 4), (11, 5), (10, 6), (12, 6)]
         face(g, merge({"K": xl + xr}, MOUTH["wave"]))
-        sweat(g)
-        if frame % 2:
-            put(g, OX + 15, OY + 4, "B")
+        sweat(g, bob=frame % 2)
     elif e == "surprised":
         body(g, bob=-1 if frame % 2 else 0)
         b = -1 if frame % 2 else 0
-        face(g, merge({"K": rect(3, 3, 3, 3) + rect(9, 3, 3, 3), "W": [(3, 3), (9, 3)]}, MOUTH["o"], {"D": rect(3, 1, 3, 1) + rect(9, 1, 3, 1)}), b)
+        face(g, merge({"K": rect(3, 3, 3, 3) + rect(10, 3, 3, 3), "W": [(3, 3), (10, 3)]}, MOUTH["o"], {"D": rect(3, 1, 3, 1) + rect(10, 1, 3, 1)}), b)
         exclaim(g, b)
     elif e == "confused":
         body(g)
@@ -308,14 +305,14 @@ def render(emotion: str, frame: int = 0) -> Grid:
         body(g)
         brows = {"D": [(3, 4), (4, 3), (5, 3), (10, 3), (11, 3), (12, 4)]}
         face(g, merge({"K": rect(4, 5, 2, 3) + rect(10, 5, 2, 3)}, MOUTH["frown"], brows))
-        for y in range(8, 10 + (frame % 2)):
-            put(g, OX + 4, OY + y, "B")
-        put(g, OX + 4, OY + 8, "W")
+        for y in range(7, 9 + (frame % 2)):
+            put(g, OX + 3, OY + y, "B")
+        put(g, OX + 3, OY + 7, "W")
     elif e == "sleepy":
         body(g, bob=1 if frame % 4 >= 2 else 0)
         b = 1 if frame % 4 >= 2 else 0
-        face(g, merge({"K": rect(3, 6, 3, 1) + rect(9, 6, 3, 1)}, MOUTH["tiny"]), b)
-        zzz(g, b, step=1 + (frame % 3 >= 1))
+        face(g, merge({"K": rect(3, 6, 3, 1) + rect(10, 6, 3, 1)}, MOUTH["tiny"]), b)
+        zzz(g, b, step=2)
     else:
         raise ValueError(emotion)
     return g
