@@ -575,16 +575,8 @@ private struct WorkspaceImageCard: View {
                 .fullScreenCover(isPresented: $isExpanded) {
                     ZStack(alignment: .topTrailing) {
                         Color.black.ignoresSafeArea()
-                        ScrollView([.horizontal, .vertical]) {
-                            Image(uiImage: image)
-                                .resizable()
-                                .scaledToFit()
-                                .frame(
-                                    minWidth: UIScreen.main.bounds.width,
-                                    minHeight: UIScreen.main.bounds.height
-                                )
-                        }
-                        .scrollIndicators(.hidden)
+                        ZoomableImageView(image: image)
+                            .ignoresSafeArea()
                         Button {
                             isExpanded = false
                         } label: {
@@ -613,6 +605,69 @@ private struct WorkspaceImageCard: View {
         }
         .task(id: path) {
             image = await app.loadWorkspaceImage(path: path)
+        }
+    }
+}
+
+private struct ZoomableImageView: UIViewRepresentable {
+    let image: UIImage
+
+    func makeCoordinator() -> Coordinator {
+        Coordinator()
+    }
+
+    func makeUIView(context: Context) -> UIScrollView {
+        let scrollView = UIScrollView()
+        scrollView.delegate = context.coordinator
+        scrollView.minimumZoomScale = 1.0
+        scrollView.maximumZoomScale = 4.0
+        scrollView.bouncesZoom = true
+        scrollView.showsHorizontalScrollIndicator = false
+        scrollView.showsVerticalScrollIndicator = false
+        scrollView.backgroundColor = .clear
+
+        let imageView = UIImageView(image: image)
+        imageView.contentMode = .scaleAspectFit
+        imageView.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        imageView.frame = scrollView.bounds
+        scrollView.addSubview(imageView)
+        context.coordinator.imageView = imageView
+
+        let doubleTap = UITapGestureRecognizer(target: context.coordinator, action: #selector(Coordinator.handleDoubleTap(_:)))
+        doubleTap.numberOfTapsRequired = 2
+        scrollView.addGestureRecognizer(doubleTap)
+        context.coordinator.scrollView = scrollView
+
+        return scrollView
+    }
+
+    func updateUIView(_ scrollView: UIScrollView, context: Context) {
+        context.coordinator.imageView?.image = image
+        if scrollView.zoomScale == 1.0 {
+            context.coordinator.imageView?.frame = scrollView.bounds
+        }
+    }
+
+    final class Coordinator: NSObject, UIScrollViewDelegate {
+        weak var imageView: UIImageView?
+        weak var scrollView: UIScrollView?
+
+        func viewForZooming(in scrollView: UIScrollView) -> UIView? {
+            imageView
+        }
+
+        @objc func handleDoubleTap(_ recognizer: UITapGestureRecognizer) {
+            guard let scrollView else { return }
+            if scrollView.zoomScale > 1.05 {
+                scrollView.setZoomScale(1.0, animated: true)
+            } else {
+                let point = recognizer.location(in: imageView)
+                let size = scrollView.bounds.size
+                let w = size.width / 2.2
+                let h = size.height / 2.2
+                let rect = CGRect(x: point.x - w / 2, y: point.y - h / 2, width: w, height: h)
+                scrollView.zoom(to: rect, animated: true)
+            }
         }
     }
 }
@@ -707,17 +762,10 @@ private struct StreamingTurnView: View {
             }
 
             if !turn.assistantText.isEmpty {
-                MarkdownView(text: turn.assistantText)
+                StreamingReplyBubble(text: turn.assistantText)
             } else if turn.error == nil && turn.tools.isEmpty && turn.reasoningText.isEmpty {
-                HStack(spacing: 7) {
-                    ProgressView()
-                        .tint(Color.rbitAccent)
-                        .scaleEffect(0.65)
-                    Text(turn.statusText.isEmpty ? "rbit думает…" : turn.statusText)
-                        .font(RbitFont.mono(9))
-                        .foregroundStyle(Color.rbitDim)
-                }
-                .padding(.vertical, 3)
+                ThinkingPillView(label: turn.statusText.isEmpty ? "Думает" : turn.statusText)
+                    .transition(.opacity.combined(with: .scale(scale: 0.94, anchor: .topLeading)))
             }
 
             if let error = turn.error {
@@ -748,6 +796,150 @@ private struct StreamingTurnView: View {
                     .foregroundStyle(Color.rbitDim)
             }
         }
+        .animation(.spring(response: 0.34, dampingFraction: 0.86), value: turn.assistantText.isEmpty)
+    }
+}
+
+private struct ThinkingPillView: View {
+    let label: String
+    @State private var phase: CGFloat = -1
+
+    var body: some View {
+        Text(label)
+            .font(RbitFont.ui(15, weight: .medium))
+            .foregroundStyle(Color.rbitDim)
+            .overlay {
+                GeometryReader { geo in
+                    LinearGradient(
+                        colors: [.clear, Color.rbitText.opacity(0.85), .clear],
+                        startPoint: .leading,
+                        endPoint: .trailing
+                    )
+                    .frame(width: geo.size.width * 0.55)
+                    .offset(x: phase * geo.size.width)
+                    .mask(
+                        Text(label)
+                            .font(RbitFont.ui(15, weight: .medium))
+                    )
+                }
+            }
+            .padding(.horizontal, 14)
+            .padding(.vertical, 9)
+            .background(
+                RoundedRectangle(cornerRadius: 20, style: .continuous)
+                    .fill(Color.rbitSurface)
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 20, style: .continuous)
+                    .strokeBorder(Color.rbitBorder, lineWidth: 1)
+            )
+            .onAppear {
+                withAnimation(.linear(duration: 1.35).repeatForever(autoreverses: false)) {
+                    phase = 1.2
+                }
+            }
+    }
+}
+
+private struct StreamingReplyBubble: View {
+    let text: String
+
+    private var hasRichMarkdown: Bool {
+        text.contains("```") || text.contains("\n#") || text.contains("\n- ") || text.contains("\n* ")
+    }
+
+    private var words: [String] {
+        text.split(omittingEmptySubsequences: false, whereSeparator: { $0 == " " || $0 == "\n" })
+            .map(String.init)
+            .filter { !$0.isEmpty }
+    }
+
+    var body: some View {
+        Group {
+            if hasRichMarkdown || words.count > 260 {
+                MarkdownView(text: text)
+            } else {
+                WordFlowLayout(spacing: 4, lineSpacing: 3) {
+                    ForEach(Array(words.enumerated()), id: \.offset) { _, word in
+                        StreamingWordView(word: word)
+                    }
+                }
+                .padding(.horizontal, 14)
+                .padding(.vertical, 10)
+                .background(
+                    RoundedRectangle(cornerRadius: 20, style: .continuous)
+                        .fill(Color.rbitSurface)
+                )
+                .overlay(
+                    RoundedRectangle(cornerRadius: 20, style: .continuous)
+                        .strokeBorder(Color.rbitBorder, lineWidth: 1)
+                )
+                .animation(.spring(response: 0.34, dampingFraction: 0.85), value: words.count)
+            }
+        }
+    }
+}
+
+private struct StreamingWordView: View {
+    let word: String
+    @State private var appeared = false
+
+    var body: some View {
+        Text(word)
+            .font(RbitFont.ui(15))
+            .foregroundStyle(Color.rbitText)
+            .opacity(appeared ? 1 : 0)
+            .offset(y: appeared ? 0 : 6)
+            .blur(radius: appeared ? 0 : 3.5)
+            .onAppear {
+                withAnimation(.spring(response: 0.32, dampingFraction: 0.85)) {
+                    appeared = true
+                }
+            }
+    }
+}
+
+private struct WordFlowLayout: Layout {
+    var spacing: CGFloat = 4
+    var lineSpacing: CGFloat = 3
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        let maxWidth = proposal.width ?? .infinity
+        var x: CGFloat = 0
+        var y: CGFloat = 0
+        var rowHeight: CGFloat = 0
+
+        for subview in subviews {
+            let size = subview.sizeThatFits(.unspecified)
+            if x > 0 && x + size.width > maxWidth {
+                x = 0
+                y += rowHeight + lineSpacing
+                rowHeight = 0
+            }
+            x += size.width + spacing
+            rowHeight = max(rowHeight, size.height)
+        }
+        return CGSize(width: maxWidth.isFinite ? maxWidth : x, height: y + rowHeight)
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        var x = bounds.minX
+        var y = bounds.minY
+        var rowHeight: CGFloat = 0
+
+        for subview in subviews {
+            let size = subview.sizeThatFits(.unspecified)
+            if x > bounds.minX && x + size.width > bounds.maxX {
+                x = bounds.minX
+                y += rowHeight + lineSpacing
+                rowHeight = 0
+            }
+            subview.place(at: CGPoint(x: x, y: y), proposal: ProposedViewSize(size))
+            x += size.width + spacing
+            rowHeight = max(rowHeight, size.height)
+        }
+    }
+}
         .frame(maxWidth: .infinity, alignment: .leading)
     }
 }
