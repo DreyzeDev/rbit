@@ -125,6 +125,29 @@ struct RbitClient {
         return try await post("/v1/sessions/\(encoded(id))/abort", data: data)
     }
 
+    func fetchRawFile(path: String) async throws -> Data {
+        var components = URLComponents(string: baseURL.absoluteString + "/v1/fs")
+        components?.queryItems = [
+            URLQueryItem(name: "raw", value: "1"),
+            URLQueryItem(name: "path", value: path),
+        ]
+        guard let url = components?.url else {
+            throw RbitClientError.invalidURL
+        }
+        var request = URLRequest(url: url)
+        request.httpMethod = "GET"
+        request.setValue("rbit-ios/1.0", forHTTPHeaderField: "User-Agent")
+        if let token, !token.isEmpty {
+            request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+            request.setValue(token, forHTTPHeaderField: "X-RBit-Token")
+        }
+        let (data, response) = try await session.data(for: request)
+        guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
+            throw RbitClientError.transport("Не удалось загрузить изображение.")
+        }
+        return data
+    }
+
     func approve(id: String, approved: Bool, always: Bool) async throws -> ApiAck {
         let data = try JSONEncoder().encode(
             ApprovalRequest(id: id, approved: approved, always: always)

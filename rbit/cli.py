@@ -5637,12 +5637,29 @@ def _run_serve(
                         ]
                         self._send_json({"path": str(target.relative_to(root)), "entries": entries})
                     elif target.is_file():
-                        self._send_json(
-                            {
-                                "path": str(target.relative_to(root)),
-                                "content": target.read_text(encoding="utf-8", errors="replace")[:200_000],
-                            }
-                        )
+                        raw_mode = (query.get("raw") or ["0"])[0] == "1"
+                        mime_map = {
+                            ".png": "image/png",
+                            ".jpg": "image/jpeg",
+                            ".jpeg": "image/jpeg",
+                            ".webp": "image/webp",
+                            ".gif": "image/gif",
+                        }
+                        if raw_mode and target.suffix.lower() in mime_map:
+                            blob = target.read_bytes()
+                            self.send_response(200)
+                            self._cors()
+                            self.send_header("Content-Type", mime_map[target.suffix.lower()])
+                            self.send_header("Content-Length", str(len(blob)))
+                            self.end_headers()
+                            self.wfile.write(blob)
+                        else:
+                            self._send_json(
+                                {
+                                    "path": str(target.relative_to(root)),
+                                    "content": target.read_text(encoding="utf-8", errors="replace")[:200_000],
+                                }
+                            )
                     else:
                         self._send_json({"error": "not found"}, 404)
             elif self.path == "/v1/usage":

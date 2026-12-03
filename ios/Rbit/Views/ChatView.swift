@@ -500,8 +500,104 @@ private struct AssistantMessageRow: View {
             if !message.content.isEmpty {
                 MarkdownView(text: message.content)
             }
+
+            let imagePaths = Self.extractImagePaths(from: message.content, attachments: message.attachments)
+            if !imagePaths.isEmpty {
+                VStack(alignment: .leading, spacing: 10) {
+                    ForEach(imagePaths, id: \.self) { path in
+                        WorkspaceImageCard(path: path)
+                    }
+                }
+                .padding(.top, 4)
+            }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private static func extractImagePaths(from text: String, attachments: [String]?) -> [String] {
+        var found: [String] = []
+        let imageExts = [".png", ".jpg", ".jpeg", ".webp", ".gif"]
+        if let regex = try? NSRegularExpression(pattern: "!\\[[^\\]]*\\]\\(([^)\\s]+)\\)") {
+            let range = NSRange(text.startIndex..<text.endIndex, in: text)
+            for match in regex.matches(in: text, range: range) {
+                if let r = Range(match.range(at: 1), in: text) {
+                    let candidate = String(text[r])
+                    if imageExts.contains(where: { candidate.lowercased().hasSuffix($0) }),
+                       !found.contains(candidate) {
+                        found.append(candidate)
+                    }
+                }
+            }
+        }
+        for att in attachments ?? [] {
+            if imageExts.contains(where: { att.lowercased().hasSuffix($0) }),
+               !found.contains(att) {
+                found.append(att)
+            }
+        }
+        return found
+    }
+}
+
+private struct WorkspaceImageCard: View {
+    @EnvironmentObject private var app: AppState
+    let path: String
+    @State private var image: UIImage?
+    @State private var isExpanded = false
+
+    var body: some View {
+        Group {
+            if let image {
+                Button {
+                    isExpanded = true
+                } label: {
+                    Image(uiImage: image)
+                        .resizable()
+                        .scaledToFit()
+                        .frame(maxWidth: .infinity, maxHeight: 320)
+                        .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                                .strokeBorder(Color.rbitBorder, lineWidth: 1)
+                        )
+                }
+                .buttonStyle(.plain)
+                .fullScreenCover(isPresented: $isExpanded) {
+                    ZStack(alignment: .topTrailing) {
+                        Color.black.ignoresSafeArea()
+                        Image(uiImage: image)
+                            .resizable()
+                            .scaledToFit()
+                            .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        Button {
+                            isExpanded = false
+                        } label: {
+                            Image(systemName: "xmark.circle.fill")
+                                .font(.system(size: 30))
+                                .foregroundStyle(.white.opacity(0.85))
+                                .padding(20)
+                        }
+                    }
+                }
+            } else {
+                HStack(spacing: 8) {
+                    ProgressView()
+                        .scaleEffect(0.75)
+                    Text(path)
+                        .font(RbitFont.mono(10))
+                        .foregroundStyle(Color.rbitDim)
+                        .lineLimit(1)
+                }
+                .padding(10)
+                .background(
+                    RoundedRectangle(cornerRadius: 12, style: .continuous)
+                        .fill(Color.rbitCodeBackground)
+                )
+            }
+        }
+        .task(id: path) {
+            image = await app.loadWorkspaceImage(path: path)
+        }
     }
 }
 

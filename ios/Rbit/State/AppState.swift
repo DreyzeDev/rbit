@@ -1,5 +1,6 @@
 import Foundation
 import SwiftUI
+import UIKit
 
 @MainActor
 final class AppState: ObservableObject {
@@ -27,6 +28,7 @@ final class AppState: ObservableObject {
     private var streamTask: Task<Void, Never>?
     private var pollTask: Task<Void, Never>?
     private var toastTask: Task<Void, Never>?
+    private var imageCache: [String: UIImage] = [:]
 
     init() {
         var loaded = AppSettings.load()
@@ -138,6 +140,19 @@ final class AppState: ObservableObject {
     func turn(for sessionID: String) -> ActiveTurn? {
         guard let activeTurn, activeTurn.sessionID == sessionID else { return nil }
         return activeTurn
+    }
+
+    func loadWorkspaceImage(path: String) async -> UIImage? {
+        if let cached = imageCache[path] {
+            return cached
+        }
+        guard let client else { return nil }
+        guard let data = try? await client.fetchRawFile(path: path),
+              let image = UIImage(data: data) else {
+            return nil
+        }
+        imageCache[path] = image
+        return image
     }
 
     func displayTitle(for id: String, fallback: String) -> String {
