@@ -797,6 +797,7 @@ private struct StreamingTurnView: View {
             }
         }
         .animation(.spring(response: 0.34, dampingFraction: 0.86), value: turn.assistantText.isEmpty)
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 }
 
@@ -938,9 +939,6 @@ private struct WordFlowLayout: Layout {
             x += size.width + spacing
             rowHeight = max(rowHeight, size.height)
         }
-    }
-}
-        .frame(maxWidth: .infinity, alignment: .leading)
     }
 }
 
