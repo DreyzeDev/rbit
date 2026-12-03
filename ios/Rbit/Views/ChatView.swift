@@ -12,6 +12,7 @@ struct ChatView: View {
     @State private var showRename = false
     @State private var showDelete = false
     @State private var followStream = true
+    @State private var lastScrollAt = Date.distantPast
 
     private let bottomID = "chat-bottom"
 
@@ -193,7 +194,7 @@ struct ChatView: View {
     private var messagesArea: some View {
         ScrollViewReader { proxy in
             ScrollView {
-                LazyVStack(alignment: .leading, spacing: 16) {
+                VStack(alignment: .leading, spacing: 16) {
                     if app.isLoadingSession && messages.isEmpty && active == nil {
                         loadingView
                     } else if messages.isEmpty && active == nil {
@@ -227,16 +228,16 @@ struct ChatView: View {
                 }
             }
             .onChange(of: messages.count) { _, _ in
-                scrollToBottom(proxy)
+                scrollToBottom(proxy, animated: true, force: true)
             }
             .onChange(of: active?.assistantText) { _, _ in
-                scrollToBottom(proxy)
+                scrollToBottom(proxy, animated: false, force: false)
             }
             .onChange(of: active?.statusText) { _, _ in
-                scrollToBottom(proxy)
+                scrollToBottom(proxy, animated: false, force: false)
             }
             .onChange(of: active?.tools.count) { _, _ in
-                scrollToBottom(proxy)
+                scrollToBottom(proxy, animated: true, force: true)
             }
             .overlay(alignment: .bottomTrailing) {
                 if !followStream {
@@ -423,9 +424,18 @@ struct ChatView: View {
         }
     }
 
-    private func scrollToBottom(_ proxy: ScrollViewProxy) {
+    private func scrollToBottom(_ proxy: ScrollViewProxy, animated: Bool = false, force: Bool = false) {
         guard followStream else { return }
-        withAnimation(.easeOut(duration: 0.16)) {
+        let now = Date()
+        if !force, now.timeIntervalSince(lastScrollAt) < 0.18 {
+            return
+        }
+        lastScrollAt = now
+        if animated {
+            withAnimation(.easeOut(duration: 0.18)) {
+                proxy.scrollTo(bottomID, anchor: .bottom)
+            }
+        } else {
             proxy.scrollTo(bottomID, anchor: .bottom)
         }
     }
@@ -565,10 +575,16 @@ private struct WorkspaceImageCard: View {
                 .fullScreenCover(isPresented: $isExpanded) {
                     ZStack(alignment: .topTrailing) {
                         Color.black.ignoresSafeArea()
-                        Image(uiImage: image)
-                            .resizable()
-                            .scaledToFit()
-                            .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        ScrollView([.horizontal, .vertical]) {
+                            Image(uiImage: image)
+                                .resizable()
+                                .scaledToFit()
+                                .frame(
+                                    minWidth: UIScreen.main.bounds.width,
+                                    minHeight: UIScreen.main.bounds.height
+                                )
+                        }
+                        .scrollIndicators(.hidden)
                         Button {
                             isExpanded = false
                         } label: {

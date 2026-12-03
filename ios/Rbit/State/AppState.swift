@@ -40,16 +40,13 @@ final class AppState: ObservableObject {
             loaded.save()
         }
         self.settings = loaded
-        var savedToken = KeychainStore.readToken()
-        if (savedToken == nil || savedToken?.isEmpty == true),
-           loaded.serverURL == CloudBetaDefaults.serverURL {
-            savedToken = CloudBetaDefaults.token
-            KeychainStore.saveToken(CloudBetaDefaults.token)
-        }
-        self.token = savedToken
+        let savedToken = KeychainStore.readToken()?.trimmingCharacters(in: .whitespacesAndNewlines)
+        self.token = (savedToken?.isEmpty == false) ? savedToken : nil
 
-        Task { [weak self] in
-            await self?.bootstrap()
+        if self.token != nil {
+            Task { [weak self] in
+                await self?.bootstrap()
+            }
         }
     }
 
@@ -170,17 +167,16 @@ final class AppState: ObservableObject {
             }
             saveSettings()
         }
-        if (token == nil || token?.isEmpty == true),
-           settings.serverURL == CloudBetaDefaults.serverURL {
-            token = CloudBetaDefaults.token
-            KeychainStore.saveToken(CloudBetaDefaults.token)
+        guard let token, !token.isEmpty else {
+            connection = .disconnected
+            return
         }
         guard let base = RbitClient.parseBaseURL(settings.serverURL) else {
             connection = .disconnected
             return
         }
         connection = .connecting
-        let candidate = RbitClient(baseURL: base, token: token)
+        let candidate = RbitClient(baseURL: base, token: token, userID: settings.userID)
         client = candidate
 
         do {
@@ -206,7 +202,8 @@ final class AppState: ObservableObject {
         let cleanToken = effectiveToken.trimmingCharacters(in: .whitespacesAndNewlines)
         let candidate = RbitClient(
             baseURL: base,
-            token: cleanToken.isEmpty ? nil : cleanToken
+            token: cleanToken.isEmpty ? nil : cleanToken,
+            userID: settings.userID
         )
 
         do {
@@ -295,17 +292,16 @@ final class AppState: ObservableObject {
         }
     }
 
-    func connectToCloudBeta() {
-        Task { [weak self] in
-            guard let self else { return }
-            let error = await self.validateAndSave(
-                rawURL: CloudBetaDefaults.serverURL,
-                token: CloudBetaDefaults.token
-            )
-            if let error {
-                self.showToast(error, .error)
-            }
+    func saveApiKey(_ rawKey: String) async -> String? {
+        let trimmed = rawKey.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else {
+            return "Вставьте API-ключ rbit."
         }
+        return await validateAndSave(rawURL: CloudBetaDefaults.serverURL, token: trimmed)
+    }
+
+    func connectToCloudBeta() {
+        isAddServerPresented = true
     }
 
     func disconnect() {
@@ -415,6 +411,10 @@ final class AppState: ObservableObject {
     func startTurn(prompt rawPrompt: String, sessionID: String?) -> Bool {
         let prompt = rawPrompt.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !prompt.isEmpty else { return false }
+        guard hasToken else {
+            isAddServerPresented = true
+            return false
+        }
         if activeTurn != nil || isStartingTurn {
             showToast("rbit уже работает. Дождитесь ответа или нажмите «Стоп».", .info)
             return false

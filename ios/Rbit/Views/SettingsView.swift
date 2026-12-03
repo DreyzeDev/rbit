@@ -31,7 +31,6 @@ struct SettingsView: View {
                     connectionSection
                     defaultsSection
                     appearanceSection
-                    serverSection
                     aboutSection
                     footer
                 }
@@ -129,40 +128,22 @@ struct SettingsView: View {
         VStack(alignment: .leading, spacing: 8) {
             SectionLabel(text: "Подключение")
 
-            if app.isConfigured {
+            if app.hasToken {
                 SettingsSection {
                     settingsRow(
                         icon: "cloud",
-                        title: "Среда",
-                        subtitle: app.serverStatus?.workspace?.path ?? app.settings.serverURL,
-                        value: app.connection.isOnline ? "на связи" : "нет связи",
+                        title: "Личный облачный комп",
+                        subtitle: app.workspaceName,
+                        value: app.connection.isOnline ? "на связи" : app.connection.label,
                         valueColor: statusColor
                     )
                     RbitDivider().padding(.leading, 52)
                     settingsRow(
-                        icon: "number",
-                        title: "Сервер",
-                        subtitle: app.settings.serverURL,
-                        value: "v\(app.serverVersion)"
-                    )
-                    RbitDivider().padding(.leading, 52)
-                    settingsRow(
                         icon: "key",
-                        title: "Токен",
+                        title: "API-ключ",
                         subtitle: "Хранится в Keychain",
-                        value: app.hasToken ? "есть" : "нет"
-                    )
-                    RbitDivider().padding(.leading, 52)
-                    settingsRow(
-                        icon: "lock.shield",
-                        title: "Подтверждение команд",
-                        subtitle: "Bash-команды в iPhone",
-                        value: app.connection.isOnline
-                            ? (app.approvalsEnabled ? "включено" : "выключено")
-                            : "—",
-                        valueColor: app.connection.isOnline && app.approvalsEnabled
-                            ? Color.rbitGreen
-                            : Color.rbitDim
+                        value: "активен",
+                        valueColor: Color.rbitGreen
                     )
 
                     HStack(spacing: 8) {
@@ -180,14 +161,14 @@ struct SettingsView: View {
                         }
                         .buttonStyle(RbitGhostButtonStyle())
 
-                        Button("Изменить") {
+                        Button("Сменить ключ") {
                             app.isAddServerPresented = true
                         }
                         .buttonStyle(RbitGhostButtonStyle())
 
                         Spacer()
 
-                        Button("Отключить") {
+                        Button("Выйти") {
                             showDisconnect = true
                         }
                         .font(RbitFont.ui(11, weight: .medium))
@@ -201,27 +182,20 @@ struct SettingsView: View {
                 SettingsSection {
                     VStack(alignment: .leading, spacing: 12) {
                         HStack(spacing: 9) {
-                            Image(systemName: "cloud")
+                            Image(systemName: "key.fill")
                                 .foregroundStyle(Color.rbitAccent)
-                            Text("Облако не подключено")
+                            Text("Требуется API-ключ")
                                 .font(RbitFont.ui(14, weight: .semibold))
                                 .foregroundStyle(Color.rbitText)
                         }
-                        Text("Подключите встроенный облачный компьютер rbit Cloud (Beta) в один тап или укажите свой сервер.")
+                        Text("Вставьте ваш API-ключ rbit (с сайта rbit.moonfacet.com или @apiforrbitbot), чтобы запустить личный облачный компьютер.")
                             .font(RbitFont.ui(11))
                             .foregroundStyle(Color.rbitDim)
                             .fixedSize(horizontal: false, vertical: true)
-                        HStack(spacing: 8) {
-                            Button("rbit Cloud (Beta)") {
-                                app.connectToCloudBeta()
-                            }
-                            .buttonStyle(RbitGhostButtonStyle())
-
-                            Button("Свой сервер") {
-                                app.isAddServerPresented = true
-                            }
-                            .buttonStyle(RbitGhostButtonStyle())
+                        Button("Вставить API-ключ") {
+                            app.isAddServerPresented = true
                         }
+                        .buttonStyle(RbitGhostButtonStyle())
                     }
                     .padding(14)
                     .frame(maxWidth: .infinity, alignment: .leading)

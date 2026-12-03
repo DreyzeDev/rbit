@@ -27,12 +27,13 @@ enum AppTheme: String, Codable, CaseIterable, Identifiable, Hashable {
 
 enum CloudBetaDefaults {
     static let serverURL = "https://rbit.moonfacet.com/cloud"
-    static let token = "rbit_beta_KTHsNeyz3FnIIk0-rfxUKPWugr7bOM_e"
     static let defaultModelID = "rbit-flash 5.3"
+    static let keyPortalURL = "https://rbit.moonfacet.com"
 }
 
 struct AppSettings: Codable, Equatable {
     var serverURL: String = CloudBetaDefaults.serverURL
+    var userID: String = UUID().uuidString
     var modelID: String = CloudBetaDefaults.defaultModelID
     var effort: String = "auto"
     var agent: String = "build"
@@ -41,18 +42,23 @@ struct AppSettings: Codable, Equatable {
     var hasConnectedOnce: Bool = false
     var lastSessionID: String?
 
-    static let storageKey = "rbit.settings.v2"
+    static let storageKey = "rbit.settings.v3"
 
     static func load() -> AppSettings {
         guard let data = UserDefaults.standard.data(forKey: storageKey),
               var value = try? JSONDecoder().decode(AppSettings.self, from: data) else {
-            return AppSettings()
+            let fresh = AppSettings()
+            fresh.save()
+            return fresh
         }
         if value.serverURL.isEmpty {
             value.serverURL = CloudBetaDefaults.serverURL
-            if value.modelID.isEmpty {
-                value.modelID = CloudBetaDefaults.defaultModelID
-            }
+        }
+        if value.userID.isEmpty {
+            value.userID = UUID().uuidString
+        }
+        if value.modelID.isEmpty {
+            value.modelID = CloudBetaDefaults.defaultModelID
         }
         return value
     }
