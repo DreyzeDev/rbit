@@ -26,7 +26,7 @@ enum AppTheme: String, Codable, CaseIterable, Identifiable, Hashable {
 }
 
 enum CloudBetaDefaults {
-    static let serverURL = "https://husejnovsla--rbit-cloud-beta-web.us-east.modal.run"
+    static let serverURL = "https://rbit.moonfacet.com/cloud"
     static let token = "rbit_beta_KTHsNeyz3FnIIk0-rfxUKPWugr7bOM_e"
     static let defaultModelID = "rbit-flash 5.3"
 }
@@ -41,7 +41,7 @@ struct AppSettings: Codable, Equatable {
     var hasConnectedOnce: Bool = false
     var lastSessionID: String?
 
-    static let storageKey = "rbit.settings.v1"
+    static let storageKey = "rbit.settings.v2"
 
     static func load() -> AppSettings {
         guard let data = UserDefaults.standard.data(forKey: storageKey),
