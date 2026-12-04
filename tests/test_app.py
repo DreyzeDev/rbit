@@ -1424,8 +1424,7 @@ async def test_sidebar_ollama_indicator(tmp_path: Path, monkeypatch: pytest.Monk
     async with offline.run_test(size=(130, 40)) as pilot:
         await offline.workers.wait_for_complete()
         await pilot.pause()
-        text = str(offline.query_one("#sb-ollama", Static).render())
-        assert "not running" in text
+        assert not offline.query_one("#sb-ollama", Static).display  # hidden when Ollama is not in use
 
 
 def test_custom_extra_headers_are_merged(tmp_path: Path) -> None:

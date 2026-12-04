@@ -379,7 +379,7 @@ async def test_sidebar_file_line_never_wraps_or_touches_the_edge(tmp_path: Path)
         width = block.size.width or 30
         raw = block.content if isinstance(block.content, str) else str(block.content)
         lines = [ln for ln in Content.from_markup(raw).plain.splitlines() if ln.strip()]
-        assert lines[0].strip() == "Modified Files"
+        assert lines[0].strip().startswith("Files (")
         assert len(lines) == 3, lines
         assert all(len(ln.rstrip()) <= width - 1 for ln in lines), (width, lines)  # fits, with a free column
         assert lines[1].rstrip().endswith("+120 -45") and lines[1].startswith("…")
@@ -498,7 +498,7 @@ async def test_bit_needs_room_and_sits_in_the_sidebar_during_a_session(tmp_path:
     from rbit.models import ChatMessage
 
     app = RbitApp(workspace=tmp_path)
-    async with app.run_test(size=(120, 30)) as pilot:
+    async with app.run_test(size=(120, 26)) as pilot:
         await pilot.pause(0.3)
         assert not app.query_one("#home-mascot").display  # too short for the big sprite
     sess = Session()
@@ -508,7 +508,7 @@ async def test_bit_needs_room_and_sits_in_the_sidebar_during_a_session(tmp_path:
         await pilot.pause(0.4)
         assert app.query_one("#sb-mascot").display and not app.query_one("#home-mascot").display
     app = RbitApp(workspace=tmp_path, initial_session=sess)
-    async with app.run_test(size=(120, 36)) as pilot:
+    async with app.run_test(size=(120, 28)) as pilot:
         await pilot.pause(0.4)
         assert not app.query_one("#sb-mascot").display  # not enough height for the sidebar mascot
 

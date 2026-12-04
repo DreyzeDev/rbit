@@ -207,7 +207,7 @@ def search_skills(
 def skills_by_category(skills: dict[str, dict[str, str]]) -> dict[str, list[dict[str, str]]]:
     """Groups skills by category (sorted)."""
     grouped: dict[str, list[dict[str, str]]] = {}
-    for name, meta in sorted(skills.items(), key=lambda kv: kv[0].lower()):
+    for _name, meta in sorted(skills.items(), key=lambda kv: kv[0].lower()):
         cat = (meta.get("category") or "general").lower() or "general"
         grouped.setdefault(cat, []).append(meta)
     return dict(sorted(grouped.items()))
