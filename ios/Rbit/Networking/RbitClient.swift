@@ -12,7 +12,7 @@ enum RbitClientError: LocalizedError, Equatable {
         case .invalidURL:
             return "Некорректный адрес сервера rbit."
         case .unauthorized:
-            return "Неверный токен. Скопируйте новый токен из rbit mobile."
+            return "Вставьте действующий API-ключ rbit (rbit.moonfacet.com)."
         case .http(let status, let message):
             if message.isEmpty {
                 return "Сервер rbit ответил ошибкой \(status)."
@@ -34,16 +34,18 @@ enum RbitClientError: LocalizedError, Equatable {
 struct RbitClient {
     let baseURL: URL
     let token: String?
+    let userID: String?
 
     private let session: URLSession
 
-    init(baseURL: URL, token: String?) {
+    init(baseURL: URL, token: String?, userID: String? = nil) {
         var value = baseURL.absoluteString
         while value.hasSuffix("/") {
             value.removeLast()
         }
         self.baseURL = URL(string: value) ?? baseURL
         self.token = token?.trimmingCharacters(in: .whitespacesAndNewlines)
+        self.userID = userID?.trimmingCharacters(in: .whitespacesAndNewlines)
 
         let configuration = URLSessionConfiguration.ephemeral
         configuration.timeoutIntervalForRequest = 30
@@ -123,6 +125,32 @@ struct RbitClient {
     func abortSession(id: String) async throws -> ApiAck {
         let data = Data("{}".utf8)
         return try await post("/v1/sessions/\(encoded(id))/abort", data: data)
+    }
+
+    func fetchRawFile(path: String) async throws -> Data {
+        var components = URLComponents(string: baseURL.absoluteString + "/v1/fs")
+        components?.queryItems = [
+            URLQueryItem(name: "raw", value: "1"),
+            URLQueryItem(name: "path", value: path),
+        ]
+        guard let url = components?.url else {
+            throw RbitClientError.invalidURL
+        }
+        var request = URLRequest(url: url)
+        request.httpMethod = "GET"
+        request.setValue("rbit-ios/1.0", forHTTPHeaderField: "User-Agent")
+        if let token, !token.isEmpty {
+            request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+            request.setValue(token, forHTTPHeaderField: "X-RBit-Token")
+        }
+        if let userID, !userID.isEmpty {
+            request.setValue(userID, forHTTPHeaderField: "X-RBit-User")
+        }
+        let (data, response) = try await session.data(for: request)
+        guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
+            throw RbitClientError.transport("Не удалось загрузить изображение.")
+        }
+        return data
     }
 
     func approve(id: String, approved: Bool, always: Bool) async throws -> ApiAck {
@@ -222,6 +250,9 @@ struct RbitClient {
         if let token, !token.isEmpty {
             request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
             request.setValue(token, forHTTPHeaderField: "X-RBit-Token")
+        }
+        if let userID, !userID.isEmpty {
+            request.setValue(userID, forHTTPHeaderField: "X-RBit-User")
         }
         if let body {
             request.httpBody = body

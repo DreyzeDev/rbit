@@ -223,47 +223,6 @@ def is_reasoning_model(model_id: str) -> bool:
     lowered = (model_id or "").lower()
     return any(marker in lowered for marker in REASONING_MARKERS)
 
-DESIGN_INTENT_WORDS = (
-    "landing", "website", "web site", "dashboard", "frontend", "front-end", "ui", "ux",
-    "component", "page", "screen", "interface", "design", "app", "лендинг", "сайт",
-    "страниц", "интерфейс", "дизайн", "верстк", "вёрстк", "приложени", "компонент",
-    "дашборд", "экран",
-)
-DESIGN_SPECIFIC_WORDS = (
-    "minimal", "minimalist", "brutalist", "dark", "light", "palette", "color", "colour",
-    "font", "typography", "style", "brand", "theme", "hex", "#", "grunge", "retro",
-    "futuristic", "elegant", "playful", "corporate", "стил", "цвет", "шрифт", "палитр",
-    "тёмн", "темн", "светл", "минимал", "бренд", "тема", "как у",
-)
-# (the "#" entry is matched as a hex colour by `_HEX_COLOR`, not as a substring)
-
-
-_WORD = re.compile(r"[a-zа-яё0-9#-]+", re.IGNORECASE)
-_HEX_COLOR = re.compile(r"#[0-9a-f]{3,8}\b", re.IGNORECASE)
-
-
-def _mentions(text: str, words: tuple[str, ...]) -> bool:
-    """Whole-word match for Latin words (`ui` is not in `build`, `app` is not in `apply`), prefix match
-    for Russian stems (`страниц` covers `страницу`), plus multi-word phrases."""
-    lowered = (text or "").lower()
-    tokens = _WORD.findall(lowered)
-    for word in words:
-        if " " in word:
-            if word in lowered:
-                return True
-        elif word.isascii():
-            if any(token == word or token == word + "s" for token in tokens):
-                return True
-        elif any(token.startswith(word) for token in tokens):
-            return True
-    return False
-
-
-def _needs_design_direction(text: str) -> bool:
-    if not _mentions(text, DESIGN_INTENT_WORDS):
-        return False
-    return not (_mentions(text, DESIGN_SPECIFIC_WORDS) or _HEX_COLOR.search(text or ""))
-
 
 def _api_error_text(status: int, body: str) -> str:
     """The user-facing text for an HTTP error from the provider, with a hint that fits the status."""
@@ -481,8 +440,10 @@ class AgentEngine:
         #: Token accounting of the running turn (provider usage, else estimates).
         self._turn_in = 0
         self._turn_out = 0
+        self._turn_cached = 0
+        self._turn_reasoning = 0
         self._turn_cost = 0.0
-        self._auto_design_section = ""
+        self._last_step_context_tokens = 0
         self._opencode_session = ""
         self.on_trace_event: Callable[[dict[str, Any]], None] | None = None
 
@@ -494,24 +455,6 @@ class AgentEngine:
             hook({"ts": time.time(), "event": event, **data})
         except Exception:
             logger.debug("trace hook failed", exc_info=True)
-
-    def _auto_design_prompt(self, user_msg: ChatMessage) -> str:
-        if not self.get_config().get("auto_design_skill", True):
-            return ""
-        if not _needs_design_direction(user_msg.content):
-            return ""
-        skill = load_skills(self.workspace).get("rbit-design") or load_skills(self.workspace).get("frontend-design")
-        if not skill:
-            return ""
-        skill_dir = Path(str(skill.get("path") or "")).parent
-        return (
-            "\n\nAUTO-ACTIVATED SKILL `"
-            + str(skill.get("name") or "rbit-design")
-            + "` — the user asked for UI work without describing a visual direction. "
-            "Follow these instructions, and read the reference files from "
-            f"`{skill_dir}` when useful (theme.css, liquid-nav.js, sheet.js, stickers.js).\n\n"
-            + str(skill.get("body") or "")
-        )
 
     def _tools_for_payload(self) -> list[dict[str, Any]]:
         schemas = list(OPENAI_TOOLS_SCHEMA) + self.executor.mcp_tool_schemas()
@@ -741,7 +684,7 @@ class AgentEngine:
         return total
 
     def _account_step(self, api_messages: list[dict[str, Any]], content: str, tool_calls: list[dict[str, Any]]) -> None:
-        """Books input/output tokens and provider cost of the step just finished."""
+        """Books input/output tokens, active context occupancy, and provider cost of the step just finished."""
         raw_usage = self._step_usage
         self._step_usage = None
         if raw_usage:
@@ -750,12 +693,18 @@ class AgentEngine:
         if usage and (usage["input"] or usage["output"]):
             self._turn_in += usage["input"]
             self._turn_out += usage["output"]
+            self._turn_cached += usage.get("cached", 0)
+            self._turn_reasoning += usage.get("reasoning", 0)
+            self._last_step_context_tokens = usage["input"] + usage["output"]
             return
-        self._turn_in += sum(self._message_tokens(m) for m in api_messages)
-        self._turn_out += count_tokens(content or "") + sum(
+        step_in = sum(self._message_tokens(m) for m in api_messages)
+        step_out = count_tokens(content or "") + sum(
             count_tokens(str(((tc or {}).get("function") or {}).get("arguments") or ""))
             for tc in tool_calls
         )
+        self._turn_in += step_in
+        self._turn_out += step_out
+        self._last_step_context_tokens = step_in + step_out
 
     @staticmethod
     def _ensure_call_ids(tool_calls: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -833,6 +782,25 @@ class AgentEngine:
     def persistable_provider_models(self) -> list[dict[str, Any]]:
         return [m.to_dict() for m in self.extra_models if m.provider != "Ollama Local"]
 
+    def remove_provider_model(self, model_id: str) -> bool:
+        """Removes a single discovered/provider model from `extra_models`."""
+        before = len(self.extra_models)
+        self.extra_models = [m for m in self.extra_models if m.id != model_id]
+        return len(self.extra_models) < before
+
+    def remove_provider(self, provider_name: str) -> int:
+        """Removes all models belonging to `provider_name` (case-insensitive)."""
+        target = (provider_name or "").strip().lower()
+        before = len(self.extra_models)
+        self.extra_models = [m for m in self.extra_models if (m.provider or "").strip().lower() != target]
+        return before - len(self.extra_models)
+
+    def clear_provider_models(self) -> int:
+        """Removes all non-local provider models."""
+        before = len(self.extra_models)
+        self.extra_models = [m for m in self.extra_models if m.provider == "Ollama Local"]
+        return before - len(self.extra_models)
+
     async def validate_api_key(self, api_base: str, api_key: str) -> tuple[bool, str]:
         """Checks a provider key with GET /models and returns a human-readable result."""
         ok, message, _ = await self.fetch_provider_models(api_base, api_key)
@@ -886,22 +854,36 @@ class AgentEngine:
             seen.add(model_id)
             context_window = 200_000
             cost_per_1k = 0.0
+            in_cost_per_1k = 0.0
+            out_cost_per_1k = 0.0
+            cached_cost_per_1k = 0.0
             if isinstance(entry, dict):
                 limit = entry.get("limit") or {}
-                raw_context = entry.get("context_length")
-                if not raw_context and isinstance(limit, dict):
-                    raw_context = limit.get("context")
+                top_prov = entry.get("top_provider") or {}
+                raw_context = (
+                    entry.get("context_length")
+                    or entry.get("max_context_length")
+                    or entry.get("max_model_len")
+                    or entry.get("input_token_limit")
+                    or entry.get("context_window")
+                    or (limit.get("context") if isinstance(limit, dict) else None)
+                    or (top_prov.get("context_length") if isinstance(top_prov, dict) else None)
+                )
                 try:
-                    context_window = int(raw_context or 200_000)
+                    context_window = int(raw_context) if raw_context else get_model_info(model_id).context_window
                 except (TypeError, ValueError):
-                    context_window = 200_000
+                    context_window = get_model_info(model_id).context_window
                 pricing = entry.get("pricing")
                 pricing = pricing if isinstance(pricing, dict) else {}  # a provider may send "free" or a number
                 try:
                     prompt_p = max(0.0, float(pricing.get("prompt") or 0))  # (OpenRouter's router models say "-1")
                     completion_p = max(0.0, float(pricing.get("completion") or 0))
+                    cache_p = max(0.0, float(pricing.get("input_cache_read") or 0))
                     if prompt_p or completion_p:
-                        # Per-token prices from OpenRouter-style listings -> per-1k blended.
+                        # Per-token prices from OpenRouter-style listings -> per-1k exact + blended.
+                        in_cost_per_1k = round(prompt_p * 1000, 6)
+                        out_cost_per_1k = round(completion_p * 1000, 6)
+                        cached_cost_per_1k = round(cache_p * 1000, 6) if cache_p else 0.0
                         cost_per_1k = round((prompt_p + completion_p) / 2 * 1000, 6)
                 except (TypeError, ValueError, AttributeError):
                     cost_per_1k = 0.0
@@ -915,7 +897,11 @@ class AgentEngine:
 
                         in_p = _price(text_cost.get("input"))
                         out_p = _price(text_cost.get("output"))
+                        cache_p = _price(text_cost.get("cache_read"))
                         if in_p or out_p:
+                            in_cost_per_1k = round(in_p / 1000, 6)
+                            out_cost_per_1k = round(out_p / 1000, 6)
+                            cached_cost_per_1k = round(cache_p / 1000, 6) if cache_p else 0.0
                             cost_per_1k = round((in_p + out_p) / 2 / 1000, 6)
                     except (TypeError, ValueError, AttributeError):
                         cost_per_1k = 0.0
@@ -926,6 +912,9 @@ class AgentEngine:
                     provider=provider,
                     context_window=context_window,
                     cost_per_1k=cost_per_1k,
+                    input_cost_per_1k=in_cost_per_1k,
+                    output_cost_per_1k=out_cost_per_1k,
+                    cached_input_cost_per_1k=cached_cost_per_1k,
                     priced=infer_priced(cost_per_1k, provider, base),  # no price listed: unknown, unless the model is local
                 )
             )
@@ -1095,7 +1084,6 @@ class AgentEngine:
         if model_id.startswith("opencode-go/"):
             model_id = model_id.split("/", 1)[1]
         self._active_variant = variant
-        self._auto_design_section = self._auto_design_prompt(user_msg)
         routing = cfg.get("model_routing")
         # The older light/heavy routing is skipped when the smart router handled this turn.
         if not routed_by_router and isinstance(routing, dict) and routing.get("enabled"):
@@ -1111,7 +1099,10 @@ class AgentEngine:
         self.executor.begin_turn()
         self._turn_in = 0
         self._turn_out = 0
+        self._turn_cached = 0
+        self._turn_reasoning = 0
         self._turn_cost = 0.0
+        self._last_step_context_tokens = 0
         self._turn_subagent_spent = 0.0
         self._turn_subagent_reserved = 0.0
         self._turn_subagent_count = 0
@@ -1387,7 +1378,10 @@ class AgentEngine:
                     f"\n\n**Budget:** ${spent_after:.4f} / ${budget:.2f} "
                     f"({new_pct * 100:.0f}% used)"
                 )
-        self._record_usage(model_id, tokens_est, elapsed, session)
+        cost, priced = self._compute_turn_cost(model_id, tokens_est)
+        self._record_usage(model_id, tokens_est, elapsed, session, precomputed=(cost, priced))
+        if getattr(self, "_last_step_context_tokens", 0) > 0 and hasattr(session, "last_context_tokens"):
+            session.last_context_tokens = int(self._last_step_context_tokens)
         if agent_mode == "autopilot" and getattr(session, "id", None):
             todo_dicts = [t.to_dict() if hasattr(t, "to_dict") else t for t in (session.todos or [])]
             has_open_todos = any(
@@ -1414,39 +1408,59 @@ class AgentEngine:
             agent=agent_mode,
             model=model_id,
             tokens=tokens_est,
+            input_tokens=int(getattr(self, "_turn_in", 0)),
+            output_tokens=int(getattr(self, "_turn_out", 0)),
+            cached_tokens=int(getattr(self, "_turn_cached", 0)),
+            cost_usd=cost,
+            cost_priced=priced,
             duration_s=elapsed,
             tool_calls=tool_records,
         )
 
-    def _record_usage(
-        self, model_id: str, total_tokens: int, elapsed_s: float, session: Any = None
-    ) -> None:
-        """Books the turn in the usage ledger (replaces nothing, only adds).
+    def _compute_turn_cost(self, model_id: str, total_tokens: int) -> tuple[float, bool]:
+        info = get_model_info(model_id, self.extra_models)
+        usage = {
+            "input": 0,
+            "output": max(0, int(total_tokens)),
+            "reasoning": int(getattr(self, "_turn_reasoning", 0)),
+            "cached": int(getattr(self, "_turn_cached", 0)),
+        }
+        if self._turn_in or self._turn_out:
+            usage["input"] = int(self._turn_in)
+            usage["output"] = int(self._turn_out)
+        if getattr(self, "_turn_cost", 0.0) > 0:
+            return round(float(self._turn_cost), 6), True
+        return estimate_cost(
+            usage,
+            info.cost_per_1k if info.priced else 0.0,
+            self.get_config(),
+            known_price=info.priced,
+            input_cost_per_1k=info.input_cost_per_1k if info.priced else 0.0,
+            output_cost_per_1k=info.output_cost_per_1k if info.priced else 0.0,
+            cached_input_cost_per_1k=info.cached_input_cost_per_1k if info.priced else 0.0,
+        )
 
-        Providers are inconsistent about reporting usage, and rbit also counts
-        tokens locally, so this records the local estimate and marks the entry
-        `priced` only when a real price is known — inventing a number would break
-        the blueprint's "never guess cost" rule.
-        """
+    def _record_usage(
+        self,
+        model_id: str,
+        total_tokens: int,
+        elapsed_s: float,
+        session: Any = None,
+        *,
+        precomputed: tuple[float, bool] | None = None,
+    ) -> None:
+        """Books the turn in the usage ledger (replaces nothing, only adds)."""
         ledger = getattr(self, "usage", None)
         if ledger is None:
             return
         info = get_model_info(model_id, self.extra_models)
-        usage = {"input": 0, "output": 0, "reasoning": 0, "cached": 0}
-        # Split the estimate proportionally: rbit only has a total, so the whole
-        # amount is booked as output, which is the part the model generated.
-        usage["output"] = max(0, int(total_tokens))
-        if self._turn_in or self._turn_out:
-            # Real accounting: provider usage when reported, else an estimate of
-            # what was actually sent (system prompt + history + tool results).
-            usage["input"] = int(self._turn_in)
-            usage["output"] = int(self._turn_out)
-        if getattr(self, "_turn_cost", 0.0) > 0:
-            cost, priced = round(float(self._turn_cost), 6), True
-        else:
-            cost, priced = estimate_cost(
-                usage, info.cost_per_1k if info.priced else 0.0, self.get_config(), known_price=info.priced
-            )
+        usage = {
+            "input": int(self._turn_in) if (self._turn_in or self._turn_out) else 0,
+            "output": int(self._turn_out) if (self._turn_in or self._turn_out) else max(0, int(total_tokens)),
+            "reasoning": int(getattr(self, "_turn_reasoning", 0)),
+            "cached": int(getattr(self, "_turn_cached", 0)),
+        }
+        cost, priced = precomputed if precomputed is not None else self._compute_turn_cost(model_id, total_tokens)
         try:
             ledger.record(
                 model_id,
@@ -1454,7 +1468,8 @@ class AgentEngine:
                 session=getattr(session, "id", "") or "",
                 input_tokens=usage["input"],
                 output_tokens=usage["output"],
-                reasoning_tokens=0,
+                reasoning_tokens=usage["reasoning"],
+                cached_tokens=usage["cached"],
                 cost_usd=cost,
                 priced=priced,
                 duration_ms=int(elapsed_s * 1000),
@@ -1526,8 +1541,6 @@ class AgentEngine:
         custom_agent_prompt = str(cfg_prompt.get("agent_prompt") or "").strip()
         if custom_agent_prompt:
             system_text += f"\n\n{custom_agent_prompt}"
-        if self._auto_design_section:
-            system_text += self._auto_design_section
         if getattr(self, "_autopilot_resume_note", ""):
             system_text += self._autopilot_resume_note
         api_messages[0]["content"] = system_text
@@ -2194,8 +2207,6 @@ class AgentEngine:
             shell_note="Shell: Windows PowerShell 5.1." if os.name == "nt" else "Shell: POSIX sh/bash.",
             **await self._native_prompt_parts(cfg, agent_mode),
         )
-        if self._auto_design_section:
-            system_text += self._auto_design_section
         profile = self._activate_profile(cfg)
         if profile.get("prompt"):
             system_text += f"\n\n{profile['prompt']}"
@@ -2545,8 +2556,6 @@ class AgentEngine:
             shell_note="Shell: Windows PowerShell 5.1." if os.name == "nt" else "Shell: POSIX sh/bash.",
             **await self._native_prompt_parts(cfg, agent_mode),
         )
-        if self._auto_design_section:
-            system_text += self._auto_design_section
         profile = self._activate_profile(cfg)
         if profile.get("prompt"):
             system_text += f"\n\n{profile['prompt']}"
@@ -4119,7 +4128,10 @@ class AgentEngine:
         if not info.context_window:
             return False
         threshold = int(cfg.get("auto_compact_at", 85))
-        estimated = self.estimate_request_tokens(session, user_msg=user_msg, agent_mode=agent_mode)
+        estimated = max(
+            self.estimate_request_tokens(session, user_msg=user_msg, agent_mode=agent_mode),
+            int(getattr(session, "last_context_tokens", 0) or 0),
+        )
         if estimated / info.context_window * 100 < threshold:
             return False
         older = list(session.messages[:-2])
@@ -4128,6 +4140,8 @@ class AgentEngine:
         if on_status is not None:
             await on_status(f"Предиктивная компакция ({estimated}/{info.context_window} токенов)...")
         pinned_older = [m for m in older if m.pinned]
+        compacted_cost = round(sum(max(0.0, float(m.cost_usd or 0.0)) for m in older if not m.pinned), 6)
+        compacted_priced = any(m.cost_priced for m in older if not m.pinned)
         summary_text = await self.summarize_session(older, model_id)
         summary_msg = ChatMessage(
             id=short_id(),
@@ -4138,8 +4152,12 @@ class AgentEngine:
             agent=agent_mode,
             model=model_id,
             tokens=max(24, count_tokens(summary_text)),
+            cost_usd=compacted_cost,
+            cost_priced=compacted_priced,
         )
         session.messages = [summary_msg, *pinned_older, *session.messages[-2:]]
+        if hasattr(session, "last_context_tokens"):
+            session.last_context_tokens = self.estimate_request_tokens(session, user_msg=user_msg, agent_mode=agent_mode)
         self.storage.save_session(session)
         return True
 

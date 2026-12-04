@@ -312,9 +312,11 @@ async def _run_headless(args: argparse.Namespace) -> int:
 
     if cfg.get("auto_compact", True) and len(session.messages) >= 8:
         info = get_model_info(model_id, engine.extra_models)
-        if info.context_window and session.total_tokens / info.context_window * 100 >= int(cfg.get("auto_compact_at", 85)):
+        if info.context_window and session.active_context_tokens / info.context_window * 100 >= int(cfg.get("auto_compact_at", 85)):
             older = list(session.messages[:-2])
             if older:
+                compacted_cost = round(sum(max(0.0, float(m.cost_usd or 0.0)) for m in older if not m.pinned), 6)
+                compacted_priced = any(m.cost_priced for m in older if not m.pinned)
                 summary_text = await engine.summarize_session(older, model_id)
                 summary_msg = ChatMessage(
                     id=short_id(),
@@ -322,8 +324,11 @@ async def _run_headless(args: argparse.Namespace) -> int:
                     content=f"**[Compacted]** {len(older)} earlier message(s) → handoff summary\n\n{summary_text}",
                     agent=agent_mode,
                     model=model_id,
+                    cost_usd=compacted_cost,
+                    cost_priced=compacted_priced,
                 )
                 session.messages = [summary_msg] + session.messages[-2:]
+                session.last_context_tokens = engine.estimate_request_tokens(session, agent_mode=agent_mode)
                 storage.save_session(session)
 
     user_msg = ChatMessage(
@@ -1105,6 +1110,120 @@ def _run_agent(workspace: Path, cmd: str, name: str | None) -> int:
         target.write_text(chr(10).join(body_lines) + chr(10), encoding="utf-8")
         console.print(f"OK Skill agent created: {markup_escape(str(target))}  -> run via /skill {markup_escape(name)}")
         return 0
+    return 1
+
+
+def _run_skill_library(workspace: Path, cmd: str, parsed: argparse.Namespace) -> int:
+    """CLI handler for `rbit skill` / `rbit skills` library management."""
+    from rbit.skills import (
+        builtin_skill_dir,
+        create_skill,
+        fork_skill_to_personal,
+        load_skills,
+        personal_skill_dir,
+        remove_personal_skill,
+        search_skills,
+        skills_by_category,
+    )
+
+    console = Console()
+    if cmd == "path":
+        p_dir = personal_skill_dir()
+        proj_dir = workspace / ".rbit" / "skills"
+        b_dir = builtin_skill_dir()
+        if getattr(parsed, "json", False):
+            print(json.dumps({"personal": str(p_dir), "project": str(proj_dir), "builtin": str(b_dir)}, ensure_ascii=False))
+            return 0
+        console.print(f"[bold]Personal library:[/] {markup_escape(str(p_dir))}")
+        console.print(f"[bold]Project skills:[/]   {markup_escape(str(proj_dir))}")
+        console.print(f"[bold]Built-in library:[/] {markup_escape(str(b_dir))}")
+        return 0
+
+    if cmd in ("list", "search"):
+        skills = load_skills(workspace)
+        query = getattr(parsed, "query", "") or ""
+        category = getattr(parsed, "category", "") or ""
+        source = getattr(parsed, "source", "") or ""
+        filtered = search_skills(skills, query, category=category, source=source)
+        if getattr(parsed, "json", False):
+            print(json.dumps(filtered, ensure_ascii=False, indent=2))
+            return 0
+        if not filtered:
+            console.print("No skills matched.")
+            return 0
+        grouped = skills_by_category(filtered)
+        console.print(f"[bold #eeeeee]Skill Library[/] ({len(filtered)} skills)")
+        for cat, items in grouped.items():
+            console.print(f"\n[bold #fab283]{markup_escape(cat.upper())}[/]")
+            for meta in items:
+                src = meta.get("source") or "builtin"
+                desc = meta.get("description") or "(no description)"
+                console.print(
+                    f"  • [bold]{markup_escape(meta['name'])}[/] "
+                    f"[#8e8ea0]{markup_escape(f'[{src}]')}[/] — {markup_escape(desc)}"
+                )
+        return 0
+
+    if cmd == "show":
+        name = getattr(parsed, "name", "") or ""
+        skills = load_skills(workspace)
+        match = next((k for k in skills if k.lower() == name.strip().lower()), None)
+        if match is None:
+            console.print(f"[red]Skill not found:[/] {markup_escape(name)}")
+            return 1
+        meta = skills[match]
+        src_badge = f"[{meta.get('source', '')}]"
+        console.print(f"[bold #eeeeee]{markup_escape(meta['name'])}[/] {markup_escape(src_badge)}")
+        console.print(f"Category: {markup_escape(meta.get('category', 'general'))}")
+        if meta.get("tags"):
+            console.print(f"Tags:     {markup_escape(meta['tags'])}")
+        if meta.get("mode"):
+            console.print(f"Mode:     {markup_escape(meta['mode'])}")
+        if meta.get("attach"):
+            console.print(f"Attach:   {markup_escape(meta['attach'])}")
+        console.print(f"Path:     {markup_escape(meta.get('path', ''))}\n")
+        console.print(meta.get("body", ""))
+        return 0
+
+    if cmd == "create":
+        name = getattr(parsed, "name", "") or ""
+        target_dir = (workspace / ".rbit" / "skills") if getattr(parsed, "project", False) else personal_skill_dir()
+        try:
+            path = create_skill(
+                name,
+                directory=target_dir,
+                description=getattr(parsed, "description", "") or "",
+                category=getattr(parsed, "category", "") or "general",
+                tags=getattr(parsed, "tags", "") or "",
+                mode=getattr(parsed, "mode", "") or "",
+                attach=getattr(parsed, "attach", "") or "",
+                force=bool(getattr(parsed, "force", False)),
+            )
+        except FileExistsError as exc:
+            console.print(f"[red]{markup_escape(str(exc))}[/]")
+            return 1
+        scope = "project" if getattr(parsed, "project", False) else "personal"
+        console.print(f"[bold #7fd88f]OK[/] Created {scope} skill: {markup_escape(str(path))}")
+        return 0
+
+    if cmd == "fork":
+        name = getattr(parsed, "name", "") or ""
+        try:
+            path = fork_skill_to_personal(name, workspace, force=bool(getattr(parsed, "force", False)))
+        except (KeyError, FileExistsError) as exc:
+            console.print(f"[red]{markup_escape(str(exc))}[/]")
+            return 1
+        console.print(f"[bold #7fd88f]OK[/] Forked skill to personal library: {markup_escape(str(path))}")
+        return 0
+
+    if cmd == "remove":
+        name = getattr(parsed, "name", "") or ""
+        if remove_personal_skill(name):
+            console.print(f"[bold #7fd88f]OK[/] Removed personal skill: {markup_escape(name)}")
+            return 0
+        console.print(f"[yellow]Personal skill not found:[/] {markup_escape(name)}")
+        return 1
+
     return 1
 
 
@@ -2503,30 +2622,73 @@ def main(argv: list[str] | None = None) -> int:
             parsed = p.parse_args(rest)
             return _run_selftest(_resolve_workspace(parsed.dir), parsed.json)
 
-        if sub == "skill":
+        if sub in ("skill", "skills"):
             p = argparse.ArgumentParser(
-                prog="rbit skill", description="Install and list skills"
+                prog="rbit skill",
+                description="Manage personal, project, and built-in skill libraries (and install external skills)",
             )
-            p.add_argument(
-                "action",
-                nargs="?",
-                default="list",
-                choices=["list", "install", "verify"],
-            )
-            p.add_argument("source", nargs="?", help="Git URL or local path (for install)")
-            p.add_argument("--name", help="Override the installed skill name")
-            p.add_argument("--force", action="store_true", help="Replace a differing install")
-            p.add_argument("--json", action="store_true")
             p.add_argument("-d", "--dir", help="Workspace directory")
+            sub2 = p.add_subparsers(dest="skill_cmd")
+
+            list_p = sub2.add_parser("list", aliases=["ls"], help="List skills in the library")
+            list_p.add_argument("-c", "--category", default="", help="Filter by category")
+            list_p.add_argument("-s", "--source", default="", choices=["", "personal", "project", "builtin"], help="Filter by source")
+            list_p.add_argument("--json", action="store_true", help="Output JSON")
+
+            search_p = sub2.add_parser("search", help="Search skills by keyword or tag")
+            search_p.add_argument("query", help="Search query")
+            search_p.add_argument("-c", "--category", default="", help="Filter by category")
+            search_p.add_argument("-s", "--source", default="", choices=["", "personal", "project", "builtin"], help="Filter by source")
+            search_p.add_argument("--json", action="store_true", help="Output JSON")
+
+            show_p = sub2.add_parser("show", help="Show a skill's metadata and instructions")
+            show_p.add_argument("name", help="Skill name")
+
+            create_p = sub2.add_parser("create", help="Create a skill in personal (~/.rbit/skills) or project (.rbit/skills) library")
+            create_p.add_argument("name", help="Skill name")
+            create_p.add_argument("--description", default="", help="Short description")
+            create_p.add_argument("--category", default="general", help="Category (e.g. engineering, design, testing)")
+            create_p.add_argument("--tags", default="", help="Comma-separated tags")
+            create_p.add_argument("--mode", default="", help="Optional agent mode (build, plan, review, debug, ask)")
+            create_p.add_argument("--attach", default="", help="Optional auto-attachments (e.g. diff, staged)")
+            create_p.add_argument("--project", action="store_true", help="Save in project .rbit/skills instead of personal ~/.rbit/skills")
+            create_p.add_argument("--force", action="store_true", help="Overwrite if exists")
+
+            fork_p = sub2.add_parser("fork", help="Copy a built-in/project skill into your personal library (~/.rbit/skills) to customize")
+            fork_p.add_argument("name", help="Skill name to fork")
+            fork_p.add_argument("--force", action="store_true", help="Overwrite if exists")
+
+            rm_p = sub2.add_parser("remove", aliases=["rm"], help="Remove a skill from your personal library (~/.rbit/skills)")
+            rm_p.add_argument("name", help="Personal skill name")
+
+            path_p = sub2.add_parser("path", help="Show skill library directories")
+            path_p.add_argument("--json", action="store_true", help="Output JSON")
+
+            inst_p = sub2.add_parser("install", help="Install a skill from a Git URL or local path")
+            inst_p.add_argument("source", help="Git URL or local path")
+            inst_p.add_argument("--name", help="Override the installed skill name")
+            inst_p.add_argument("--force", action="store_true", help="Replace a differing install")
+
+            ver_p = sub2.add_parser("verify", help="Verify installed external skills against their sources")
+            ver_p.add_argument("--json", action="store_true", help="Output JSON")
+
             parsed = p.parse_args(rest)
-            return _run_skill(
-                _resolve_workspace(parsed.dir),
-                parsed.action,
-                parsed.source,
-                parsed.name,
-                parsed.force,
-                parsed.json,
-            )
+            cmd = parsed.skill_cmd or "list"
+            if cmd == "ls":
+                cmd = "list"
+            elif cmd == "rm":
+                cmd = "remove"
+            ws = _resolve_workspace(parsed.dir)
+            if cmd in ("install", "verify"):
+                return _run_skill(
+                    ws,
+                    cmd,
+                    getattr(parsed, "source", None),
+                    getattr(parsed, "name", None),
+                    bool(getattr(parsed, "force", False)),
+                    bool(getattr(parsed, "json", False)),
+                )
+            return _run_skill_library(ws, cmd, parsed)
 
         # `rbit plugin add|check|update` manage package plugins (the second `plugin` block below);
         # `remove` goes there too unless the name is an installed project plugin.
@@ -2744,15 +2906,58 @@ def main(argv: list[str] | None = None) -> int:
             parsed = p.parse_args(rest)
             return _run_github(_resolve_workspace(parsed.dir), parsed.kind, parsed.number, parsed.json)
 
-        if sub == "models":
-            p = argparse.ArgumentParser(prog="rbit models", description="List available models")
+        if sub in ("model", "models"):
+            p = argparse.ArgumentParser(prog="rbit models", description="List or delete available/cached models and providers")
             p.add_argument("provider", nargs="?", help="Filter by provider prefix (e.g. glm, am)")
             p.add_argument("--verbose", action="store_true", help="Include cost and context metadata")
             p.add_argument("--refresh", action="store_true", help="Refresh the provider model cache")
+            p.add_argument("--remove", metavar="MODEL_ID", help="Remove a cached provider model by ID")
+            p.add_argument("--remove-provider", metavar="PROVIDER", help="Remove all cached models of a provider")
+            p.add_argument("--clear", action="store_true", help="Remove all cached provider models")
+            p.add_argument("--disconnect", action="store_true", help="With --clear, also remove api_key/api_base and reset model")
             p.add_argument("--json", action="store_true", help="Output JSON")
             p.add_argument("-d", "--dir", help="Workspace directory")
             parsed = p.parse_args(rest)
-            return _run_models(_resolve_workspace(parsed.dir), parsed.provider, parsed.verbose, parsed.refresh, parsed.json)
+            ws = _resolve_workspace(parsed.dir)
+            if parsed.remove or parsed.remove_provider or parsed.clear:
+                storage = StorageManager(ws)
+                cfg = storage.load_config()
+                cached = list(cfg.get("provider_models") or [])
+                console = Console()
+                if parsed.remove:
+                    new_cached = [m for m in cached if not (isinstance(m, dict) and m.get("id") == parsed.remove)]
+                    if len(new_cached) == len(cached):
+                        console.print(f"[yellow]Model not found:[/] {markup_escape(parsed.remove)}")
+                        return 1
+                    if new_cached:
+                        cfg["provider_models"] = new_cached
+                    else:
+                        cfg.pop("provider_models", None)
+                    if cfg.get("model") == parsed.remove:
+                        cfg["model"] = "rbit/smart-local"
+                    storage.save_config(cfg)
+                    console.print(f"[bold #7fd88f]OK[/] Removed model: {markup_escape(parsed.remove)}")
+                    return 0
+                if parsed.remove_provider:
+                    target = parsed.remove_provider.strip().lower()
+                    new_cached = [m for m in cached if not (isinstance(m, dict) and str(m.get("provider", "")).strip().lower() == target)]
+                    removed = len(cached) - len(new_cached)
+                    if new_cached:
+                        cfg["provider_models"] = new_cached
+                    else:
+                        cfg.pop("provider_models", None)
+                    storage.save_config(cfg)
+                    console.print(f"[bold #7fd88f]OK[/] Removed {removed} model(s) for provider: {markup_escape(parsed.remove_provider)}")
+                    return 0
+                cfg.pop("provider_models", None)
+                if parsed.disconnect:
+                    cfg.pop("api_key", None)
+                    cfg.pop("api_base", None)
+                    cfg["model"] = "rbit/smart-local"
+                storage.save_config(cfg)
+                console.print(f"[bold #7fd88f]OK[/] Cleared {len(cached)} cached provider model(s).")
+                return 0
+            return _run_models(ws, parsed.provider, parsed.verbose, parsed.refresh, parsed.json)
 
         if sub == "auth":
             p = argparse.ArgumentParser(prog="rbit auth", description="Manage provider credentials")
@@ -2848,6 +3053,13 @@ def main(argv: list[str] | None = None) -> int:
             p.add_argument("-d", "--dir", help="Workspace directory")
             parsed = p.parse_args(rest)
             return _run_agent(_resolve_workspace(parsed.dir), parsed.agent_cmd or "list", getattr(parsed, "name", None))
+
+        if sub == "update":
+            from rbit.updater import perform_update_sync
+
+            ok, msg = perform_update_sync()
+            Console().print(msg)
+            return 0 if ok else 1
 
         if sub == "backup":
             p = argparse.ArgumentParser(prog="rbit backup", description="Archive the .rbit state directory")
@@ -5425,12 +5637,29 @@ def _run_serve(
                         ]
                         self._send_json({"path": str(target.relative_to(root)), "entries": entries})
                     elif target.is_file():
-                        self._send_json(
-                            {
-                                "path": str(target.relative_to(root)),
-                                "content": target.read_text(encoding="utf-8", errors="replace")[:200_000],
-                            }
-                        )
+                        raw_mode = (query.get("raw") or ["0"])[0] == "1"
+                        mime_map = {
+                            ".png": "image/png",
+                            ".jpg": "image/jpeg",
+                            ".jpeg": "image/jpeg",
+                            ".webp": "image/webp",
+                            ".gif": "image/gif",
+                        }
+                        if raw_mode and target.suffix.lower() in mime_map:
+                            blob = target.read_bytes()
+                            self.send_response(200)
+                            self._cors()
+                            self.send_header("Content-Type", mime_map[target.suffix.lower()])
+                            self.send_header("Content-Length", str(len(blob)))
+                            self.end_headers()
+                            self.wfile.write(blob)
+                        else:
+                            self._send_json(
+                                {
+                                    "path": str(target.relative_to(root)),
+                                    "content": target.read_text(encoding="utf-8", errors="replace")[:200_000],
+                                }
+                            )
                     else:
                         self._send_json({"error": "not found"}, 404)
             elif self.path == "/v1/usage":

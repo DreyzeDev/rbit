@@ -52,6 +52,7 @@ PALETTE_ITEMS: list[tuple[str, str, str, str]] = [
     ("Session", "search", "Search session messages", "ctrl+f"),
     ("Session", "diff", "View modified files diff summary", "/diff"),
     ("Session", "plans", "List saved plans or open one (/plans 1)", "/plans"),
+    ("Session", "skills", "Open Skill Library (run, create, or install)", "/skill"),
     ("Session", "clear", "Clear messages", "ctrl+l"),
     ("System", "stop_background", "Stop background shells", "f6"),
     ("System", "toggle_sidebar", "Toggle sidebar", "ctrl+b"),
@@ -59,6 +60,7 @@ PALETTE_ITEMS: list[tuple[str, str, str, str]] = [
     ("System", "effort", "Switch reasoning effort", "/effort"),
     ("System", "connect", "Connect provider / API key", "/connect"),
     ("System", "doctor", "Run system & API diagnostics", "/doctor"),
+    ("System", "update", "Update rbit from GitHub", "/update"),
     ("System", "help", "Help & keybindings", "/help"),
     ("System", "exit", "Exit rbit", "ctrl+q"),
 ]
@@ -451,13 +453,20 @@ class CommandPaletteModal(ModalScreen[str | None]):
 
 
 class ModelSelectorModal(ModalScreen[str | None]):
-    BINDINGS = [Binding("escape", "cancel", "Close")]
+    BINDINGS = [
+        Binding("escape", "cancel", "Close"),
+        Binding("delete", "delete_model", "Delete model"),
+        Binding("ctrl+d", "delete_model", "Delete model"),
+        Binding("ctrl+x", "delete_provider", "Delete provider"),
+    ]
 
     def __init__(
         self,
         active_model: str,
         extra_models: list[ModelInfo] | None = None,
         accepts_model_refresh: bool = False,
+        on_delete_model: Any = None,
+        on_delete_provider: Any = None,
     ) -> None:
         super().__init__()
         self.active_model = active_model
@@ -465,6 +474,9 @@ class ModelSelectorModal(ModalScreen[str | None]):
         #: Opt-in only: the startup worker used to race with the user opening
         #: the picker, so the list changed under their cursor.
         self.accepts_model_refresh = accepts_model_refresh
+        self.on_delete_model = on_delete_model
+        self.on_delete_provider = on_delete_provider
+        self._builtin_ids = {m.id for m in AVAILABLE_MODELS}
         self.all_models: list[ModelInfo] = list(AVAILABLE_MODELS)
         existing_ids = {m.id for m in self.all_models}
         for em in extra_models or []:
@@ -509,6 +521,7 @@ class ModelSelectorModal(ModalScreen[str | None]):
             yield Static(_modal_header("Select model"), classes="oc-modal-header")
             yield Input(placeholder="Search models or enter custom provider/model...", id="model-search", classes="oc-modal-search")
             yield OptionList(id="model-list", classes="oc-modal-list")
+            yield Label("enter select · del/ctrl+d delete model · ctrl+x delete provider · esc close", classes="oc-modal-foot")
 
     def on_mount(self) -> None:
         self._populate("")
@@ -575,6 +588,43 @@ class ModelSelectorModal(ModalScreen[str | None]):
 
     def key_up(self) -> None:
         self.query_one("#model-list", OptionList).action_cursor_up()
+
+    def _highlighted_model(self) -> ModelInfo | None:
+        olist = self.query_one("#model-list", OptionList)
+        if olist.highlighted is None:
+            return None
+        opt = olist.get_option_at_index(olist.highlighted)
+        if not opt.id:
+            return None
+        return next((m for m in self.all_models if m.id == opt.id), None)
+
+    def action_delete_model(self) -> None:
+        m = self._highlighted_model()
+        if m is None:
+            return
+        if m.id in self._builtin_ids:
+            self.app.notify("Built-in models cannot be deleted", severity="warning", timeout=2.5)
+            return
+        removed = self.on_delete_model(m.id) if callable(self.on_delete_model) else True
+        if removed:
+            self.all_models = [x for x in self.all_models if x.id != m.id]
+            q = self.query_one("#model-search", Input).value
+            self._populate(q)
+            self.app.notify(f"Deleted model: {m.name}", timeout=2.5)
+
+    def action_delete_provider(self) -> None:
+        m = self._highlighted_model()
+        if m is None:
+            return
+        if m.id in self._builtin_ids and not any(x.provider == m.provider and x.id not in self._builtin_ids for x in self.all_models):
+            self.app.notify("Built-in provider cannot be deleted", severity="warning", timeout=2.5)
+            return
+        provider = m.provider
+        count = self.on_delete_provider(provider) if callable(self.on_delete_provider) else 0
+        self.all_models = [x for x in self.all_models if not (x.provider == provider and x.id not in self._builtin_ids)]
+        q = self.query_one("#model-search", Input).value
+        self._populate(q)
+        self.app.notify(f"Deleted provider `{provider}` ({count} models)", timeout=3.0)
 
     def action_cancel(self) -> None:
         self.dismiss(None)
@@ -1229,3 +1279,279 @@ class QuestionModal(ModalScreen[str | None]):
             self.query_one("#question-hint", Label).update(self._hint())
             return
         self.dismiss(None)
+
+
+class SkillLibraryModal(ModalScreen[tuple[str, str] | None]):
+    """Interactive Skill Library picker (/skill): run, create personal/project, or install external."""
+
+    BINDINGS = [
+        Binding("escape", "cancel", "Close"),
+        Binding("ctrl+f", "fork_skill", "Fork to personal"),
+        Binding("ctrl+o", "view_skill", "Preview"),
+    ]
+
+    def __init__(self, skills: dict[str, dict[str, str]]) -> None:
+        super().__init__()
+        self.skills = skills
+        self._query = ""
+
+    def compose(self) -> ComposeResult:
+        with Vertical(classes="oc-modal"):
+            yield Static(_modal_header("Skill Library"), classes="oc-modal-header")
+            yield Input(
+                placeholder="Search skills by name, tag, or category...",
+                id="skill-search",
+                classes="oc-modal-search",
+            )
+            yield OptionList(id="skill-list", classes="oc-modal-list")
+            yield Static("", id="skill-desc", classes="oc-modal-sub")
+            yield Label(
+                "enter select · ↑↓ move · ctrl+f fork · ctrl+o preview · esc close",
+                classes="oc-modal-foot",
+            )
+
+    def on_mount(self) -> None:
+        self._populate("")
+        self.query_one("#skill-search", Input).focus()
+
+    def _update_desc(self, opt_id: str | None) -> None:
+        desc_widget = self.query_one("#skill-desc", Static)
+        if opt_id == "__create__":
+            desc_widget.update(Text("Создать новый скилл в ~/.rbit/skills или .rbit/skills", style=pal("#989898")))
+        elif opt_id == "__install__":
+            desc_widget.update(Text("Установить внешний скилл из Git URL или локальной папки", style=pal("#989898")))
+        elif opt_id and opt_id.startswith("skill:"):
+            meta = self.skills.get(opt_id[6:], {})
+            desc = (meta.get("description") or "(no description)").strip()
+            if len(desc) > 120:
+                desc = desc[:117] + "..."
+            desc_widget.update(Text(desc, style=pal("#b4b4b4")))
+        else:
+            desc_widget.update("")
+
+    def _populate(self, query: str) -> None:
+        from .skills import search_skills, skills_by_category
+
+        olist = self.query_one("#skill-list", OptionList)
+        olist.clear_options()
+
+        if not query.strip():
+            olist.add_option(Option(_two_col_option("+ Создать свой скилл", "New"), id="__create__"))
+            olist.add_option(Option(_two_col_option("↓ Установить другой скилл", "Install"), id="__install__"))
+
+        filtered = search_skills(self.skills, query)
+        if not filtered:
+            olist.add_option(Option(Text("Ничего не найдено", style=pal("#808080")), disabled=True))
+            self._update_desc(None)
+            return
+
+        first_cat = not bool(query.strip())
+        for cat, items in skills_by_category(filtered).items():
+            if first_cat:
+                olist.add_option(None)
+            first_cat = True
+            olist.add_option(Option(Text(cat.title(), style=pal("bold #fab283")), disabled=True))
+            for meta in items:
+                src = meta.get("source") or "builtin"
+                olist.add_option(
+                    Option(_two_col_option(meta["name"], src), id=f"skill:{meta['name']}")
+                )
+
+        for idx in range(olist.option_count):
+            opt = olist.get_option_at_index(idx)
+            if not opt.disabled and opt.id:
+                olist.highlighted = idx
+                self._update_desc(opt.id)
+                break
+
+    def on_key(self, event: events.Key) -> None:
+        search = self.query_one("#skill-search", Input)
+        if not search.has_focus:
+            return
+        if event.key in ("down", "up"):
+            olist = self.query_one("#skill-list", OptionList)
+            if event.key == "down":
+                olist.action_cursor_down()
+            else:
+                olist.action_cursor_up()
+            event.stop()
+
+    @on(OptionList.OptionHighlighted, "#skill-list")
+    def _on_highlight(self, event: OptionList.OptionHighlighted) -> None:
+        self._update_desc(event.option.id if event.option else None)
+
+    @on(Input.Changed, "#skill-search")
+    def _on_search_changed(self, event: Input.Changed) -> None:
+        self._query = event.value
+        self._populate(self._query)
+
+    @on(Input.Submitted, "#skill-search")
+    def _on_search_submit(self) -> None:
+        olist = self.query_one("#skill-list", OptionList)
+        if olist.highlighted is not None:
+            opt = olist.get_option_at_index(olist.highlighted)
+            if not opt.disabled and opt.id:
+                self._handle_id(opt.id)
+                return
+
+    @on(OptionList.OptionSelected, "#skill-list")
+    def _on_select(self, event: OptionList.OptionSelected) -> None:
+        if event.option_id:
+            self._handle_id(event.option_id)
+
+    def _handle_id(self, opt_id: str) -> None:
+        if opt_id == "__create__":
+            self.dismiss(("create", ""))
+        elif opt_id == "__install__":
+            self.dismiss(("install", ""))
+        elif opt_id.startswith("skill:"):
+            self.dismiss(("detail", opt_id[6:]))
+
+    def _current_skill_name(self) -> str | None:
+        olist = self.query_one("#skill-list", OptionList)
+        idx = olist.highlighted
+        if idx is None or idx < 0 or idx >= olist.option_count:
+            return None
+        opt = olist.get_option_at_index(idx)
+        if opt.id and opt.id.startswith("skill:"):
+            return opt.id[6:]
+        return None
+
+    def action_fork_skill(self) -> None:
+        name = self._current_skill_name()
+        if name:
+            self.dismiss(("fork", name))
+
+    def action_view_skill(self) -> None:
+        name = self._current_skill_name()
+        if name:
+            self.dismiss(("show", name))
+
+    def action_cancel(self) -> None:
+        self.dismiss(None)
+
+
+class SkillCreateModal(ModalScreen[dict[str, str] | None]):
+    """Create a new skill in the personal (~/.rbit/skills) or project (.rbit/skills) library."""
+
+    BINDINGS = [Binding("escape", "cancel", "Cancel")]
+
+    def compose(self) -> ComposeResult:
+        with Vertical(classes="oc-modal"):
+            yield Static(_modal_header("Создать свой скилл"), classes="oc-modal-header")
+            yield Label("Название (латиница, цифры, дефис):", classes="oc-field-label")
+            yield Input(placeholder="my-skill", id="sk-name", classes="oc-modal-field")
+            yield Label("Описание (когда и зачем использовать):", classes="oc-field-label")
+            yield Input(placeholder="Краткое описание скилла...", id="sk-desc", classes="oc-modal-field")
+            yield Label("Категория (engineering, design, testing, workflow...):", classes="oc-field-label")
+            yield Input(value="general", placeholder="general", id="sk-cat", classes="oc-modal-field")
+            with Horizontal(classes="oc-btn-row"):
+                yield Button("В личную (~/.rbit/skills)", id="btn-sk-personal", variant="primary")
+                yield Button("В проект (.rbit/skills)", id="btn-sk-project")
+                yield Button("Отмена", id="btn-sk-cancel")
+
+    def on_mount(self) -> None:
+        self.query_one("#sk-name", Input).focus()
+
+    def _submit(self, scope: str) -> None:
+        name = self.query_one("#sk-name", Input).value.strip()
+        if not name:
+            self.query_one("#sk-name", Input).focus()
+            return
+        desc = self.query_one("#sk-desc", Input).value.strip()
+        cat = self.query_one("#sk-cat", Input).value.strip() or "general"
+        self.dismiss({"name": name, "description": desc, "category": cat, "scope": scope})
+
+    @on(Button.Pressed, "#btn-sk-personal")
+    def _on_personal(self) -> None:
+        self._submit("personal")
+
+    @on(Button.Pressed, "#btn-sk-project")
+    def _on_project(self) -> None:
+        self._submit("project")
+
+    @on(Button.Pressed, "#btn-sk-cancel")
+    def action_cancel(self) -> None:
+        self.dismiss(None)
+
+
+class SkillInstallModal(ModalScreen[dict[str, str] | None]):
+    """Install an external skill from a Git URL or local path."""
+
+    BINDINGS = [Binding("escape", "cancel", "Cancel")]
+
+    def compose(self) -> ComposeResult:
+        with Vertical(classes="oc-modal"):
+            yield Static(_modal_header("Установить скилл"), classes="oc-modal-header")
+            yield Label("Git URL или локальный путь к скиллу:", classes="oc-field-label")
+            yield Input(placeholder="https://github.com/user/skill-repo", id="sk-source", classes="oc-modal-field")
+            yield Label("Имя (необязательно):", classes="oc-field-label")
+            yield Input(placeholder="оставьте пустым для авто-имени", id="sk-inst-name", classes="oc-modal-field")
+            with Horizontal(classes="oc-btn-row"):
+                yield Button("Установить", id="btn-sk-install", variant="primary")
+                yield Button("Отмена", id="btn-sk-inst-cancel")
+
+    def on_mount(self) -> None:
+        self.query_one("#sk-source", Input).focus()
+
+    @on(Button.Pressed, "#btn-sk-install")
+    def _on_install(self) -> None:
+        src = self.query_one("#sk-source", Input).value.strip()
+        if not src:
+            self.query_one("#sk-source", Input).focus()
+            return
+        name = self.query_one("#sk-inst-name", Input).value.strip()
+        self.dismiss({"source": src, "name": name})
+
+    @on(Button.Pressed, "#btn-sk-inst-cancel")
+    def action_cancel(self) -> None:
+        self.dismiss(None)
+
+
+class SkillDetailModal(ModalScreen[str | None]):
+    """Detail view for a selected skill: what it does, how to install/use it, and a Back button."""
+
+    BINDINGS = [Binding("escape", "go_back", "Back")]
+
+    def __init__(self, meta: dict[str, str]) -> None:
+        super().__init__()
+        self.meta = meta
+
+    def compose(self) -> ComposeResult:
+        name = self.meta.get("name", "")
+        src = self.meta.get("source") or "builtin"
+        cat = self.meta.get("category") or "general"
+        desc = (self.meta.get("description") or "(нет описания)").strip()
+        path = self.meta.get("path", "")
+        body = (self.meta.get("body") or "").strip()
+        if len(body) > 2000:
+            body = body[:2000] + "\n..."
+
+        how_to = (
+            f"Запуск: /skill {name}  ·  Копия себе: rbit skill fork {name}\n"
+            f"Путь: {path}"
+        )
+
+        with Vertical(classes="oc-modal"):
+            yield Static(_modal_header(f"{name}  [{src}]"), classes="oc-modal-header")
+            yield Static(Text(f"[{cat}] {desc}", style=pal("#ececec")), classes="oc-modal-sub")
+            yield Static(Text(how_to, style=pal("#989898")), classes="oc-modal-sub")
+            with VerticalScroll(id="skill-detail-scroll", classes="oc-modal-list"):
+                yield Static(Text(body, style=pal("#b4b4b4")))
+            with Horizontal(classes="oc-btn-row"):
+                yield Button("Запустить", id="btn-skd-run", variant="primary")
+                if src != "personal":
+                    yield Button("В личную", id="btn-skd-fork")
+                yield Button("Назад", id="btn-skd-back")
+
+    @on(Button.Pressed, "#btn-skd-run")
+    def _on_run(self) -> None:
+        self.dismiss("run")
+
+    @on(Button.Pressed, "#btn-skd-fork")
+    def _on_fork(self) -> None:
+        self.dismiss("fork")
+
+    @on(Button.Pressed, "#btn-skd-back")
+    def action_go_back(self) -> None:
+        self.dismiss("back")

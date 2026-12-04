@@ -1,5 +1,6 @@
 import Foundation
 import SwiftUI
+import UIKit
 
 @MainActor
 final class AppState: ObservableObject {
@@ -27,16 +28,22 @@ final class AppState: ObservableObject {
     private var streamTask: Task<Void, Never>?
     private var pollTask: Task<Void, Never>?
     private var toastTask: Task<Void, Never>?
+    private var imageCache: [String: UIImage] = [:]
 
     init() {
-        let loaded = AppSettings.load()
-        self.settings = loaded
-        self.token = loaded.serverURL.isEmpty ? nil : KeychainStore.readToken()
+        var loaded = AppSettings.load()
         if loaded.serverURL.isEmpty {
-            KeychainStore.deleteToken()
+            loaded.serverURL = CloudBetaDefaults.serverURL
+            if loaded.modelID.isEmpty {
+                loaded.modelID = CloudBetaDefaults.defaultModelID
+            }
+            loaded.save()
         }
+        self.settings = loaded
+        let savedToken = KeychainStore.readToken()?.trimmingCharacters(in: .whitespacesAndNewlines)
+        self.token = (savedToken?.isEmpty == false) ? savedToken : nil
 
-        if !loaded.serverURL.isEmpty {
+        if self.token != nil {
             Task { [weak self] in
                 await self?.bootstrap()
             }
@@ -56,10 +63,13 @@ final class AppState: ObservableObject {
     }
 
     var workspaceName: String {
+        if settings.serverURL == CloudBetaDefaults.serverURL {
+            return "rbit Cloud (Beta)"
+        }
         if let name = serverStatus?.workspace?.name, !name.isEmpty {
             return name
         }
-        return "rbit CLI"
+        return "rbit Cloud"
     }
 
     var serverVersion: String {
@@ -129,6 +139,19 @@ final class AppState: ObservableObject {
         return activeTurn
     }
 
+    func loadWorkspaceImage(path: String) async -> UIImage? {
+        if let cached = imageCache[path] {
+            return cached
+        }
+        guard let client else { return nil }
+        guard let data = try? await client.fetchRawFile(path: path),
+              let image = UIImage(data: data) else {
+            return nil
+        }
+        imageCache[path] = image
+        return image
+    }
+
     func displayTitle(for id: String, fallback: String) -> String {
         if currentDetail?.id == id {
             return currentDetail?.displayTitle ?? fallback
@@ -137,12 +160,23 @@ final class AppState: ObservableObject {
     }
 
     func bootstrap() async {
+        if settings.serverURL.isEmpty {
+            settings.serverURL = CloudBetaDefaults.serverURL
+            if settings.modelID.isEmpty {
+                settings.modelID = CloudBetaDefaults.defaultModelID
+            }
+            saveSettings()
+        }
+        guard let token, !token.isEmpty else {
+            connection = .disconnected
+            return
+        }
         guard let base = RbitClient.parseBaseURL(settings.serverURL) else {
             connection = .disconnected
             return
         }
         connection = .connecting
-        let candidate = RbitClient(baseURL: base, token: token)
+        let candidate = RbitClient(baseURL: base, token: token, userID: settings.userID)
         client = candidate
 
         do {
@@ -168,7 +202,8 @@ final class AppState: ObservableObject {
         let cleanToken = effectiveToken.trimmingCharacters(in: .whitespacesAndNewlines)
         let candidate = RbitClient(
             baseURL: base,
-            token: cleanToken.isEmpty ? nil : cleanToken
+            token: cleanToken.isEmpty ? nil : cleanToken,
+            userID: settings.userID
         )
 
         do {
@@ -255,6 +290,18 @@ final class AppState: ObservableObject {
         Task { [weak self] in
             await self?.refreshAll(quiet: false)
         }
+    }
+
+    func saveApiKey(_ rawKey: String) async -> String? {
+        let trimmed = rawKey.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else {
+            return "Вставьте API-ключ rbit."
+        }
+        return await validateAndSave(rawURL: CloudBetaDefaults.serverURL, token: trimmed)
+    }
+
+    func connectToCloudBeta() {
+        isAddServerPresented = true
     }
 
     func disconnect() {
@@ -364,13 +411,8 @@ final class AppState: ObservableObject {
     func startTurn(prompt rawPrompt: String, sessionID: String?) -> Bool {
         let prompt = rawPrompt.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !prompt.isEmpty else { return false }
-        guard let client else {
-            selectedTab = .settings
-            showToast("Подключите rbit CLI в Настройках.", .info)
-            return false
-        }
-        guard connection.isOnline else {
-            showToast("Нет связи с ПК. Проверьте подключение в Настройках.", .info)
+        guard hasToken else {
+            isAddServerPresented = true
             return false
         }
         if activeTurn != nil || isStartingTurn {
@@ -383,6 +425,14 @@ final class AppState: ObservableObject {
 
         streamTask = Task { [weak self] in
             guard let self else { return }
+            if self.client == nil || !self.connection.isOnline {
+                await self.bootstrap()
+            }
+            guard let client = self.client, self.connection.isOnline else {
+                self.isStartingTurn = false
+                self.showToast("Облако запускается или недоступно. Попробуйте ещё раз.", .info)
+                return
+            }
             var targetSessionID = sessionID
             do {
                 if targetSessionID == nil {

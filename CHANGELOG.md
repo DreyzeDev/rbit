@@ -6,6 +6,43 @@ All notable changes to rbit are documented here. The format follows
 
 ## [Unreleased]
 
+## [1.7.4] - 2026-12-02
+
+### Added
+
+- **Model & Provider Deletion:** delete individual cached models (`Del` / `Ctrl+D`) or entire providers (`Ctrl+X`) in `F2` (`ModelSelectorModal`), clear cached models on `Reset to Local` in `/connect`, and manage via `rbit models --remove / --remove-provider / --clear`.
+
+### Fixed
+
+- **Mascot Rendering in Sidebar:** restored `#sidebar` horizontal padding (`padding: 1 1`) so 30-column half-block mascot frames never wrap, and lowered terminal height thresholds (`>= 30` sidebar, `>= 28` home) so Bit stays visible on standard terminal sizes.
+
+## [1.7.3] - 2026-12-01
+
+### Added
+
+- **GitHub Update Banner & `/update`:** non-blocking startup check for new releases on `DreyzeDev/rbit` with an inline update banner (`#update-banner`) and `/update` (`rbit update`) command.
+
+### Changed
+
+- **Accurate Context & Exact API Cost Tracking:** per-model provider `context_window` discovery, active context tracking (`session.active_context_tokens` instead of cumulative totals), split `input` / `cached` / `output` pricing and exact provider `cost_usd` tracking.
+- **Improved Auto-Compaction:** uses `active_context_tokens`, updates `last_context_tokens` immediately after compacting, and preserves compacted message costs.
+- **Redesigned Right Sidebar:** workspace + active model header, color-coded context progress bar, aligned `Tokens` / `Spent` / `Perms` metrics, auto-hidden empty blocks, and scrollable layout.
+
+## [1.7.2] - 2026-12-01
+
+### Added
+
+- **Personal & Built-in Skill Library (`rbit skill` & `/skill`):**
+  - Personal skill library at `~/.rbit/skills` (overrides built-in skills, overridden by project `.rbit/skills`).
+  - 10 new built-in skills (`code-review`, `bug-hunt`, `refactor`, `test-writer`, `security-audit`, `arch-plan`, `perf-optimize`, `api-design`, `git-commit`, `docs-writer`) organized by category and tags.
+  - CLI commands: `rbit skill list/search/show/create/fork/remove/path` alongside `install` and `verify`.
+  - Interactive TUI modals for `/skill` (`SkillLibraryModal`, `SkillDetailModal`, `SkillCreateModal`, `SkillInstallModal`) with live search, skill description & setup guide, Back button, and `/` + `Ctrl+P` command palette integration.
+
+### Changed
+
+- **No auto-activation of `rbit-design`:** removed automatic injection of `rbit-design` into UI prompts; it remains available explicitly via `/skill` or the `skill` tool.
+- **`rbit-design` icons via `emoji.wivvi.net`:** replaced hand-drawn SVG icon rules with project-matched icons and animated `.tgs` / `<tg-emoji>` IDs from `https://emoji.wivvi.net`.
+
 ## [1.7.1] - 2026-11-29
 
 Everything listed under "Fixed" and "Changed" of 1.7.0 below that was added after the `v1.7.0` tag

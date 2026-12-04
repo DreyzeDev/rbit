@@ -584,6 +584,10 @@ def estimate_cost(
     cost_per_1k: float,
     config: dict[str, Any] | None = None,
     known_price: bool = False,
+    *,
+    input_cost_per_1k: float = 0.0,
+    output_cost_per_1k: float = 0.0,
+    cached_input_cost_per_1k: float = 0.0,
 ) -> tuple[float, bool]:
     """Returns (cost_usd, priced).
 
@@ -597,20 +601,32 @@ def estimate_cost(
     catalog = config.get("price_overrides")
     if isinstance(catalog, dict):
         override = catalog.get("per_1k")
-        free_model = known_price and cost_per_1k <= 0
+        free_model = known_price and cost_per_1k <= 0 and input_cost_per_1k <= 0 and output_cost_per_1k <= 0
         if isinstance(override, (int, float)) and override > 0 and not free_model:
             cost_per_1k = float(override)  # replaces a wrong price or fills a missing one; never charges a free model
+            input_cost_per_1k = 0.0
+            output_cost_per_1k = 0.0
     # OpenAI-style `completion_tokens` and Anthropic `output_tokens` already include the reasoning
     # tokens (`*_details.reasoning_tokens` is a breakdown of them), so adding the two charged
     # every thinking token twice. Only what exceeds the output count can be extra.
-    output = usage.get("output", 0)
-    extra_reasoning = max(0, usage.get("reasoning", 0) - output)
-    total = usage.get("input", 0) + output + extra_reasoning
+    inp = max(0, int(usage.get("input", 0)))
+    cached = min(inp, max(0, int(usage.get("cached", 0))))
+    uncached_inp = max(0, inp - cached)
+    output = max(0, int(usage.get("output", 0)))
+    extra_reasoning = max(0, int(usage.get("reasoning", 0)) - output)
+    billable_out = output + extra_reasoning
+    total = inp + billable_out
     if total <= 0:
         return 0.0, bool(known_price)
+    if input_cost_per_1k > 0 or output_cost_per_1k > 0:
+        in_p = input_cost_per_1k if input_cost_per_1k > 0 else cost_per_1k
+        out_p = output_cost_per_1k if output_cost_per_1k > 0 else cost_per_1k
+        cache_p = cached_input_cost_per_1k if cached_input_cost_per_1k > 0 else in_p
+        usd = (uncached_inp / 1000.0 * in_p) + (cached / 1000.0 * cache_p) + (billable_out / 1000.0 * out_p)
+        return round(usd, 6), True
     if cost_per_1k <= 0:
         return 0.0, bool(known_price)
-    return total / 1000.0 * cost_per_1k, True
+    return round(total / 1000.0 * cost_per_1k, 6), True
 
 
 def default_ledger(workspace: Path) -> UsageLedger:

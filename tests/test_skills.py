@@ -266,3 +266,126 @@ def test_builtin_rbit_design_skill_is_loaded(tmp_path: Path) -> None:
     assert "rbit-design" in skills
     assert "liquid glass" in skills["rbit-design"]["description"].lower()
     assert "rbit design" in skills["rbit-design"]["body"].lower()
+    assert skills["rbit-design"]["source"] == "builtin"
+    assert skills["rbit-design"]["category"] == "design"
+
+
+def test_builtin_skill_library_and_search(tmp_path: Path) -> None:
+    from rbit.skills import create_skill, search_skills, skills_by_category
+
+    skills = load_skills(tmp_path, include_global=False)
+    for expected in (
+        "code-review",
+        "bug-hunt",
+        "refactor",
+        "test-writer",
+        "security-audit",
+        "arch-plan",
+        "perf-optimize",
+        "api-design",
+        "git-commit",
+        "docs-writer",
+        "rbit-design",
+    ):
+        assert expected in skills
+
+    sec = search_skills(skills, "owasp")
+    assert "security-audit" in sec
+
+    grouped = skills_by_category(skills)
+    assert "engineering" in grouped
+    assert "security" in grouped
+
+    # Project skill overrides built-in skill and reports source="project"
+    created = create_skill(
+        "code-review",
+        directory=tmp_path / ".rbit" / "skills",
+        description="Custom project review",
+        category="engineering",
+        mode="review",
+    )
+    assert created.is_file()
+    reloaded = load_skills(tmp_path, include_global=False)
+    assert reloaded["code-review"]["source"] == "project"
+    assert reloaded["code-review"]["description"] == "Custom project review"
+
+
+def test_personal_skill_library_create_fork_remove(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from rbit import skills as skills_mod
+
+    fake_home = tmp_path / "home"
+    fake_home.mkdir()
+    monkeypatch.setattr(skills_mod.Path, "home", classmethod(lambda cls: fake_home))
+
+    forked = skills_mod.fork_skill_to_personal("bug-hunt", tmp_path)
+    assert forked.is_file()
+    loaded = load_skills(tmp_path, include_global=True)
+    assert loaded["bug-hunt"]["source"] == "personal"
+
+    custom = skills_mod.create_skill(
+        "my-helper",
+        directory=skills_mod.personal_skill_dir(),
+        description="Personal helper",
+        category="workflow",
+    )
+    assert custom.is_file()
+    assert "my-helper" in load_skills(tmp_path, include_global=True)
+
+    assert skills_mod.remove_personal_skill("my-helper") is True
+    assert "my-helper" not in load_skills(tmp_path, include_global=True)
+
+
+@pytest.mark.asyncio
+async def test_skill_library_modal_renders_library_create_and_install(tmp_path: Path) -> None:
+    from textual.app import App, ComposeResult
+    from textual.widgets import Input, OptionList
+    from rbit.modals import SkillLibraryModal
+
+    skills = load_skills(tmp_path, include_global=False)
+
+    class _Host(App[None]):
+        def compose(self) -> ComposeResult:
+            return []
+
+    app = _Host()
+    async with app.run_test() as pilot:
+        modal = SkillLibraryModal(skills)
+        app.push_screen(modal)
+        await pilot.pause()
+
+        olist = modal.query_one("#skill-list", OptionList)
+        ids = [olist.get_option_at_index(i).id for i in range(olist.option_count)]
+        assert "__create__" in ids
+        assert "__install__" in ids
+        assert "skill:code-review" in ids
+        assert "skill:rbit-design" in ids
+
+        search = modal.query_one("#skill-search", Input)
+        search.value = "security"
+        await pilot.pause()
+        filtered_ids = [olist.get_option_at_index(i).id for i in range(olist.option_count)]
+        assert "skill:security-audit" in filtered_ids
+        assert "skill:rbit-design" not in filtered_ids
+
+
+@pytest.mark.asyncio
+async def test_skill_detail_modal_has_back_run_and_fork_buttons(tmp_path: Path) -> None:
+    from textual.app import App, ComposeResult
+    from textual.widgets import Button
+    from rbit.modals import SkillDetailModal
+
+    skills = load_skills(tmp_path, include_global=False)
+
+    class _Host(App[None]):
+        def compose(self) -> ComposeResult:
+            return []
+
+    app = _Host()
+    async with app.run_test() as pilot:
+        modal = SkillDetailModal(skills["code-review"])
+        app.push_screen(modal)
+        await pilot.pause()
+
+        assert modal.query_one("#btn-skd-run", Button) is not None
+        assert modal.query_one("#btn-skd-fork", Button) is not None
+        assert modal.query_one("#btn-skd-back", Button) is not None

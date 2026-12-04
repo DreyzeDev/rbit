@@ -12,6 +12,9 @@ struct HomeView: View {
                 VStack(alignment: .leading, spacing: 20) {
                     header
                     hero
+                    if !app.hasToken {
+                        apiKeyPromptCard
+                    }
                     composer
                     if app.isStreaming, let turn = app.activeTurn {
                         runningCard(turn)
@@ -44,33 +47,57 @@ struct HomeView: View {
         VStack(alignment: .leading, spacing: 12) {
             HeroWordmark(size: 80)
 
-            Text("терминальный AI-агент на вашем ПК")
-                .font(RbitFont.mono(12, weight: .medium))
+            Text("личное облако · AI-агент")
+                .font(RbitFont.mono(11, weight: .medium))
                 .foregroundStyle(Color.rbitAccent)
 
             Rectangle()
-                .fill(
-                    LinearGradient(
-                        colors: [Color.rbitAccent.opacity(0.7), Color.rbitAccent.opacity(0)],
-                        startPoint: .leading,
-                        endPoint: .trailing
-                    )
-                )
-                .frame(width: 220, height: 1)
+                .fill(Color.rbitBorder)
+                .frame(width: 180, height: 1)
 
-            Text("Опишите задачу — rbit CLI выполнит её на компьютере и вернёт результат сюда.")
+            Text("Пишите задачу — агент выполнит её в вашем личном облачном компьютере и покажет результат.")
                 .font(RbitFont.ui(13))
                 .foregroundStyle(Color.rbitDim)
                 .fixedSize(horizontal: false, vertical: true)
         }
-        .padding(.top, 12)
+        .padding(.top, 8)
+    }
+
+    private var apiKeyPromptCard: some View {
+        HStack(spacing: 12) {
+            Image(systemName: "key.fill")
+                .font(.system(size: 14, weight: .semibold))
+                .foregroundStyle(Color.rbitAccent)
+                .frame(width: 32, height: 32)
+                .background(
+                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                        .fill(Color.rbitAccentSoft)
+                )
+
+            VStack(alignment: .leading, spacing: 2) {
+                Text("Вставьте API-ключ rbit")
+                    .font(RbitFont.ui(13, weight: .semibold))
+                    .foregroundStyle(Color.rbitText)
+                Text("Ключ можно получить на rbit.moonfacet.com")
+                    .font(RbitFont.ui(11))
+                    .foregroundStyle(Color.rbitDim)
+            }
+
+            Spacer(minLength: 4)
+
+            Button("Вставить") {
+                app.isAddServerPresented = true
+            }
+            .buttonStyle(RbitGhostButtonStyle())
+        }
+        .rbitCard(padding: 12, radius: 16)
     }
 
     private var composer: some View {
         ComposerView(
             text: $prompt,
             sessionID: nil,
-            placeholder: "Что сделать на компьютере?"
+            placeholder: "Что сделать в облаке?"
         ) {
             guard app.startTurn(prompt: prompt, sessionID: nil) else { return }
             prompt = ""

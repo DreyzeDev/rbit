@@ -50,6 +50,10 @@ from .modals import (
     QuestionModal,
     SearchResultsModal,
     SessionPickerModal,
+    SkillCreateModal,
+    SkillDetailModal,
+    SkillInstallModal,
+    SkillLibraryModal,
     ThemeSelectorModal,
     TodoManagerModal,
 )
@@ -199,6 +203,20 @@ Screen {
 }
 
 /* --- Home Logo & Tip --- */
+#update-banner {
+    display: none;
+    width: 100%;
+    height: auto;
+    padding: 0 2;
+    background: #2b221a;
+    color: #fab283;
+    border-bottom: solid #4a3525;
+}
+
+#update-banner.visible {
+    display: block;
+}
+
 #home-logo {
     width: 100%;
     max-width: 78;
@@ -404,6 +422,8 @@ Screen {
     background: $surface;
     border-left: solid #1c1c1c;
     padding: 1 1;
+    overflow-y: auto;
+    scrollbar-size: 0 0;
 }
 
 #home-mascot {
@@ -479,6 +499,21 @@ ModalScreen {
     background: transparent;
     border: none;
     padding: 0;
+}
+
+#skill-list {
+    max-height: 14;
+}
+
+#skill-desc {
+    margin: 1 0 0 0;
+    height: auto;
+    max-height: 2;
+}
+
+#skill-detail-scroll {
+    max-height: 6;
+    margin-bottom: 1;
 }
 
 .oc-modal-list:focus {
@@ -819,6 +854,7 @@ class RbitApp(App[None]):
     def compose(self) -> ComposeResult:
         with Horizontal(id="workspace-row"):
             with Vertical(id="center-stage", classes="is-home"):
+                yield Static("", id="update-banner")
                 yield MascotView("home-mascot")
                 yield HomeLogo()
                 yield SessionHeaderBar()
@@ -924,6 +960,7 @@ class RbitApp(App[None]):
         self.query_one("#prompt-input", Input).focus()
         self._discover_models()
         self._connect_mcp()
+        self._check_for_updates_on_startup()
 
         if self.initial_prompt:
             self.set_timer(0.15, lambda: self._submit_prompt(self.initial_prompt or ""))
@@ -1114,8 +1151,8 @@ class RbitApp(App[None]):
         except NoMatches:
             return
         # room: the home screen needs a tall terminal, the sidebar a tall one with the sidebar showing
-        home.display = on and self._is_home_state and self.size.height >= 34
-        side.display = on and (not self._is_home_state) and self.size.height >= 40 and self.query_one(SidebarPanel).display
+        home.display = on and self._is_home_state and self.size.height >= 28
+        side.display = on and (not self._is_home_state) and self.size.height >= 30 and self.query_one(SidebarPanel).display
         emotion = self._mascot_emotion()
         for view in (home, side):
             if view.display:
@@ -1345,6 +1382,7 @@ class RbitApp(App[None]):
             mcp_configs=self.mcp.configs,
             permission_mode=self.executor.current_permission_mode(),
             lsp_servers=[(d.name, d.name in getattr(self.lsp, "_clients", {})) for d in self.lsp.servers],
+            git_branch=self.git_branch,
         )
         self.query_one(BottomStatusBar).update_bar(self.workspace, self.git_branch)
 
@@ -1614,6 +1652,7 @@ class RbitApp(App[None]):
             "rewind": self.action_open_checkpoints,
             "export": lambda: self._cmd_export(""),
             "doctor": self._cmd_doctor,
+            "update": self._cmd_update,
             "toggle_agent": self.action_toggle_agent,
             "toggle_sidebar": self.action_toggle_sidebar,
             "stop_background": self.action_stop_background,
@@ -1625,6 +1664,7 @@ class RbitApp(App[None]):
             "cost": lambda: self._cmd_info("/cost"),
             "diff": self._cmd_diff,
             "plans": self._cmd_plans,
+            "skills": self.action_open_skills,
             "compact": self._cmd_compact,
             "retry": self._cmd_retry,
             "fork": lambda: self._cmd_fork(""),
@@ -1648,6 +1688,39 @@ class RbitApp(App[None]):
         self.config_data["palette_recents"] = recents[:keep]
         self._save_config()
 
+    def _on_delete_model(self, model_id: str) -> bool:
+        removed = self.engine.remove_provider_model(model_id)
+        if not removed:
+            return False
+        models = self.engine.persistable_provider_models()
+        if models:
+            self.config_data["provider_models"] = models
+        else:
+            self.config_data.pop("provider_models", None)
+        if self.config_data.get("model") == model_id:
+            self.config_data["model"] = "rbit/smart-local"
+        self._save_config()
+        self._sync_ui()
+        return True
+
+    def _on_delete_provider(self, provider_name: str) -> int:
+        removed = self.engine.remove_provider(provider_name)
+        models = self.engine.persistable_provider_models()
+        if models:
+            self.config_data["provider_models"] = models
+        else:
+            self.config_data.pop("provider_models", None)
+            self.config_data.pop("api_key", None)
+            self.config_data.pop("api_base", None)
+        from .models import AVAILABLE_MODELS
+
+        known_ids = {m.id for m in AVAILABLE_MODELS} | {m.id for m in self.engine.extra_models}
+        if self.config_data.get("model") not in known_ids:
+            self.config_data["model"] = "rbit/smart-local"
+        self._save_config()
+        self._sync_ui()
+        return removed
+
     @work
     async def action_open_models(self) -> None:
         self.engine.add_provider_models(self.engine.load_cached_provider_models(self.config_data))
@@ -1657,6 +1730,8 @@ class RbitApp(App[None]):
                 self.config_data.get("model", "rbit/smart-local"),
                 extra_models=self.engine.extra_models,
                 accepts_model_refresh=True,
+                on_delete_model=self._on_delete_model,
+                on_delete_provider=self._on_delete_provider,
             )
         )
         if chosen:
@@ -1791,6 +1866,20 @@ class RbitApp(App[None]):
             )
         )
         if res is not None:
+            if not res["api_key"]:
+                self.config_data.pop("api_key", None)
+                self.config_data.pop("api_base", None)
+                self.config_data.pop("provider_models", None)
+                self.engine.clear_provider_models()
+                from .models import AVAILABLE_MODELS
+
+                if self.config_data.get("model") not in {m.id for m in AVAILABLE_MODELS}:
+                    self.config_data["model"] = "rbit/smart-local"
+                self._save_config()
+                self._sync_ui()
+                self.notify("Disconnected provider and cleared cached provider models", timeout=3.5)
+                self.query_one("#prompt-input", Input).focus()
+                return
             self.config_data["api_base"] = res["api_base"]
             self.config_data["api_key"] = res["api_key"]
             self._save_config()
@@ -2059,7 +2148,7 @@ class RbitApp(App[None]):
         threshold = int(self.config_data.get("auto_compact_at", 85))
         if not info.context_window:
             return
-        pct = self.session.total_tokens / info.context_window * 100
+        pct = self.session.active_context_tokens / info.context_window * 100
         if pct >= threshold:
             self.notify(tr("auto_compact", pct=pct), timeout=3.0)
             self._start_compact()
@@ -2108,33 +2197,18 @@ class RbitApp(App[None]):
         """name → meta (description/mode/attach) + body, from project and global skills."""
         return load_skills(self.workspace)
 
-    def _cmd_skill(self, arg: str) -> None:
+    def _run_skill_by_name(self, name: str, args_text: str = "") -> None:
         skills = self._load_skills()
-        parts = arg.split(maxsplit=1)
-        if not parts or not parts[0]:
-            if not skills:
-                self.notify(tr("no_skills"), severity="warning")
-                return
-            lines = [pal("[bold #eeeeee]Skills[/]")]
-            for name, meta in skills.items():
-                lines.append(
-                    f"  • [bold]{markup_escape(str(name))}[/] — "
-                    f"{markup_escape(str(meta.get('description') or '(no description)'))}"
-                    f"  → /skill {markup_escape(str(name))}"
-                )
-            self._post_notice("\n".join(lines), markup=True)
-            return
-        name = parts[0].strip()
-        if name not in skills:
+        match = next((k for k in skills if k.lower() == name.lower()), None)
+        if match is None:
             self.notify(f"Skill not found: {name}", severity="warning")
             return
-        meta = skills[name]
-        args_text = parts[1].strip() if len(parts) > 1 else ""
+        meta = skills[match]
         body = meta.get("body", "")
         prompt = body.replace("{args}", args_text)
         if args_text and "{args}" not in body:
             prompt = f"{prompt}\n\n{args_text}"
-        if meta.get("mode") in ("build", "plan"):
+        if meta.get("mode") in ("build", "plan", "review", "debug", "ask"):
             self.agent_mode = meta["mode"]
         attach_refs = " ".join(
             format_at_ref(a.strip()) for a in meta.get("attach", "").split(",") if a.strip()
@@ -2142,6 +2216,122 @@ class RbitApp(App[None]):
         if attach_refs:
             prompt = f"{prompt}\n\n{attach_refs}"
         self._submit_prompt(prompt)
+
+    @work
+    async def action_open_skills(self) -> None:
+        from .install import InstallError, install_skill
+        from .skills import create_skill, fork_skill_to_personal, personal_skill_dir
+
+        while True:
+            skills = self._load_skills()
+            res = await self.push_screen_wait(SkillLibraryModal(skills))
+            if not res:
+                break
+            action, payload = res
+            if action == "detail" and payload:
+                meta = skills.get(payload)
+                if not meta:
+                    continue
+                detail_act = await self.push_screen_wait(SkillDetailModal(meta))
+                if detail_act == "run":
+                    self._run_skill_by_name(payload)
+                    return
+                if detail_act == "fork":
+                    try:
+                        path = fork_skill_to_personal(payload, self.workspace)
+                        self.notify(f"Скопирован в личную библиотеку: {path}", timeout=4.0)
+                    except (KeyError, FileExistsError) as exc:
+                        self.notify(str(exc), severity="warning")
+                continue
+            if action == "run" and payload:
+                self._run_skill_by_name(payload)
+                return
+            if action == "show" and payload:
+                self._cmd_skill(f"show {payload}")
+                break
+            if action == "fork" and payload:
+                try:
+                    path = fork_skill_to_personal(payload, self.workspace)
+                    self.notify(f"Скопирован в личную библиотеку: {path}", timeout=4.0)
+                except (KeyError, FileExistsError) as exc:
+                    self.notify(str(exc), severity="warning")
+                continue
+            if action == "create":
+                form = await self.push_screen_wait(SkillCreateModal())
+                if form:
+                    target_dir = (
+                        self._skills_dir()
+                        if form.get("scope") == "project"
+                        else personal_skill_dir()
+                    )
+                    try:
+                        path = create_skill(
+                            form["name"],
+                            directory=target_dir,
+                            description=form.get("description", ""),
+                            category=form.get("category", "general"),
+                        )
+                        self.notify(f"Скилл создан: {path}", timeout=4.0)
+                        self._post_notice(f"Создан скилл `{form['name']}`: {path}\nЗапуск: `/skill {form['name']}`")
+                    except FileExistsError as exc:
+                        self.notify(str(exc), severity="warning")
+                break
+            if action == "install":
+                form = await self.push_screen_wait(SkillInstallModal())
+                if form:
+                    self.notify("Устанавливаю скилл...", timeout=2.5)
+                    try:
+                        result = await asyncio.to_thread(
+                            install_skill,
+                            form["source"],
+                            workspace=self.workspace,
+                            name=form.get("name", ""),
+                        )
+                        self.notify(f"Установлен: {result.name}", timeout=4.0)
+                        self._post_notice(f"{result.describe()}\nЗапуск: `/skill {result.name}`")
+                    except InstallError as exc:
+                        self.notify(f"Ошибка установки: {exc}", severity="error")
+                break
+        self.query_one("#prompt-input", Input).focus()
+
+    def _cmd_skill(self, arg: str) -> None:
+        from .skills import search_skills
+
+        parts = arg.split(maxsplit=1)
+        if not parts or not parts[0]:
+            self.action_open_skills()
+            return
+        skills = self._load_skills()
+        name = parts[0].strip()
+        rest = parts[1].strip() if len(parts) > 1 else ""
+        if name == "search" and name not in skills:
+            matched = search_skills(skills, rest)
+            if not matched:
+                self.notify(f"No skills matched: {rest}", severity="warning")
+                return
+            lines = [pal(f"[bold #eeeeee]Skills matching `{markup_escape(rest)}`[/]")]
+            for sname, meta in matched.items():
+                src = meta.get("source") or "builtin"
+                lines.append(
+                    f"  • [bold]{markup_escape(str(sname))}[/] {markup_escape(f'[{src}]')} — "
+                    f"{markup_escape(str(meta.get('description') or '(no description)'))}"
+                )
+            self._post_notice("\n".join(lines), markup=True)
+            return
+        if name == "show" and name not in skills:
+            target = next((k for k in skills if k.lower() == rest.lower()), None)
+            if target is None:
+                self.notify(f"Skill not found: {rest}", severity="warning")
+                return
+            meta = skills[target]
+            header = (
+                f"[bold #eeeeee]{markup_escape(meta['name'])}[/] "
+                f"[{markup_escape(meta.get('source', ''))}] · {markup_escape(meta.get('category', 'general'))}\n"
+                f"{markup_escape(meta.get('description', ''))}\n"
+            )
+            self._post_notice(header + "\n" + markup_escape(meta.get("body", "")), markup=True)
+            return
+        self._run_skill_by_name(name, rest)
 
     def key_for(self, action: str, default: str = "") -> str:
         """The first key currently bound to `action` (shown in hints, so they follow rebinding)."""
@@ -3041,6 +3231,9 @@ class RbitApp(App[None]):
         if cmd == "/doctor":
             self._cmd_doctor()
             return True
+        if cmd == "/update":
+            self._cmd_update()
+            return True
         if cmd in ("/todo", "/todos"):
             if arg:
                 self.session.todos.append(TodoItem(id=short_id(), content=arg, status="pending", priority="medium"))
@@ -3272,6 +3465,45 @@ class RbitApp(App[None]):
         else:
             self._post_notice(msg)
 
+    @work(exclusive=True, group="update-check")
+    async def _check_for_updates_on_startup(self) -> None:
+        from .updater import check_github_update
+
+        info = await check_github_update()
+        if not info:
+            return
+        self._available_update = info
+        try:
+            banner = self.query_one("#update-banner", Static)
+            banner.update(
+                f"Доступно обновление rbit v{info.latest} (сейчас v{info.current}) — введите /update"
+            )
+            banner.add_class("visible")
+        except NoMatches:
+            pass
+        self.notify(
+            f"Доступна новая версия rbit v{info.latest} — введите /update",
+            title="Обновление",
+            timeout=8.0,
+        )
+
+    @work(exclusive=True, group="self-update")
+    async def _cmd_update(self) -> None:
+        from .updater import perform_update
+
+        self._post_notice("Проверяю и устанавливаю обновление rbit с GitHub…")
+        ok, msg = await perform_update()
+        if ok:
+            try:
+                self.query_one("#update-banner", Static).remove_class("visible")
+            except NoMatches:
+                pass
+            self._post_notice(msg)
+            self.notify("Обновление завершено", timeout=4.0)
+        else:
+            self._post_notice(msg)
+            self.notify("Не удалось обновить rbit", severity="error", timeout=5.0)
+
     def _cmd_doctor(self) -> None:
         api_ok = (
             "Configured"
@@ -3402,6 +3634,8 @@ class RbitApp(App[None]):
             except Exception as exc:
                 summary_text = self.engine._heuristic_summary(older) + f"\n\n(LLM summary failed: {exc})"
 
+            compacted_cost = round(sum(max(0.0, float(m.cost_usd or 0.0)) for m in older if not m.pinned), 6)
+            compacted_priced = any(m.cost_priced for m in older if not m.pinned)
             summary_msg = ChatMessage(
                 id=short_id(),
                 role="assistant",
@@ -3411,9 +3645,12 @@ class RbitApp(App[None]):
                 agent=self.agent_mode,
                 model=self.config_data.get("model", "rbit/smart-local"),
                 tokens=max(24, count_tokens(summary_text)),
+                cost_usd=compacted_cost,
+                cost_priced=compacted_priced,
             )
             # Pinned messages survive compaction.
             session.messages = [summary_msg, *pinned, *session.messages[-2:]]
+            session.last_context_tokens = self.engine.estimate_request_tokens(session, agent_mode=self.agent_mode)
             self.storage.save_session(session)
             if session is self.session:
                 self._rebuild_chat_view()

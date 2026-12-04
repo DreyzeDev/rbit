@@ -1760,16 +1760,6 @@ def test_autopilot_failure_replies_are_recognised() -> None:
     assert not _reply_was_cut_short("All done: the tests pass.")
 
 
-def test_design_skill_triggers_on_words_not_substrings() -> None:
-    from rbit.agent import _needs_design_direction
-
-    assert not _needs_design_direction("fix the build failure in the parser")  # 'ui' in 'build', 'app' in 'apply'
-    assert not _needs_design_direction("apply the pagination approach and happen to guide the suite")
-    assert _needs_design_direction("make a landing page")
-    assert _needs_design_direction("сделай страницу")  # Russian stems still match
-    assert not _needs_design_direction("make a landing page with #ff0000 accents")  # a hex colour is direction
-
-
 def test_provider_model_listing_survives_odd_pricing_shapes() -> None:
     import httpx
 
