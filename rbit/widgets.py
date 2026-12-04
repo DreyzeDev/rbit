@@ -1360,9 +1360,12 @@ class AutocompletePopup(OptionList):
         self.values = matches
         self.clear_options()
         for rel in matches:
-            label = Text()
+            label = Text(no_wrap=True, overflow="ellipsis")
             label.append(f"@{clean(rel)}", style=pal("#eeeeee"))
-            self.add_option(Option(label, id=rel))
+            row = Table.grid(expand=True)
+            row.add_column(ratio=1, no_wrap=True, overflow="ellipsis")
+            row.add_row(label)  # a Table cell keeps it on one line; bare Text gets re-wrapped
+            self.add_option(Option(row, id=rel))
         self.highlighted = 0
         self.display = True
 

@@ -677,3 +677,19 @@ async def test_previewing_themes_of_the_same_mode_does_not_rebuild_the_chat(tmp_
             assert rebuilds == [1]  # dark -> light does need it
     finally:
         palette.set_mode("rbit-dark", True)
+
+
+def test_list_rows_are_single_line_with_ellipsis():
+    from rich.console import Console
+
+    from rich.text import Text
+
+    from rbit.modals import _one_line, _two_col_option
+
+    con = Console(width=40, record=False, force_terminal=False)
+    long = "очень длинное название " * 8
+    for row in (_two_col_option(long, "2 msg · 2026-12-04 22:44"), _one_line(Text(long))):
+        lines = con.render_lines(row, con.options, pad=False)
+        assert len(lines) == 1
+    two = "".join(s.text for s in con.render_lines(_two_col_option(long, "medium"), con.options, pad=False)[0])
+    assert two.rstrip().endswith("medium") and "…" in two

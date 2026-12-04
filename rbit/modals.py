@@ -74,8 +74,9 @@ def format_context_window(tokens: int) -> str:
 
 def _modal_header(title: str) -> Table:
     grid = Table.grid(expand=True)
-    grid.add_column(justify="left", ratio=1)
-    grid.add_column(justify="right")
+    # one line per row: a long name ends in an ellipsis instead of wrapping into the next row's space
+    grid.add_column(justify="left", ratio=1, no_wrap=True, overflow="ellipsis")
+    grid.add_column(justify="right", no_wrap=True)
     grid.add_row(Text(title, style=pal("bold #eeeeee")), Text("esc", style=pal("#808080")))
     return grid
 
@@ -122,16 +123,28 @@ _PERMISSION_TITLES = {
 }
 
 
-def _two_col_option(left_text: str, right_text: str = "", active_dot: bool = False) -> Table:
+def _one_line(text: Text) -> Table:
+    """A single-line row: Textual's OptionList re-wraps bare Text, a Table cell honours no_wrap."""
+    text.no_wrap = True
+    text.overflow = "ellipsis"
     grid = Table.grid(expand=True)
-    grid.add_column(justify="left", ratio=1)
-    grid.add_column(justify="right")
-    ltxt = Text()
+    grid.add_column(ratio=1, no_wrap=True, overflow="ellipsis")
+    grid.add_row(text)
+    return grid
+
+
+def _two_col_option(left_text: str, right_text: str = "", active_dot: bool = False) -> Table:
+    left_text, right_text = clean(left_text), clean(right_text)  # titles, todos and labels come from sessions and models
+    grid = Table.grid(expand=True)
+    grid.add_column(justify="left", ratio=1, no_wrap=True, overflow="ellipsis")
+    grid.add_column(width=2)  # gap so a truncated title never touches the right-hand label
+    grid.add_column(justify="right", no_wrap=True)
+    ltxt = Text(no_wrap=True, overflow="ellipsis")
     if active_dot:
         ltxt.append("• ", style="bold")
-    ltxt.append(left_text)
-    rtxt = Text(right_text, style="italic")  # not `dim`: that is unreadable on the orange highlight
-    grid.add_row(ltxt, rtxt)
+    ltxt.append(left_text.replace("\n", " "))
+    rtxt = Text(right_text, style="italic", no_wrap=True)  # not `dim`: that is unreadable on the orange highlight
+    grid.add_row(ltxt, "", rtxt)
     return grid
 
 
@@ -234,7 +247,7 @@ class PromptHistoryModal(ModalScreen[str | None]):
                 option_id = f"h{len(self._prompts)}"
                 self._prompts[option_id] = item
                 # Text, not str: prompts may contain "[...]" which is markup.
-                ol.add_option(Option(Text(item[:160].replace("\n", " ")), id=option_id))
+                ol.add_option(Option(_one_line(Text(clean(item)[:160].replace("\n", " "))), id=option_id))
         if not ol.option_count:
             empty = "No matching prompts." if self._query else "No prompt history yet."
             ol.add_option(Option(Text(empty, style=pal("#808080")), disabled=True))

@@ -152,7 +152,8 @@ async def test_history_modal_returns_full_prompt_newest_first(tmp_path: Path) ->
         await pilot.pause()
         olist = modal.query_one("#history-list")
         assert olist.option_count == 3
-        assert str(olist.get_option_at_index(2).prompt) == "oldest"  # type: ignore[union-attr]
+        row = olist.get_option_at_index(2).prompt  # type: ignore[union-attr]
+        assert row.columns[0]._cells[0].plain == "oldest"  # type: ignore[union-attr]  # single-line Table row
         olist.focus()
         await pilot.press("enter")
         await pilot.pause()

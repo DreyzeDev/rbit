@@ -627,7 +627,7 @@ OptionList > .option-list--option-highlighted {
 
 
 /* --- Short terminals (under 24 lines): tighter dialogs, so every choice and key hint stays visible --- */
-.oc-modal { overflow-y: auto; }
+.short-height .oc-modal-list, .short-height #palette-list { max-height: 10; }
 .compact-height .oc-modal { padding: 0 2; max-height: 100%; }
 .compact-height .oc-modal-header { margin-bottom: 0; }
 .compact-height .oc-modal-foot { margin-top: 0; }
@@ -639,6 +639,7 @@ OptionList > .option-list--option-highlighted {
 .compact-height .oc-modal-search { margin-bottom: 0; }
 .compact-height .oc-btn-row { margin-top: 0; height: 1; }
 .compact-height .oc-btn-row Button { height: 1; min-width: 10; border: none; margin-right: 1; }
+.compact-height .oc-modal-list, .compact-height #palette-list { max-height: 5; }
 .compact-height #prompt-meta-row { display: none; }
 .compact-height #prompt-box { padding: 0 1; }
 """
@@ -853,6 +854,7 @@ class RbitApp(App[None]):
 
     def on_mount(self) -> None:
         self.set_class(self.size.height < 24, "compact-height")
+        self.set_class(self.size.height < 34, "short-height")
         acquired, other_pid = self.storage.acquire_lock()
         if not acquired:
             self.notify(
@@ -1256,6 +1258,7 @@ class RbitApp(App[None]):
 
     def on_resize(self, event: events.Resize) -> None:
         self.set_class(self.size.height < 24, "compact-height")
+        self.set_class(self.size.height < 34, "short-height")
         self._update_layout_mode()
 
     def on_screen_suspend(self, event: events.ScreenSuspend) -> None:
