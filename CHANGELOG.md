@@ -10,6 +10,7 @@ All notable changes to rbit are documented here. The format follows
 
 ### Added
 
+- TUI: PageUp/PageDown scroll the chat while the prompt is focused; an interrupted reply no longer says "streaming..." or posts a duplicate notice; short terminals (<30 rows) hide the header and hint line so the chat keeps room; the agent's first-step status says "plan:" instead of the Russian word.
 - TUI (closer to opencode): the user's message is a full-width card, diff tints run to the right edge, one blank line between chat blocks, a more compact prompt box, the sidebar auto-shows only from 120 columns, and a custom localhost endpoint no longer shows an "Ollama offline" block.
 - **Model & Provider Deletion:** delete individual cached models (`Del` / `Ctrl+D`) or entire providers (`Ctrl+X`) in `F2` (`ModelSelectorModal`), clear cached models on `Reset to Local` in `/connect`, and manage via `rbit models --remove / --remove-provider / --clear`.
 

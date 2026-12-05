@@ -1769,7 +1769,7 @@ class AgentEngine:
                     first_line = next((ln.strip() for ln in content.splitlines() if ln.strip()), "")
                     if first_line:
                         try:
-                            await on_status(f"план: {first_line[:64]}")
+                            await on_status(f"plan: {first_line[:64]}")
                         except Exception:
                             logger.debug("status hook failed", exc_info=True)
 

@@ -766,3 +766,38 @@ def test_edit_and_command_cards_are_blocks_but_lookups_stay_plain() -> None:
     assert ToolCallCard(edit).has_class("block")
     assert not ToolCallCard(read).has_class("block")
     assert ToolCallCard(bash).has_class("block")
+
+
+@pytest.mark.asyncio
+async def test_pageup_scrolls_the_chat_while_the_prompt_is_focused(tmp_path: Path) -> None:
+    from rbit.models import ChatMessage
+    from rbit.widgets import ChatScroll
+
+    sess = Session()
+    sess.messages = [
+        ChatMessage(id=f"m{i}", role="user" if i % 2 == 0 else "assistant", content=f"message number {i}\n\nmore text") for i in range(40)
+    ]
+    app = RbitApp(workspace=tmp_path, initial_session=sess)
+    async with app.run_test(size=(120, 40)) as pilot:
+        await pilot.pause(0.6)
+        scroll = app.query_one("#chat-scroll", ChatScroll)
+        scroll.scroll_end(animate=False)
+        await pilot.pause(0.3)
+        bottom = scroll.scroll_y
+        assert bottom > 0
+        app.query_one("#prompt-input").focus()
+        await pilot.press("pageup")
+        await pilot.pause(0.2)
+        assert scroll.scroll_y < bottom
+        await pilot.press("pagedown")
+        await pilot.pause(0.2)
+        assert scroll.scroll_y > 0
+
+
+def test_interrupted_reply_footer_does_not_say_streaming() -> None:
+    from rbit.models import ChatMessage
+    from rbit.widgets import AssistantMessageCard
+
+    msg = ChatMessage(id="a", role="assistant", content="part", interrupted=True)
+    text = AssistantMessageCard(msg, live=True)._build_meta_text().plain
+    assert "interrupted" in text and "streaming" not in text

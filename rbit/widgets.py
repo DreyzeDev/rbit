@@ -980,7 +980,7 @@ class AssistantMessageCard(Vertical):
         meta.append("▣ ", style=f"bold {agent_accent(self.msg.agent)}")
         if self.msg.duration_s > 0:
             suffix = f" · {self.msg.duration_s:.1f}s"
-        elif self._live:
+        elif self._live and not self.msg.interrupted:
             suffix = " · streaming..."
         else:
             suffix = ""

@@ -687,6 +687,8 @@ OptionList > .option-list--option-highlighted {
 .compact-height .oc-btn-row { margin-top: 0; height: 1; }
 .compact-height .oc-btn-row Button { height: 1; min-width: 10; border: none; margin-right: 1; }
 .compact-height .oc-modal-list, .compact-height #palette-list { max-height: 5; }
+.tight-height #prompt-meta-row { margin-top: 0; }
+.tight-height #prompt-sub-hints { display: none; }
 .compact-height #prompt-meta-row { display: none; }
 .compact-height #prompt-box { padding: 0 1; }
 """
@@ -743,6 +745,8 @@ class RbitApp(App[None]):
         Binding("f9,ctrl+shift+right", "sidebar_wider", "Sidebar wider", show=False),
         Binding("f8,ctrl+shift+left", "sidebar_narrower", "Sidebar narrower", show=False),
         Binding("f1", "show_help", "Help", show=False),
+        Binding("pageup", "chat_page_up", "Scroll up", show=False),
+        Binding("pagedown", "chat_page_down", "Scroll down", show=False),
         Binding("escape", "interrupt_or_close", "Interrupt", show=False),
         Binding("ctrl+q", "quit", "Quit", show=False),
     ]
@@ -903,6 +907,7 @@ class RbitApp(App[None]):
     def on_mount(self) -> None:
         self.set_class(self.size.height < 24, "compact-height")
         self.set_class(self.size.height < 34, "short-height")
+        self.set_class(self.size.height < 30, "tight-height")
         acquired, other_pid = self.storage.acquire_lock()
         if not acquired:
             self.notify(
@@ -1299,7 +1304,7 @@ class RbitApp(App[None]):
             stage.add_class("is-session")
             logo.display = False
             tip.display = False
-            header.display = self.size.height >= 12
+            header.display = self.size.height >= 30
             scroll.display = True
             # Like opencode: the sidebar only auto-shows when the terminal is wide enough for chat + panel.
             sidebar.display = bool(self.config_data.get("sidebar_visible", True)) and self.size.width >= 120
@@ -1309,6 +1314,7 @@ class RbitApp(App[None]):
     def on_resize(self, event: events.Resize) -> None:
         self.set_class(self.size.height < 24, "compact-height")
         self.set_class(self.size.height < 34, "short-height")
+        self.set_class(self.size.height < 30, "tight-height")
         self._update_layout_mode()
 
     def on_screen_suspend(self, event: events.ScreenSuspend) -> None:
@@ -1553,8 +1559,29 @@ class RbitApp(App[None]):
             self.busy_status = ""
             self._queued_prompts.clear()  # interrupt means stop everything
             self._busy_worker = None
-            self._post_notice("Interrupted by user (esc).")
+            last = self.session.messages[-1] if self.session.messages else None
+            if not (last is not None and last.role == "assistant" and last.interrupted):
+                self._post_notice("Interrupted by user (esc).")  # otherwise the reply card already says "interrupted"
             self._sync_ui()
+
+    def action_chat_page_up(self) -> None:
+        """PageUp scrolls the chat even while the prompt has the focus (like opencode)."""
+        self._scroll_chat(-1)
+
+    def action_chat_page_down(self) -> None:
+        self._scroll_chat(1)
+
+    def _scroll_chat(self, direction: int) -> None:
+        if len(self.screen_stack) > 1:
+            return  # a modal owns the keyboard
+        try:
+            scroll = self.query_one("#chat-scroll", ChatScroll)
+        except NoMatches:
+            return
+        if direction < 0:
+            scroll.scroll_page_up(animate=False)
+        else:
+            scroll.scroll_page_down(animate=False)
 
     # --- Autocomplete ---
     @on(Input.Changed, "#prompt-input")
