@@ -645,6 +645,12 @@ class ToolCallCard(Static):
         self.stop_state = "running" if record.pid else ""
         if record.diff or record.name in ("todowrite", "bash"):
             self.expanded = True
+        self.set_class(self._is_block(record), "block")
+
+    @staticmethod
+    def _is_block(record: ToolCallRecord) -> bool:
+        """Edits and commands with output are drawn as a card (one-line lookups stay plain)."""
+        return bool(record.diff) or (record.name == "bash" and bool(record.output))
 
     def action_toggle_expanded(self) -> None:
         self.expanded = not self.expanded
@@ -655,6 +661,7 @@ class ToolCallCard(Static):
             self.stop_state = "running"
         if record.diff or record.name in ("todowrite", "bash"):
             self.expanded = True
+        self.set_class(self._is_block(record), "block")
         self.refresh(layout=True)
 
     def mark_stopped(self) -> None:

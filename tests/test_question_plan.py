@@ -754,3 +754,15 @@ async def test_sidebar_hides_below_120_columns_and_custom_local_endpoint_is_not_
         app._sync_ui()
         await pilot.pause(0.3)
         assert not app.query_one("#sb-ollama").display
+
+
+def test_edit_and_command_cards_are_blocks_but_lookups_stay_plain() -> None:
+    from rbit.models import ToolCallRecord
+    from rbit.widgets import ToolCallCard
+
+    edit = ToolCallRecord(id="1", name="edit", arguments={"filePath": "a.py"}, status="ok", summary="a.py (+1 -1)", diff="@@ -1 +1 @@\n-a\n+b\n")
+    read = ToolCallRecord(id="2", name="read", arguments={"filePath": "a.py"}, status="ok", summary="a.py")
+    bash = ToolCallRecord(id="3", name="bash", arguments={"command": "ls"}, status="ok", summary="ls", output="x")
+    assert ToolCallCard(edit).has_class("block")
+    assert not ToolCallCard(read).has_class("block")
+    assert ToolCallCard(bash).has_class("block")

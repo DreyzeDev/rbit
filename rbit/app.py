@@ -245,7 +245,7 @@ Screen {
 #chat-scroll {
     width: 1fr;
     height: 1fr;
-    padding: 1 3 0 3;
+    padding: 1 3 1 3;
     scrollbar-size-vertical: 1;
     scrollbar-background: transparent;
     scrollbar-background-hover: transparent;
@@ -281,6 +281,16 @@ Screen {
 
 .tool-card:hover {
     background: #101010;
+}
+
+.tool-card.block {
+    background: #141414;
+    padding: 1 2;
+    margin: 1 0;
+}
+
+.tool-card.block:hover {
+    background: #181818;
 }
 
 .thinking-line {
@@ -319,7 +329,8 @@ Screen {
 .assistant-md MarkdownH1,
 .assistant-md MarkdownH2,
 .assistant-md MarkdownH3 {
-    margin: 1 0 0 0;
+    margin: 1 0 1 0;
+    text-style: bold;
 }
 
 .system-notice {
@@ -633,6 +644,7 @@ OptionList > .option-list--option-highlighted {
 .-theme-rbit-light .user-card.mode-build { border-left: thick #b9570a; }
 .-theme-rbit-light .user-card.mode-plan { border-left: thick #1f5fbf; }
 .-theme-rbit-light .tool-card:hover { background: #f0f0f0; }
+.-theme-rbit-light .tool-card.block { background: #efefef; }
 .-theme-rbit-light .assistant-md MarkdownFence { background: #f3f3f6; color: #1a1a1a; }
 .-theme-rbit-light .system-notice { color: #505050; }
 .-theme-rbit-light #prompt-box, .-theme-rbit-light #autocomplete-popup, .-theme-rbit-light .oc-modal { border: round #cfcfcf; }
