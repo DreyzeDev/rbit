@@ -693,3 +693,30 @@ def test_list_rows_are_single_line_with_ellipsis():
         assert len(lines) == 1
     two = "".join(s.text for s in con.render_lines(_two_col_option(long, "medium"), con.options, pad=False)[0])
     assert two.rstrip().endswith("medium") and "…" in two
+
+
+@pytest.mark.asyncio
+async def test_typing_does_not_relayout_the_screen(tmp_path: Path) -> None:
+    """Each keystroke used to reflow every widget (virtual_size is a layout reactive)."""
+    from textual.widget import Widget
+
+    layouts: list[str] = []
+    orig = Widget.refresh
+
+    def spy(self, *args, layout=False, **kwargs):  # type: ignore[no-untyped-def]
+        if layout and type(self).__name__ == "PromptInput":
+            layouts.append("x")
+        return orig(self, *args, layout=layout, **kwargs)
+
+    Widget.refresh = spy  # type: ignore[method-assign]
+    try:
+        app = RbitApp(workspace=tmp_path)
+        async with app.run_test(size=(120, 40)) as pilot:
+            await pilot.pause(0.2)
+            layouts.clear()
+            for ch in "hello world":
+                await pilot.press(ch if ch != " " else "space")
+            assert layouts == []
+            assert app.query_one("#prompt-input").value == "hello world"  # type: ignore[attr-defined]
+    finally:
+        Widget.refresh = orig  # type: ignore[method-assign]

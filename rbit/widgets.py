@@ -369,6 +369,24 @@ class PromptInput(Input):
     truncating long prompts (code, logs, big messages) pasted from the
     clipboard. Lines are joined with spaces since the input is single-line."""
 
+    def _watch_value(self, value: str) -> None:
+        """Like Input._watch_value, but typing never re-lays-out the whole screen.
+
+        The stock watcher assigns `virtual_size`, a layout-refreshing reactive, on every keystroke;
+        with a long chat that reflowed every message widget per character (~60 ms of lag)."""
+        from textual.geometry import Size
+
+        self.set_reactive(Input.virtual_size, Size(self.content_width, 1))
+        self._suggestion = ""
+        if self.suggester and value:
+            self.run_worker(self.suggester._get_suggestion(self, value))
+        if self.styles.auto_dimensions:
+            self.refresh(layout=True)
+        else:
+            self.refresh()
+        validation_result = self.validate(value) if "changed" in self.validate_on else None
+        self.post_message(self.Changed(self, value, validation_result))
+
     def _on_paste(self, event: events.Paste) -> None:
         text = event.text
         if text.strip():
