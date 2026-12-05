@@ -257,9 +257,9 @@ Screen {
 }
 
 .user-card {
-    background: transparent;
+    background: #141414;
     border-left: thick #3a3a3a;
-    padding: 0 2;
+    padding: 1 2;
     margin: 1 0;
     height: auto;
 }
@@ -291,7 +291,7 @@ Screen {
 
 .assistant-card {
     padding: 0 1 0 2;
-    margin: 0 0 1 0;
+    margin: 0;
     height: auto;
 }
 
@@ -397,7 +397,7 @@ Screen {
     width: 100%;
     height: 1;
     margin-top: 1;
-    margin-bottom: 1;
+    margin-bottom: 0;
 }
 
 #agent-badge {
@@ -629,7 +629,7 @@ OptionList > .option-list--option-highlighted {
 .-theme-rbit-light #session-header { border-bottom: solid #dcdcdc; }
 .-theme-rbit-light #sidebar { border-left: solid #dcdcdc; }
 .-theme-rbit-light .sb-block { border-bottom: solid #e2e2e2; }
-.-theme-rbit-light .user-card { border-left: thick #c0c0c0; }
+.-theme-rbit-light .user-card { border-left: thick #c0c0c0; background: #efefef; }
 .-theme-rbit-light .user-card.mode-build { border-left: thick #b9570a; }
 .-theme-rbit-light .user-card.mode-plan { border-left: thick #1f5fbf; }
 .-theme-rbit-light .tool-card:hover { background: #f0f0f0; }
@@ -1289,7 +1289,8 @@ class RbitApp(App[None]):
             tip.display = False
             header.display = self.size.height >= 12
             scroll.display = True
-            sidebar.display = bool(self.config_data.get("sidebar_visible", True)) and not self._is_compact
+            # Like opencode: the sidebar only auto-shows when the terminal is wide enough for chat + panel.
+            sidebar.display = bool(self.config_data.get("sidebar_visible", True)) and self.size.width >= 120
             sidebar.styles.width = self._sidebar_width
         self._refresh_mascot()
 

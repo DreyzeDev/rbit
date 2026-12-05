@@ -720,3 +720,37 @@ async def test_typing_does_not_relayout_the_screen(tmp_path: Path) -> None:
             assert app.query_one("#prompt-input").value == "hello world"  # type: ignore[attr-defined]
     finally:
         Widget.refresh = orig  # type: ignore[method-assign]
+
+
+def test_diff_tint_runs_to_the_right_edge() -> None:
+    from rbit.widgets import _FullWidthDiff, _render_unified_diff
+
+    diff = "--- a/x.py\n+++ b/x.py\n@@ -1,2 +1,2 @@\n def f():\n-    return 1\n+    return 2\n"
+    con = Console(width=40, force_terminal=False)
+    lines = con.render_lines(_FullWidthDiff(_render_unified_diff(diff)), con.options, pad=False)
+    assert len(lines) == 3
+    widths = [sum(len(seg.text) for seg in line) for line in lines]
+    assert widths[1] == widths[2] == 40  # added / removed lines are padded with their tint
+    assert widths[0] < 40  # context lines are not
+
+
+@pytest.mark.asyncio
+async def test_sidebar_hides_below_120_columns_and_custom_local_endpoint_is_not_ollama(tmp_path: Path) -> None:
+    from rbit.models import ChatMessage, ModelInfo
+    from rbit.widgets import SidebarPanel
+
+    sess = Session()
+    sess.messages = [ChatMessage(id="u1", role="user", content="hi")]
+    app = RbitApp(workspace=tmp_path, initial_session=sess)
+    async with app.run_test(size=(118, 40)) as pilot:
+        await pilot.pause(0.3)
+        assert not app.query_one(SidebarPanel).display
+    app = RbitApp(workspace=tmp_path, initial_session=sess)
+    async with app.run_test(size=(130, 40)) as pilot:
+        await pilot.pause(0.3)
+        assert app.query_one(SidebarPanel).display
+        app.engine.extra_models = [ModelInfo(id="mock", name="mock", provider="Ollama")]  # a custom localhost endpoint
+        app.engine.ollama_online = False
+        app._sync_ui()
+        await pilot.pause(0.3)
+        assert not app.query_one("#sb-ollama").display

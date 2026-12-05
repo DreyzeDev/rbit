@@ -11,7 +11,7 @@ import time
 from pathlib import Path
 from typing import Any
 
-from rich.console import Group
+from rich.console import Console, ConsoleOptions, Group, RenderResult
 from rich.style import Style
 from rich.table import Table
 from rich.text import Text
@@ -560,6 +560,29 @@ def _render_unified_diff(diff_text: str) -> Text:
     return out
 
 
+class _FullWidthDiff:
+    """Renders a diff Text so that each added/removed line's tint runs to the right edge (like a card)."""
+
+    def __init__(self, text: Text) -> None:
+        self.text = text
+
+    def __rich_console__(self, console: Console, options: ConsoleOptions) -> RenderResult:
+        width = options.max_width
+        for line in self.text.split("\n", allow_blank=False):
+            bg = ""
+            for span in reversed(line.spans):
+                style = str(span.style)
+                if " on " in style:
+                    bg = "on " + style.split(" on ", 1)[1]
+                    break
+            line.no_wrap = True
+            line.overflow = "ellipsis"
+            gap = width - line.cell_len
+            if bg and gap > 0:
+                line.append(" " * gap, style=bg)
+            yield line
+
+
 def _append_counts(target: Text, summary: str, base_style: str | None = None) -> None:
     """Appends a tool summary, tinting the `(+N -M)` counters green/red."""
     base_style = base_style or pal("#808080")
@@ -775,7 +798,7 @@ class ToolCallCard(Static):
             if not self.expanded:
                 return Group(header)
             if rec.diff:
-                return Group(header, _render_unified_diff(rec.diff))
+                return Group(header, _FullWidthDiff(_render_unified_diff(rec.diff)))
             if rec.output:
                 return Group(header, Text(rec.output, style=err_color if is_err else pal("#808080")))
             return Group(header)
@@ -1277,7 +1300,8 @@ class SidebarPanel(Vertical):
             lsp_block.update(lsp)
 
         # 4b. Ollama (hidden when unused)
-        local_models = [m for m in (extra_models or []) if "ollama" in m.provider.lower()]
+        # only models found by Ollama discovery: a custom OpenAI-compatible endpoint on localhost is labelled "Ollama" too
+        local_models = [m for m in (extra_models or []) if m.provider == "Ollama Local"]
         ollama_block = self.query_one("#sb-ollama", Static)
         ollama_block.display = ollama_online is True or bool(local_models)
         if ollama_block.display:
