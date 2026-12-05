@@ -281,9 +281,25 @@ async def test_permission_dialog_is_plain_and_untrusted_has_no_standing_yes(tmp_
         lines = [str(w.render()) for w in app.screen.query(".oc-key-line")]
         assert any("allow once" in ln for ln in lines) and any("allow ALL commands this session" in ln for ln in lines)
         assert not app.screen.query(".oc-perm-body")  # the heavy side-bar block is gone
+        buttons = str(app.screen.query_one("#perm-buttons").render())
+        assert "Allow once" in buttons and "Reject" in buttons and "Always allow 'git status…'" in buttons
         await pilot.press("escape")
         await pilot.pause(0.2)
         assert results == ["deny"]
+
+        # buttons: → moves the highlight, enter confirms it
+        results.clear()
+        app.push_screen(PermissionModal("bash", "git status", command="git status"), results.append)
+        await pilot.pause(0.9)
+        await pilot.press("right", "enter")
+        await pilot.pause(0.2)
+        assert results == ["prefix"]
+        results.clear()
+        app.push_screen(PermissionModal("edit", "src/a.py (+3 -1)"), results.append)
+        await pilot.pause(0.9)
+        await pilot.press("enter")  # the first button is "Allow once"
+        await pilot.pause(0.2)
+        assert results == ["once"]
 
 
 def test_format_notice_styles_titles_bold_and_code_without_showing_markers() -> None:

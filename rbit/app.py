@@ -578,6 +578,31 @@ OptionList > .option-list--option-highlighted {
     margin: 0 0 1 0;
 }
 
+PermissionModal {
+    align: center bottom;
+    background: transparent;
+}
+
+.oc-perm-dock {
+    width: 100%;
+    height: auto;
+    max-height: 100%;
+    background: #141414;
+    border-left: thick #fab283;
+    padding: 1 2;
+    margin: 0 3 1 3;
+}
+
+.oc-perm-head, .oc-perm-title { width: 100%; height: 1; }
+.oc-perm-title { color: #808080; padding-left: 2; margin-bottom: 1; }
+.oc-perm-buttons { width: 100%; height: 1; margin: 1 0; }
+.-theme-rbit-light .oc-perm-dock { background: #efefef; border-left: thick #b9570a; }
+.-theme-rbit-contrast .oc-perm-dock { background: #101010; border-left: thick #ffd166; }
+.tight-height .oc-perm-dock { padding: 0 2; margin: 0 1; }
+.tight-height .oc-perm-title { display: none; }
+.tight-height .oc-perm-buttons { margin: 0; }
+.tight-height .oc-perm-note { display: none; }
+
 .oc-perm-body {
     width: 100%;
     height: auto;

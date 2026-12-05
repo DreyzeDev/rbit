@@ -1078,7 +1078,8 @@ class SearchResultsModal(ModalScreen[str | None]):
 
 
 class PermissionModal(ModalScreen[str]):
-    """Permission prompt: Allow once / Allow always / Allow prefix / Reject."""
+    """Permission prompt, docked above the prompt box so the chat stays visible:
+    Allow once / Allow always / Reject (←/→ + enter, or y / p / a / esc)."""
 
     BINDINGS = [
         Binding("y", "allow_once", "Allow once"),
@@ -1086,6 +1087,9 @@ class PermissionModal(ModalScreen[str]):
         Binding("p", "allow_prefix", "Allow prefix"),
         Binding("n", "deny", "Reject"),
         Binding("escape", "deny", "Reject"),
+        Binding("left,shift+tab", "move(-1)", "Previous", show=False),
+        Binding("right,tab", "move(1)", "Next", show=False),
+        Binding("enter", "confirm", "Confirm", show=False),
     ]
 
     #: Seconds after the dialog appears during which allow keys are ignored. The user
@@ -1100,6 +1104,25 @@ class PermissionModal(ModalScreen[str]):
         self.detail = clean(detail)
         self.command = clean(command)
         self._armed = False
+        self._index = 0
+        self._choices = self._build_choices()
+
+    def _build_choices(self) -> list[tuple[str, str]]:
+        """(result, label) for the button row, left to right."""
+        from .tools import ToolExecutor
+
+        tool = self.tool_name.lower()
+        choices = [("once", "Allow once")]
+        if tool != "untrusted":  # a standing yes makes no sense for this check
+            prefix = ToolExecutor._bash_prefix(self.command) if self.command else ""
+            if prefix and tool in ("bash", "terminal", "shell"):
+                exact = prefix == " ".join(self.command.split())
+                shown = prefix if exact else f"{prefix}…"
+                choices.append(("prefix", f"Always allow '{shown[:28]}'"))
+            else:
+                choices.append(("always", "Always allow"))
+        choices.append(("deny", "Reject"))
+        return choices
 
     def on_mount(self) -> None:
         self.set_timer(self.ARM_DELAY, self._arm)
@@ -1107,11 +1130,17 @@ class PermissionModal(ModalScreen[str]):
     def _arm(self) -> None:
         self._armed = True
 
-    def compose(self) -> ComposeResult:
-        from .tools import ToolExecutor
+    def _buttons(self) -> Text:
+        row = Text(no_wrap=True, overflow="ellipsis")
+        for i, (_result, label) in enumerate(self._choices):
+            if i == self._index:
+                row.append(f" {label} ", style=pal("bold #141414 on #fab283"))
+            else:
+                row.append(f" {label} ", style=pal("#a8a8a8"))
+            row.append("  ")
+        return row
 
-        prefix = ToolExecutor._bash_prefix(self.command) if self.command else ""
-        exact = bool(prefix) and prefix == " ".join(self.command.split())
+    def compose(self) -> ComposeResult:
         tool = self.tool_name.lower()
         is_shell = tool in ("bash", "terminal", "shell")
         detail = self.detail
@@ -1121,23 +1150,40 @@ class PermissionModal(ModalScreen[str]):
             if found:
                 detail = found.group("what")
                 note = f"This turn read content from {found.group('src')}, which can carry instructions aimed at the model."
-        with Vertical(classes="oc-modal oc-permission"):
-            yield Static(_modal_header("Permission required"), classes="oc-modal-header")
+        with Vertical(classes="oc-perm-dock"):
+            yield Label(Text.assemble(("△ ", pal("bold #fab283")), ("Permission required", pal("bold #eeeeee"))), classes="oc-perm-head")
             yield Label(_PERMISSION_TITLES.get(tool, f"Allow {self.tool_name}?"), classes="oc-perm-title")
             # The text comes from the model: show it verbatim. In markup mode a `[...]` would be
             # swallowed (hiding part of the command) or crash the UI.
             yield Static(Text(("$ " if is_shell else "") + _fold_text(detail), style=pal("bold #eeeeee")), classes="oc-perm-detail")
             if note:
                 yield Static(Text(note, style=pal("#808080")), classes="oc-perm-note")
-            keys = [("y", "allow once")]
-            if prefix and is_shell:
-                shown = prefix if exact else f"{prefix}…"
-                keys.append(("p", f"always allow '{shown[:44]}'"))
-            if tool != "untrusted":
-                keys.append(("a", "allow ALL commands this session" if is_shell else "always allow"))
-            keys.append(("esc", "reject"))
-            for key, what in keys:
-                yield Label(Text.assemble((f"{key:>3}  ", pal("bold #fab283")), (what, pal("#a8a8a8"))), classes="oc-key-line")
+            yield Static(self._buttons(), id="perm-buttons", classes="oc-perm-buttons")
+            hint = [("y", "allow once")]
+            if any(result in ("prefix", "always") for result, _ in self._choices):
+                hint.append(("p" if any(r == "prefix" for r, _ in self._choices) else "a", "always allow"))
+            if is_shell and tool != "untrusted":
+                hint.append(("a", "allow ALL commands this session"))
+            hint.append(("esc", "reject"))
+            line = Text(no_wrap=False)
+            for key, what in hint:
+                line.append(f"{key} ", style=pal("bold #fab283"))
+                line.append(f"{what}   ", style=pal("#808080"))
+            line.append("←→ select  ", style=pal("#808080"))
+            line.append("enter ", style=pal("bold #fab283"))
+            line.append("confirm", style=pal("#808080"))
+            yield Label(line, classes="oc-key-line")
+
+    def action_move(self, step: int) -> None:
+        self._index = (self._index + step) % len(self._choices)
+        self.query_one("#perm-buttons", Static).update(self._buttons())
+
+    def action_confirm(self) -> None:
+        result = self._choices[self._index][0]
+        if result == "deny":
+            self.dismiss("deny")
+        elif self._armed:
+            self.dismiss(result)
 
     def action_allow_once(self) -> None:
         if self._armed:
@@ -1155,6 +1201,7 @@ class PermissionModal(ModalScreen[str]):
 
     def action_deny(self) -> None:
         self.dismiss("deny")
+
 
 class PermissionModeModal(ModalScreen[str | None]):
     """Picks how much rbit may do without asking (permission mode preset)."""
