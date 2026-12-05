@@ -290,7 +290,7 @@ Screen {
 }
 
 .assistant-card {
-    padding: 0 1 1 2;
+    padding: 0 1 0 2;
     margin: 0 0 1 0;
     height: auto;
 }
@@ -4198,7 +4198,8 @@ class RbitApp(App[None]):
                 for rel, st in session.modified_files.items()
                 if getattr(self, "_files_at_turn_start", {}).get(rel) != st
             }
-            if changed_files and self.config_data.get("turn_recap", True):
+            # One changed file is already on its edit card and in the sidebar: only recap several.
+            if len(changed_files) > 1 and self.config_data.get("turn_recap", True):
                 lines = ["Files changed this turn:"]
                 for rel, st in list(changed_files.items())[-12:]:
                     lines.append(f"  • {rel}  [+{st.added} -{st.removed}]")
