@@ -1,20 +1,21 @@
 import type { Project } from "@shared/types";
 import { Button, Chip, EmptyState, Spinner } from "@/components/ui";
 import { IconFolder, IconPin, IconPlus, IconTrash } from "@/components/Icons";
-import { useSidecar } from "@/lib/useProjects";
+import type { SidecarStatus } from "@shared/types";
 
 interface Props {
   projects: Project[] | null;
   error: string | null;
   activeId: string | null;
+  status: SidecarStatus | null;
+  onRetry: () => void;
   onAdd: () => void;
   onOpen: (id: string) => void;
   onPin: (id: string, pinned: boolean) => void;
   onRemove: (id: string) => void;
 }
 
-function CoreStatus({ projectId }: { projectId: string }) {
-  const { status, retry } = useSidecar(projectId);
+function CoreStatus({ status, retry }: { status: SidecarStatus | null; retry: () => void }) {
   if (!status || status.state === "starting") {
     return (
       <div className="row">
@@ -41,7 +42,7 @@ function CoreStatus({ projectId }: { projectId: string }) {
   );
 }
 
-export function ProjectsPage({ projects, error, activeId, onAdd, onOpen, onPin, onRemove }: Props) {
+export function ProjectsPage({ projects, error, activeId, status, onRetry, onAdd, onOpen, onPin, onRemove }: Props) {
   return (
     <div className="page">
       <div className="row row--between" style={{ marginBottom: 8 }}>
@@ -75,7 +76,7 @@ export function ProjectsPage({ projects, error, activeId, onAdd, onOpen, onPin, 
               </div>
               {activeId === p.id && (
                 <div style={{ padding: "0 16px 14px" }}>
-                  <CoreStatus projectId={p.id} />
+                  <CoreStatus status={status} retry={onRetry} />
                 </div>
               )}
             </div>

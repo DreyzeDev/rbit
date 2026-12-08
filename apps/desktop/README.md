@@ -22,6 +22,6 @@ The older prototype in `../desktop` is left untouched until this app reaches par
 
 ## Status
 
-Phase 1 (audit) and Phase 2 (foundation: app shell, design system, projects, core
-sidecar) are done. Sessions, the agent workspace, terminal, editor, Git, models and
+Phases 1–3 done: audit, foundation, projects and sessions (list, search, rename, archive/restore,
+delete with confirmation, read-only transcript, restore after restart). The agent workspace, terminal, editor, Git, models and
 MCP follow in later phases; screens are added only when they are backed by real code.
