@@ -1,0 +1,44 @@
+/* RBit design tokens. Components use only these variables — never raw colours. */
+:root {
+  --font-ui: Inter, system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", sans-serif;
+  --font-mono: ui-monospace, "SF Mono", "JetBrains Mono", Menlo, Consolas, monospace;
+
+  --fs-xs: 11.5px; --fs-sm: 12.5px; --fs-md: 14px; --fs-lg: 16px; --fs-xl: 20px; --fs-2xl: 28px;
+  --lh-tight: 1.25; --lh-body: 1.5;
+
+  --sp-1: 4px; --sp-2: 8px; --sp-3: 12px; --sp-4: 16px; --sp-5: 24px; --sp-6: 32px; --sp-7: 48px;
+  --r-sm: 6px; --r-md: 10px; --r-lg: 14px; --r-pill: 999px;
+
+  --ease: cubic-bezier(0.2, 0, 0, 1);
+  --dur-fast: 120ms; --dur: 200ms;
+
+  --sidebar-w: 264px; --sidebar-w-collapsed: 56px;
+}
+
+:root, [data-theme="light"] {
+  --bg: #faf9f7; --bg-elevated: #ffffff; --bg-sunken: #f2f0ed; --bg-hover: #eceae6; --bg-active: #e4e1dc;
+  --border: #e6e3de; --border-strong: #d3cfc8;
+  --text: #1f1d1a; --text-muted: #6b665f; --text-faint: #99948c;
+  --accent: #c2603f; --accent-hover: #ad5334; --accent-soft: #f6e6df; --on-accent: #ffffff;
+  --success: #3f7d58; --success-soft: #e3f0e8;
+  --warning: #a8741a; --warning-soft: #f8edd6;
+  --danger: #b43c3c; --danger-soft: #f8e3e3;
+  --focus: #c2603f;
+  --shadow-sm: 0 1px 2px rgb(31 29 26 / 6%);
+  --shadow-md: 0 6px 24px rgb(31 29 26 / 10%);
+  color-scheme: light;
+}
+
+[data-theme="dark"] {
+  --bg: #1a1a1c; --bg-elevated: #232326; --bg-sunken: #151517; --bg-hover: #2b2b2f; --bg-active: #34343a;
+  --border: #2d2d31; --border-strong: #3d3d43;
+  --text: #ecebe8; --text-muted: #a3a09a; --text-faint: #75726c;
+  --accent: #e07a58; --accent-hover: #eb8a69; --accent-soft: #3a2a24; --on-accent: #1a1a1c;
+  --success: #6fb68a; --success-soft: #1f2e25;
+  --warning: #d9a548; --warning-soft: #33291a;
+  --danger: #e27b7b; --danger-soft: #35201f;
+  --focus: #e07a58;
+  --shadow-sm: 0 1px 2px rgb(0 0 0 / 40%);
+  --shadow-md: 0 8px 28px rgb(0 0 0 / 45%);
+  color-scheme: dark;
+}

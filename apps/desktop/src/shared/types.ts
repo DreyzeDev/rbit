@@ -1,0 +1,74 @@
+// Typed contract between the Electron main process and the renderer.
+// The renderer never sees a sidecar port or bearer token: every request to the
+// RBit core goes through the main process.
+
+export interface Project {
+  id: string;
+  path: string;
+  name: string;
+  pinned: boolean;
+  lastOpened: number; // epoch ms
+}
+
+export type SidecarState = "stopped" | "starting" | "ready" | "failed";
+
+export interface SidecarStatus {
+  projectId: string;
+  state: SidecarState;
+  error?: string;
+  version?: string;
+}
+
+export interface CoreProbe {
+  ok: boolean;
+  python?: string;
+  version?: string;
+  error?: string;
+}
+
+export interface ApiRequest {
+  projectId: string;
+  method: "GET" | "POST" | "DELETE";
+  path: string; // must start with /v1/
+  body?: unknown;
+}
+
+export interface ApiResponse {
+  status: number;
+  body: unknown;
+}
+
+/** One NDJSON event from POST /v1/turns, passed through untouched. */
+export interface StreamEvent {
+  streamId: string;
+  event: Record<string, unknown> | null; // null = stream finished
+  error?: string;
+}
+
+export interface RbitBridge {
+  platform: NodeJS.Platform;
+  probeCore(): Promise<CoreProbe>;
+  projects: {
+    list(): Promise<Project[]>;
+    pickAndAdd(): Promise<Project | null>;
+    setPinned(id: string, pinned: boolean): Promise<Project[]>;
+    remove(id: string): Promise<Project[]>;
+    touch(id: string): Promise<Project[]>;
+  };
+  sidecar: {
+    start(projectId: string): Promise<SidecarStatus>;
+    stop(projectId: string): Promise<void>;
+    status(projectId: string): Promise<SidecarStatus>;
+  };
+  api(req: ApiRequest): Promise<ApiResponse>;
+  stream: {
+    open(req: ApiRequest): Promise<string>;
+    abort(streamId: string): Promise<void>;
+    onEvent(cb: (e: StreamEvent) => void): () => void;
+  };
+  theme: {
+    get(): Promise<"light" | "dark" | "system">;
+    set(t: "light" | "dark" | "system"): Promise<void>;
+    resolved(): Promise<"light" | "dark">;
+  };
+}
