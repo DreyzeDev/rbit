@@ -25,6 +25,7 @@ Errors are `{"error": <message>, "code": <machine readable>, ...}` with a matchi
 
 from __future__ import annotations
 
+import sys
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
@@ -34,7 +35,7 @@ from .changes import ChangeError, ChangeJournal
 from .vcs import GitError, Vcs
 from .workfiles import WorkError, WorkFiles
 
-PREFIXES = ("/v1/workspace/", "/v1/changes", "/v1/git/")
+PREFIXES = ("/v1/workspace/", "/v1/changes", "/v1/git/", "/v1/sandbox")
 
 Result = tuple[int, dict[str, Any]]
 
@@ -45,6 +46,32 @@ class WorkspaceApi:
         self.files = WorkFiles(workspace, get_config, on_user_save=self._user_saved)
         self.vcs = Vcs(workspace)
         self.workspace = workspace.resolve()
+        self._get_config = get_config
+
+    def sandbox_report(self) -> dict[str, Any]:
+        """What actually confines the programs the agent starts, measured now (not what the config asks for)."""
+        from . import sandbox
+
+        cfg = self._get_config()
+        mode, backend = sandbox.mode(cfg), sandbox.backend()
+        confined = sandbox.enabled(cfg)
+        if mode == "strict" and backend is None:
+            state, label = "blocked", "Shell blocked: strict sandbox without a backend"
+        elif confined:
+            state, label = "sandboxed", f"Sandboxed ({backend})"
+        else:
+            state, label = "unsandboxed", "Not sandboxed"
+        return {
+            "platform": sys.platform, "mode": mode, "backend": backend, "confined": confined, "state": state, "label": label,
+            "network": sandbox.network_allowed(cfg),
+            "detail": (
+                "Programs the agent starts run inside the sandbox backend."
+                if confined else
+                "`strict`: programs are refused because this machine has no sandbox backend." if state == "blocked" else
+                "Programs the agent starts can reach everything you can. Set `shell_sandbox` to `auto` or `strict` "
+                "(Linux with Landlock or bubblewrap, macOS sandbox-exec, Windows AppContainer)."
+            ),
+        }
 
     def _user_saved(self, rel: str, before: bytes | None, after: bytes | None) -> None:
         self.journal.record(session_id="", turn_id="", source="user", tool="editor", path=self.workspace / rel, before=before, after=after)
@@ -68,6 +95,8 @@ class WorkspaceApi:
     def _route(self, method: str, path: str, q: dict[str, str], body: dict[str, Any]) -> dict[str, Any]:
         f, v, j = self.files, self.vcs, self.journal
         if method == "GET":
+            if path == "/v1/sandbox":
+                return self.sandbox_report()
             if path == "/v1/workspace/tree":
                 return f.tree(q.get("path", ""))
             if path == "/v1/workspace/search":
@@ -75,7 +104,7 @@ class WorkspaceApi:
             if path == "/v1/workspace/file":
                 return f.read(q.get("path"))
             if path == "/v1/changes":
-                return {"changes": j.changes(q.get("session_id") or None, q.get("turn_id") or None, q.get("source") or None, _int(q.get("limit"), 200, 1, 1000))}
+                return {"changes": j.changes(q.get("session_id") or None, q.get("turn_id") or None, q.get("source") or None, _int(q.get("limit"), 200, 1, 1000)), "notes": j.notes[-20:]}
             if path.startswith("/v1/changes/"):
                 return j.detail(unquote(path.rsplit("/", 1)[-1]))
             if path == "/v1/git/status":

@@ -259,3 +259,15 @@ textarea.input { resize: vertical; }
 .git__warn { margin: var(--sp-2); padding: var(--sp-2); background: var(--warning-soft); color: var(--warning); border-radius: var(--r-sm); font-size: var(--fs-sm); }
 .git__notice { margin: 0 var(--sp-3); font-size: var(--fs-sm); color: var(--success); }
 .toast { position: fixed; bottom: var(--sp-5); left: 50%; transform: translateX(-50%); max-width: 70ch; padding: var(--sp-3) var(--sp-4); background: var(--danger-soft); color: var(--danger); border: 1px solid var(--danger); border-radius: var(--r-md); cursor: pointer; z-index: 50; box-shadow: var(--shadow-md); }
+.core-note { flex: none; border-bottom: 1px solid var(--warning); }
+
+/* Phase 7: diff header on two rows, panels that fit narrow windows */
+.diff__bar { display: flex; flex-direction: column; gap: 2px; padding: var(--sp-1) var(--sp-3); border-bottom: 1px solid var(--border); font-size: var(--fs-sm); flex-wrap: nowrap; }
+.diff__row { display: flex; align-items: center; gap: var(--sp-2); min-width: 0; }
+.diff__row--meta { flex-wrap: wrap; }
+.diff__title { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; flex: 0 1 auto; }
+.nowrap { white-space: nowrap; }
+.code__center { min-width: 0; }
+.code__bar { flex-wrap: wrap; }
+.chip--success { background: var(--success-soft); color: var(--success); }
+.chip--warning { background: var(--warning-soft); color: var(--warning); }

@@ -157,6 +157,7 @@ export interface GitStatus {
   files: GitFile[];
   has_remote: boolean;
   remotes?: string[];
+  hooks?: string[]; // the repository's hooks; Desktop commits do not run them
   operation?: string; // merge | rebase | cherry-pick | revert while one is in progress
   conflicts?: number;
   clean?: boolean;
@@ -186,3 +187,14 @@ export interface ChangeDetail extends ChangeRow { before: DiffSide; after: DiffS
 export type UndoStatus = "undone" | "conflict" | "already_undone" | "not_undoable" | "not_recoverable" | "skipped" | "error" | "ok";
 export interface UndoResultRow { id: string; path: string; tool: string; status: UndoStatus; message: string; current_sha?: string | null }
 export interface UndoResult { ok: boolean; applied: number; results: UndoResultRow[] }
+
+export interface SandboxReport {
+  platform: string;
+  mode: string;
+  backend: string | null;
+  confined: boolean;
+  state: "sandboxed" | "unsandboxed" | "blocked";
+  label: string;
+  network: boolean;
+  detail: string;
+}

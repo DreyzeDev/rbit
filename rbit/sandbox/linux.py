@@ -81,18 +81,46 @@ def landlock_argv(argv: list[str], policy: Policy) -> list[str]:
     return [sys.executable, str(HELPER), json.dumps(landlock_spec(policy)), "--", *argv]
 
 
+def _seccomp_file(policy: Policy) -> str | None:
+    """Writes the launcher's seccomp filter (no ptrace, no mount, no namespaces ...) as raw BPF for `bwrap --seccomp`.
+    bubblewrap has no filter of its own: without this a confined program could `ptrace` and freeze its sandbox's init.
+    None when this architecture has no filter or the file cannot be written (the sandbox then runs without it)."""
+    import platform
+    import struct
+
+    from . import _linux_exec
+
+    program = _linux_exec._seccomp_program(platform.machine())
+    if program is None:
+        return None
+    path = private_tmp(policy.workspace) / "seccomp.bpf"
+    try:
+        path.write_bytes(b"".join(struct.pack("=HBBI", code, jt, jf, k) for code, jt, jf, k in program))
+    except OSError:
+        return None
+    return str(path)
+
+
 def bwrap_argv(argv: list[str], policy: Policy) -> list[str]:
     ws = str(policy.workspace)
-    out = ["bwrap", "--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc", "--tmpfs", "/tmp"]  # nosec B108
+    bpf = _seccomp_file(policy)
+    # `--seccomp` takes a file descriptor; a shell opens the filter file as fd 9 and execs bwrap (argv stays a list)
+    prefix = ["/bin/sh", "-c", 'exec "$@" 9<"$0"', bpf, "bwrap", "--seccomp", "9"] if bpf else ["bwrap"]
+    out = [*prefix, "--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc", "--tmpfs", "/tmp"]  # nosec B108
     # /run and /mnt hold the sockets that matter (ssh-agent, docker, D-Bus, the WSL bridge)
     out += ["--tmpfs", "/run", "--tmpfs", "/mnt"]
     home = os.environ.get("HOME")
     if home and Path(home) != Path("/"):
         out += ["--tmpfs", home]  # hide ~/.ssh, ~/.rbit/config.json, ~/.aws ...
     for path in policy.read_paths:
-        out += ["--ro-bind-try", str(path), str(path)]
+        # a symlinked directory (PATH entries like /nix/var/nix/profiles/default/bin) cannot be a mount
+        # point: bwrap would fail to start. Bind what it points to; the link itself stays visible
+        # through the read-only root.
+        real = os.path.realpath(path)
+        out += ["--ro-bind-try", real, real]
     for path in policy.write_paths:
-        out += ["--bind-try", str(path), str(path)]
+        real = os.path.realpath(path)
+        out += ["--bind-try", real, real]
     out += ["--bind", ws, ws]  # after the tmpfs: a workspace inside $HOME stays visible
     if (policy.workspace / ".rbit").exists():
         out += ["--tmpfs", str(policy.workspace / ".rbit")]

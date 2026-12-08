@@ -16,8 +16,9 @@ What undo guarantees:
 - secret files, files over `MAX_BLOB` and files whose bytes could not be read are recorded as
   *not recoverable*: they show up in the list, and undo refuses them with that reason.
 
-What it does not cover: changes made by shell commands (`bash`), by other programs, or by the user outside
-the desktop editor. Those are not recorded, so they cannot be undone here.
+Shell commands (`bash`, `terminal`) are covered by `ShellWatch`, which compares the project's files before and
+after the command (see its docstring for exactly what that can and cannot see). Everything else - other
+programs, the user's own terminal, edits outside the desktop editor - is not recorded.
 """
 
 from __future__ import annotations
@@ -83,6 +84,7 @@ class ChangeJournal:
         self.blobs = self.dir / "blobs"
         self._lock = threading.RLock()
         self._seq: int | None = None
+        self.notes: list[dict[str, Any]] = []  # limits of the tracking that applied to recent tasks
 
     # -- storage --------------------------------------------------------------------------------
 
@@ -175,18 +177,26 @@ class ChangeJournal:
         path: Path,
         before: bytes | None,
         after: bytes | None,
+        unrecoverable: str = "",
+        before_existed: bool | None = None,
+        after_existed: bool | None = None,
     ) -> Change | None:
-        """Journals one change. `before`/`after` are the file's bytes (None = the file did not exist)."""
+        """Journals one change. `before`/`after` are the file's bytes (None = the file did not exist).
+
+        `unrecoverable`: the caller knows the file changed but could not capture the original (`before` then only
+        says whether it existed). The change is listed, flagged not recoverable, with that reason."""
         rel = self.rel(path)
         if rel is None or FORBIDDEN_PARTS & set(rel.split("/")):
             return None  # outside the project (or git/rbit internals): not ours to journal
-        if before == after:
+        if before == after and not unrecoverable:
             return None
-        reason = ""
+        reason = unrecoverable
         secret = is_secret_file(path)
         too_big = any(b is not None and len(b) > MAX_BLOB for b in (before, after))
         if secret:
             reason = "secret file: its content is deliberately not stored"
+        elif unrecoverable:
+            pass
         elif too_big:
             reason = f"file is larger than {MAX_BLOB // (1024 * 1024)} MiB: its content is not stored"
         recoverable = not reason
@@ -206,13 +216,22 @@ class ChangeJournal:
                 after_sha = sha256(after) if after is not None else None
             change = Change(
                 id=uuid.uuid4().hex[:12], seq=seq, ts=time.time(), session_id=session_id, turn_id=turn_id,
-                source=source, tool=tool, path=rel, existed_before=before is not None, existed_after=after is not None,
+                source=source, tool=tool, path=rel,
+                existed_before=(before is not None) if before_existed is None else before_existed,
+                existed_after=(after is not None) if after_existed is None else after_existed,
                 before_sha=before_sha, after_sha=after_sha, recoverable=recoverable, reason=reason,
             )
             self._append(change.to_dict())
             if len(entries) + 1 > MAX_ENTRIES:
                 self._prune(self._load())
             return change
+
+    def add_note(self, session_id: str, turn_id: str, text: str) -> None:
+        """A limit of the tracking that applied to one task, shown next to its changes."""
+        self.notes = [*self.notes[-49:], {"session_id": session_id, "turn_id": turn_id, "text": text, "ts": time.time()}]
+
+    def shell_watch(self, session_id: str, turn_id: Callable[[], str]) -> ShellWatch:
+        return ShellWatch(self, session_id, turn_id)
 
     def recorder(self, session_id: str, turn_id: Callable[[], str]) -> Callable[[Any], None]:
         """A callback for `ToolExecutor.change_recorder`: journals the agent's file edits of one session."""
@@ -397,3 +416,152 @@ class ChangeJournal:
                 self._append({"event": "undone", "id": c.id, "ts": time.time()})
                 applied.append(r)
             return {"ok": all(r["status"] in ("undone", "already_undone") for _c, r in plan), "applied": len(applied), "results": [r for _c, r in plan]}
+
+
+# -- shell commands --------------------------------------------------------------------------------
+
+_WATCH_SKIP_DIRS = {
+    ".git", ".rbit", "node_modules", ".venv", "venv", "__pycache__", ".mypy_cache", ".pytest_cache", ".ruff_cache",
+    ".tox", ".gradle", ".idea", "target", ".next", ".cache",
+}
+WATCH_MAX_ENTRIES = 20000  # files looked at per command; a bigger project is only partly watched
+WATCH_CAPTURE_FILE = 256 * 1024  # a file up to this size has its content kept, so its change can be undone
+WATCH_CAPTURE_TOTAL = 32 * 1024 * 1024  # content kept for one command, all files together
+WATCH_MAX_CHANGES = 200  # changes journaled for one command; more is reported as a coverage note
+
+
+@dataclass
+class _Seen:
+    size: int
+    mtime_ns: int
+    data: bytes | None  # content, when it was small enough to keep
+
+
+class ShellWatch:
+    """Finds the files a shell command changed, by comparing the project's files before and after it.
+
+    This is *observation*, not control: the command runs exactly as before. What it can see: files inside the
+    project (not `.git`, `.rbit`, dependency/cache folders such as `node_modules`) that were created,
+    changed or deleted while the command ran. A change is **recoverable** (undoable) only when the original
+    content was captured: files up to `WATCH_CAPTURE_FILE`, within `WATCH_CAPTURE_TOTAL` per command, never
+    secret files. Everything else that was seen is listed as not recoverable, with the reason.
+
+    What it cannot see, and says so in `coverage notes` when it knows: projects with more than
+    `WATCH_MAX_ENTRIES` files, more than `WATCH_MAX_CHANGES` changes in one command, files outside the project,
+    skipped folders, and changes made by something else (the user, another program) during the same command,
+    which are attributed to the command because they cannot be told apart. A file that was changed back to its
+    original content leaves no trace. Read-only commands are not watched at all.
+    """
+
+    def __init__(self, journal: ChangeJournal, session_id: str, turn_id: Callable[[], str]) -> None:
+        self.journal = journal
+        self.session_id = session_id
+        self.turn_id = turn_id
+        self._cache: dict[str, _Seen] = {}  # content kept from the last scan: unchanged files are not read again
+
+    def _scan(self, capture: bool) -> tuple[dict[str, _Seen], bool]:
+        root = self.journal.workspace
+        seen: dict[str, _Seen] = {}
+        complete = True
+        budget = WATCH_CAPTURE_TOTAL
+        stack = [root]
+        while stack:
+            current = stack.pop()
+            try:
+                it = os.scandir(current)
+            except OSError:
+                continue
+            with it:
+                for entry in it:
+                    try:
+                        if entry.is_symlink():
+                            continue  # never follow links out of the project
+                        if entry.is_dir(follow_symlinks=False):
+                            if entry.name not in _WATCH_SKIP_DIRS:
+                                stack.append(Path(entry.path))
+                            continue
+                        if not entry.is_file(follow_symlinks=False):
+                            continue
+                        st = entry.stat(follow_symlinks=False)
+                    except OSError:
+                        continue
+                    if len(seen) >= WATCH_MAX_ENTRIES:
+                        complete = False
+                        continue
+                    rel = self.journal.rel(Path(entry.path))
+                    if rel is None:
+                        continue
+                    data: bytes | None = None
+                    cached = self._cache.get(rel)
+                    if capture and st.st_size <= WATCH_CAPTURE_FILE and not is_secret_file(Path(entry.path)):
+                        if cached and cached.size == st.st_size and cached.mtime_ns == st.st_mtime_ns and cached.data is not None:
+                            data = cached.data
+                        elif budget >= st.st_size:
+                            try:
+                                data = Path(entry.path).read_bytes()
+                            except OSError:
+                                data = None
+                        if data is not None:
+                            budget -= len(data)
+                    seen[rel] = _Seen(st.st_size, st.st_mtime_ns, data)
+        self._cache = seen if capture else self._cache
+        return seen, complete
+
+    def begin(self, command: str = "") -> tuple[dict[str, _Seen], bool] | None:
+        from .tools import is_readonly_bash_command
+
+        if command and is_readonly_bash_command(command):
+            return None
+        try:
+            return self._scan(capture=True)
+        except Exception:  # noqa: BLE001 - watching must never break the command
+            return None
+
+    def end(self, before: tuple[dict[str, _Seen], bool] | None, tool: str = "bash") -> list[Change]:
+        if before is None:
+            return []
+        try:
+            return self._diff(before, tool)
+        except Exception:  # noqa: BLE001
+            return []
+
+    def _diff(self, before: tuple[dict[str, _Seen], bool], tool: str) -> list[Change]:
+        old, old_complete = before
+        new, new_complete = self._scan(capture=False)
+        changed = sorted(p for p in old.keys() | new.keys() if (old.get(p) and old[p].size, old.get(p) and old[p].mtime_ns) != (new.get(p) and new[p].size, new.get(p) and new[p].mtime_ns))
+        out: list[Change] = []
+        for rel in changed[:WATCH_MAX_CHANGES]:
+            path = self.journal.workspace / rel
+            was, now = old.get(rel), new.get(rel)
+            after: bytes | None = None
+            if now is not None and now.size <= MAX_BLOB and not is_secret_file(path):
+                try:
+                    after = path.read_bytes()
+                except OSError:
+                    after = None
+            unread = ""
+            if now is not None and after is None:
+                unread = ("secret file: its content is deliberately not stored" if is_secret_file(path)
+                          else f"the new content is larger than {MAX_BLOB // (1024 * 1024)} MiB or could not be read")
+            tid = self.turn_id()
+            if was is None:  # created
+                ch = self.journal.record(session_id=self.session_id, turn_id=tid, source="agent", tool=tool, path=path,
+                                         before=None, after=after, unrecoverable=unread, after_existed=now is not None)
+            elif was.data is not None and not unread:  # original captured: fully recoverable
+                ch = self.journal.record(session_id=self.session_id, turn_id=tid, source="agent", tool=tool, path=path,
+                                         before=was.data, after=after, after_existed=now is not None)
+            else:
+                why = unread or ("secret file: its content is deliberately not stored" if is_secret_file(path) else
+                                 f"changed by a shell command; its original content was not captured (larger than {WATCH_CAPTURE_FILE // 1024} KiB or over the capture budget)")
+                ch = self.journal.record(session_id=self.session_id, turn_id=tid, source="agent", tool=tool, path=path,
+                                         before=None, after=after, unrecoverable=why, before_existed=True, after_existed=now is not None)
+            if ch is not None:
+                out.append(ch)
+        notes = []
+        if not (old_complete and new_complete):
+            notes.append(f"the project has more than {WATCH_MAX_ENTRIES} files: changes by this command may be missing")
+        if len(changed) > WATCH_MAX_CHANGES:
+            notes.append(f"{len(changed) - WATCH_MAX_CHANGES} more files changed than the {WATCH_MAX_CHANGES} listed")
+        for n in notes:
+            self.journal.add_note(self.session_id, self.turn_id(), f"{tool}: {n}")
+        return out

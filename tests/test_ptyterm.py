@@ -306,3 +306,119 @@ def test_stopping_the_server_with_sigterm_closes_the_shells(tmp_path: Path) -> N
     finally:
         if proc.poll() is None:
             proc.kill()
+
+
+# --- Phase 7: lifecycle -------------------------------------------------------------------------
+
+
+def _alive(pid: int) -> bool:
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    try:  # a zombie is not running either
+        return Path(f"/proc/{pid}/stat").read_text().split(")")[-1].split()[0] != "Z"
+    except OSError:
+        return True
+
+
+def _read_all(term: object, seconds: float) -> str:
+    out, since, end = b"", 0, time.time() + seconds
+    while time.time() < end:
+        data, since, code = term.read(since, 0.2)  # type: ignore[attr-defined]
+        out += data
+        if code is not None and not data:
+            break
+    return out.decode(errors="replace")
+
+
+def test_a_program_left_running_by_the_shell_does_not_outlive_it_and_the_exit_is_reported(ws: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(terminal, "GROUP_GRACE_SECONDS", 1.0)
+    mgr = terminal.TerminalManager(ws)
+    term = mgr.create({"shell_sandbox": "off"})
+    term.write(b"sleep 300 & echo CHILD=$!\n")
+    deadline, child = time.time() + 10, 0
+    buf, since = "", 0
+    while time.time() < deadline and not child:
+        data, since, _ = term.read(since, 0.2)
+        buf += data.decode(errors="replace")
+        m = __import__("re").search(r"CHILD=(\d+)", buf.replace("echo CHILD=$!", ""))
+        child = int(m.group(1)) if m else 0
+    assert child and _alive(child)
+    term.write(b"exit 3\n")
+    deadline = time.time() + 10
+    while time.time() < deadline and term.exit_code is None:
+        time.sleep(0.1)
+    # without the fix the pty stays open because `sleep` holds it, so the exit was never reported
+    assert term.exit_code == 3
+    deadline = time.time() + 8
+    while time.time() < deadline and _alive(child):
+        time.sleep(0.1)
+    assert not _alive(child), "the background program was left behind (orphan)"
+    mgr.close_all()
+
+
+def test_closing_a_terminal_kills_what_ignores_sighup(ws: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(terminal, "GROUP_GRACE_SECONDS", 1.0)
+    mgr = terminal.TerminalManager(ws)
+    term = mgr.create({"shell_sandbox": "off"})
+    term.write(b"(trap '' HUP; exec sleep 300) & echo CHILD=$!\n")
+    buf, since, child, end = "", 0, 0, time.time() + 10
+    while time.time() < end and not child:
+        data, since, _ = term.read(since, 0.2)
+        buf += data.decode(errors="replace")
+        m = __import__("re").search(r"CHILD=(\d+)", buf.replace("echo CHILD=$!", ""))
+        child = int(m.group(1)) if m else 0
+    assert child and _alive(child)
+    assert mgr.close(term.id)
+    deadline = time.time() + 8
+    while time.time() < deadline and _alive(child):
+        time.sleep(0.1)
+    assert not _alive(child)
+
+
+def test_repeated_open_close_cycles_leave_nothing_behind(ws: Path) -> None:
+    mgr = terminal.TerminalManager(ws)
+    pids = []
+    for _ in range(12):
+        t = mgr.create({"shell_sandbox": "off"})
+        pids.append(t._proc.pid)
+        assert mgr.close(t.id)
+    end = time.time() + 8
+    while time.time() < end and any(_alive(p) for p in pids):
+        time.sleep(0.1)
+    assert not any(_alive(p) for p in pids)
+    assert mgr.list() == []
+
+
+def test_the_rbit_api_key_is_not_inherited_by_the_shell(ws: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("RBIT_API_KEY", "sk-must-not-leak")
+    monkeypatch.setenv("RBIT_SERVER_TOKEN", "tok-must-not-leak")
+    monkeypatch.setenv("MY_OWN_SETTING", "kept")
+    mgr = terminal.TerminalManager(ws)
+    term = mgr.create({"shell_sandbox": "off"})
+    term.write(b"echo A=${RBIT_API_KEY:-none} T=${RBIT_SERVER_TOKEN:-none} M=$MY_OWN_SETTING\n")
+    out = _read_all(term, 4)
+    mgr.close_all()
+    assert "A=none T=none M=kept" in out
+
+
+@pytest.mark.skipif(sandbox.backend() != "bwrap", reason="needs the bubblewrap backend (its --die-with-parent is thread-bound)")
+def test_a_sandboxed_terminal_survives_the_request_thread_that_created_it(ws: Path) -> None:
+    """Regression: `bwrap --die-with-parent` kills its program when the *thread* that started it ends. The server creates
+    terminals in short-lived request threads, so sandboxed terminals died a few seconds after being opened."""
+    mgr = terminal.TerminalManager(ws)
+    box: list[object] = []
+    def request() -> None:
+        box.append(mgr.create({"shell_sandbox": "auto"}))
+        time.sleep(1.0)  # a keep-alive connection: the handler thread lives on for a while, then ends
+
+    t = threading.Thread(target=request)
+    t.start()
+    t.join()  # the creating thread is gone, like a finished HTTP request
+    term = box[0]
+    time.sleep(2.0)
+    assert term.exit_code is None, f"the shell died with {term.exit_code} when the request thread ended"  # type: ignore[attr-defined]
+    term.write(b"echo still-alive-$((40+2))\n")  # type: ignore[attr-defined]
+    assert "still-alive-42" in _read_all(term, 5)
+    mgr.close_all()

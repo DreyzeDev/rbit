@@ -1,7 +1,8 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { ChangeRow, GitFile } from "@shared/core-types";
 import type { CoreClient } from "@/lib/core";
 import { EditorStore, isDirty, type Tab } from "@/lib/editorStore";
+import { LocalDraftBackup } from "@/lib/draftBackup";
 import { TreeStore } from "@/lib/fileTree";
 import { GitStore } from "@/lib/gitStore";
 import { ChangesStore, groupByTurn } from "@/lib/changesStore";
@@ -9,6 +10,8 @@ import { differs, fromChange, fromGit, type DiffContent } from "@/lib/diffModel"
 import { baseName } from "@/lib/languages";
 import { disposeModel, knownModelPaths } from "@/lib/monaco";
 import { errorMessage, useStore } from "@/lib/store";
+import { fitPanels } from "@/lib/layout";
+import type { SandboxReport } from "@shared/core-types";
 import { Button, Spinner } from "@/components/ui";
 import { ConfirmDialog } from "@/components/Modal";
 import { FileExplorer } from "@/components/FileExplorer";
@@ -23,8 +26,8 @@ interface DiffTab { spec: DiffSpec; content: DiffContent }
 const num = (k: string, d: number) => Number(localStorage.getItem(k)) || d;
 const flag = (k: string) => localStorage.getItem(k) !== "0";
 
-export function CodePage({ client, projectName, active, onDirty }: { client: CoreClient; projectName: string; active: boolean; onDirty: (n: number) => void }) {
-  const editor = useMemo(() => new EditorStore(client), [client]);
+export function CodePage({ client, projectId, projectName, active, onDirty }: { client: CoreClient; projectId: string; projectName: string; active: boolean; onDirty: (n: number) => void }) {
+  const editor = useMemo(() => new EditorStore(client, new LocalDraftBackup(projectId, localStorage)), [client, projectId]);
   const tree = useMemo(() => new TreeStore(client), [client]);
   const git = useMemo(() => new GitStore(client), [client]);
   const changes = useMemo(() => new ChangesStore(client), [client]);
@@ -45,6 +48,21 @@ export function CodePage({ client, projectName, active, onDirty }: { client: Cor
   const [rightTab, setRightTab] = useState<"git" | "changes">(() => (localStorage.getItem("code.rightTab") as "git" | "changes") || "git");
   useEffect(() => { localStorage.setItem("code.explorerW", String(explorerW)); localStorage.setItem("code.rightW", String(rightW)); }, [explorerW, rightW]);
   useEffect(() => { localStorage.setItem("code.explorer", showExplorer ? "1" : "0"); localStorage.setItem("code.right", showRight ? "1" : "0"); localStorage.setItem("code.rightTab", rightTab); }, [showExplorer, showRight, rightTab]);
+
+  // What is drawn adapts to the window; the saved preferences are not changed by a narrow window.
+  const body = useRef<HTMLDivElement>(null);
+  const [bodyW, setBodyW] = useState(1200);
+  useEffect(() => {
+    const el = body.current;
+    if (!el || typeof ResizeObserver === "undefined") return;
+    const ro = new ResizeObserver(() => setBodyW(el.clientWidth));
+    ro.observe(el);
+    setBodyW(el.clientWidth);
+    return () => ro.disconnect();
+  }, []);
+  const fit = fitPanels(bodyW, explorerW, rightW, showExplorer, showRight);
+  const [sandbox, setSandbox] = useState<SandboxReport | null>(null);
+  useEffect(() => { client.sandboxReport().then(setSandbox).catch(() => setSandbox(null)); }, [client]);
 
   const dirtyPaths = ed.tabs.filter(isDirty).map((t) => t.path);
   const dirtySet = useMemo(() => new Set(dirtyPaths), [dirtyPaths.join("\n")]); // eslint-disable-line react-hooks/exhaustive-deps
@@ -136,13 +154,14 @@ export function CodePage({ client, projectName, active, onDirty }: { client: Cor
     <div className="code" data-testid="code-page" hidden={!active}>
       <div className="code__bar">
         <strong>{projectName}</strong>
+        {sandbox && <span title={sandbox.detail} data-testid="sandbox-state" data-state={sandbox.state} className={`chip chip--${sandbox.state === "sandboxed" ? "success" : "warning"}`}>{sandbox.label}</span>}
         <span className="grow" />
         <Button variant="ghost" aria-pressed={showExplorer} onClick={() => setShowExplorer((v) => !v)} title="Toggle explorer">Explorer</Button>
         <Button variant="ghost" aria-pressed={showRight} onClick={() => setShowRight((v) => !v)} title="Toggle Git and agent changes">Git &amp; Changes</Button>
       </div>
-      <div className="code__body">
-        {showExplorer && <>
-          <aside className="code__side" style={{ width: explorerW }}>
+      <div className="code__body" ref={body}>
+        {fit.showExplorer && <>
+          <aside className="code__side" style={{ width: fit.explorer }}>
             <FileExplorer client={client} tree={tree} git={gs.status} activePath={ed.active} dirty={dirtySet} onOpen={openFile} onRenamed={onRenamed}
               onRemoved={(p) => editor.removed(p)} onError={fail} />
           </aside>
@@ -172,9 +191,9 @@ export function CodePage({ client, projectName, active, onDirty }: { client: Cor
             )}
           </div>
         </section>
-        {showRight && <>
+        {fit.showRight && <>
           <div className="code__grip" onMouseDown={drag(setRightW, rightW, -1)} role="separator" aria-orientation="vertical" />
-          <aside className="code__side" style={{ width: rightW }}>
+          <aside className="code__side" style={{ width: fit.right }}>
             <div className="seg">
               <button type="button" aria-pressed={rightTab === "git"} onClick={() => setRightTab("git")}>Git{gitCount ? ` (${gitCount})` : ""}</button>
               <button type="button" aria-pressed={rightTab === "changes"} onClick={() => setRightTab("changes")}>Agent changes{pending ? ` (${pending})` : ""}</button>
@@ -224,6 +243,14 @@ function EditorTab({ tab, editor, onOverwrite, onReload }: { tab: Tab; editor: E
       )}
       {tab.external === "deleted" && <div className="banner banner--warn" role="alert">This file was deleted on disk. Saving will not recreate it silently; copy your text if you need it.</div>}
       {tab.saveError && <div className="banner banner--warn" role="alert">{tab.saveError}</div>}
+      {tab.restored === "applied" && <div className="banner" data-testid="restored-banner">Unsaved edits from before the app closed were brought back. Nothing is saved until you save.<Button variant="ghost" onClick={() => editor.discardBackup(tab.path)}>Dismiss</Button></div>}
+      {tab.restored === "stale" && (
+        <div className="banner banner--warn" role="alert" data-testid="stale-backup-banner">
+          You had unsaved edits to this file before the app closed, but the file changed on disk since.
+          <Button variant="ghost" onClick={() => editor.applyBackup(tab.path)}>Bring them back as edits</Button>
+          <Button variant="ghost" onClick={() => editor.discardBackup(tab.path)}>Discard them</Button>
+        </div>
+      )}
       <MonacoEditor path={tab.path} text={tab.draft} readOnly={!tab.editable} revision={tab.sha ?? ""} onChange={(t) => editor.setDraft(tab.path, t)} onSave={() => void editor.save(tab.path)} />
     </div>
   );

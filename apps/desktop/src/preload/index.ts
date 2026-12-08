@@ -1,5 +1,5 @@
 import { contextBridge, ipcRenderer } from "electron";
-import type { ApiRequest, RbitBridge, StreamEvent } from "../shared/types";
+import type { ApiRequest, RbitBridge, SidecarStatus, StreamEvent } from "../shared/types";
 
 const invoke = <T>(channel: string, ...args: unknown[]): Promise<T> => ipcRenderer.invoke(channel, ...args);
 
@@ -19,6 +19,11 @@ const bridge: RbitBridge = {
     start: (id) => invoke("sidecar:start", id),
     stop: (id) => invoke("sidecar:stop", id),
     status: (id) => invoke("sidecar:status", id),
+    onStatus: (cb) => {
+      const fn = (_: unknown, s: SidecarStatus) => cb(s);
+      ipcRenderer.on("sidecar:status-event", fn);
+      return () => ipcRenderer.removeListener("sidecar:status-event", fn);
+    },
   },
   api: (req: ApiRequest) => invoke("api:request", req),
   stream: {

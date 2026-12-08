@@ -409,3 +409,51 @@ def test_a_repository_cannot_make_fetch_run_its_own_ssh_command(committed: Path)
     git(committed, "remote", "add", "origin", "ssh://127.0.0.1:1/none.git")
     raises(Vcs(committed).fetch)
     assert not marker.exists()
+
+
+# --- Phase 7: concurrency and hooks -------------------------------------------------------------
+
+
+def test_concurrent_mutations_are_serialized_not_failed_with_index_lock(tmp_path: Path) -> None:
+    import threading
+
+    repo = tmp_path / "r"
+    repo.mkdir()
+    git(repo, "init", "-q", "-b", "main")
+    git(repo, "config", "user.email", "t@e.x")
+    git(repo, "config", "user.name", "T")
+    for i in range(12):
+        (repo / f"f{i}.txt").write_text(str(i))
+    errors: list[str] = []
+
+    def work(i: int) -> None:
+        try:
+            Vcs(repo).stage([f"f{i}.txt"])
+        except Exception as exc:  # noqa: BLE001
+            errors.append(f"{i}: {exc}")
+
+    threads = [threading.Thread(target=work, args=(i,)) for i in range(12)]
+    [t.start() for t in threads]
+    [t.join() for t in threads]
+    assert errors == []
+    assert len(Vcs(repo).status()["files"]) == 12
+    assert all(f["staged"] for f in Vcs(repo).status()["files"])
+
+
+def test_commit_reports_that_hooks_were_skipped_and_status_lists_them(tmp_path: Path) -> None:
+    repo = tmp_path / "r"
+    repo.mkdir()
+    git(repo, "init", "-q", "-b", "main")
+    git(repo, "config", "user.email", "t@e.x")
+    git(repo, "config", "user.name", "T")
+    marker = tmp_path / "hook-ran"
+    hook = repo / ".git" / "hooks" / "pre-commit"
+    hook.write_text(f"#!/bin/sh\ntouch {marker}\n")
+    hook.chmod(0o755)
+    (repo / "a.txt").write_text("a")
+    v = Vcs(repo)
+    assert v.status()["hooks"] == ["pre-commit"]
+    v.stage(["a.txt"])
+    res = v.commit("add a")
+    assert res["hooks_run"] is False and res["skipped_hooks"] == ["pre-commit"]
+    assert not marker.exists(), "Desktop must never run a repository's hook"

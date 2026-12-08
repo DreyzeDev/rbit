@@ -25,8 +25,16 @@ export class StreamBus {
     this.off = this.api.onEvent((e) => {
       const h = this.handlers.get(e.streamId);
       if (h) this.deliver(e.streamId, h, e);
-      else this.early.set(e.streamId, [...(this.early.get(e.streamId) ?? []), e]);
+      else this.buffer(e);
     });
+  }
+
+  /** Events that arrive before their handler is registered. Bounded: an id nobody ever claims must not grow forever. */
+  private buffer(e: StreamEvent): void {
+    const list = this.early.get(e.streamId) ?? [];
+    if (list.length < 1000) list.push(e);
+    this.early.set(e.streamId, list);
+    if (this.early.size > 50) this.early.delete(this.early.keys().next().value as string);
   }
 
   private deliver(id: string, h: StreamHandler, e: StreamEvent): void {

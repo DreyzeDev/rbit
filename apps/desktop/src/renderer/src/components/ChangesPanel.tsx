@@ -29,6 +29,12 @@ export function ChangesPanel({ changes, onOpenChange }: { changes: ChangesStore;
           <Button variant="ghost" onClick={() => changes.dismiss()}>Dismiss</Button>
         </div>
       )}
+      {st.notes.length > 0 && (
+        <div className="git__warn" data-testid="tracking-notes">
+          Not everything could be tracked: {[...new Set(st.notes.map((n) => n.text))].slice(-3).join("; ")}.
+        </div>
+      )}
+      <p className="muted pad">Shell commands are tracked by comparing files before and after. Changes by other programs, your own terminal and files over 256 KiB cannot always be undone.</p>
       {!groups.length && <div className="empty"><h2>No agent changes yet</h2><p>Files the agent edits are recorded here with their original content, so you can inspect and undo them.</p></div>}
       {groups.map((g) => (
         <section key={`${g.sessionId}/${g.turnId}`} className="git__sec">

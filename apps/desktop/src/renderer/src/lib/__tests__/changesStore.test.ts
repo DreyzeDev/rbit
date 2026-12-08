@@ -122,3 +122,18 @@ describe("diff model", () => {
     expect(differs(a, { ...fromGit(gd(false)), source: "agent" })).toBe(true);
   });
 });
+
+describe("ChangesStore tracking notes (Phase 7)", () => {
+  it("keeps the core's coverage notes next to the changes", async () => {
+    const api = {
+      listChanges: vi.fn(async () => []),
+      listChangesWithNotes: vi.fn(async () => ({ changes: [], notes: [{ session_id: "s", turn_id: "t", text: "bash: the project has more than 20000 files: changes by this command may be missing", ts: 1 }] })),
+      getChange: vi.fn(),
+      undoChanges: vi.fn(),
+    };
+    const store = new ChangesStore(api as never);
+    await store.refresh();
+    expect(store.getSnapshot().notes[0].text).toMatch(/more than 20000 files/);
+    expect(api.listChanges).not.toHaveBeenCalled();
+  });
+});

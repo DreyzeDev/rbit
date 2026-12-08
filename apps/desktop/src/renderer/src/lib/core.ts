@@ -1,6 +1,6 @@
 import type { ApiRequest, ApiResponse } from "@shared/types";
 import type {
-  ChangeDetail, ChangeRow, CoreStatus, FileContent, GitDiff, GitStatus, ModelsInfo, SaveResult, SearchResponse, SessionDetail, SessionSummary,
+  ChangeDetail, ChangeRow, CoreStatus, FileContent, GitDiff, GitStatus, SandboxReport, ModelsInfo, SaveResult, SearchResponse, SessionDetail, SessionSummary,
   StatEntry, TerminalInfo, TreeResponse, TurnRequest, UndoResult,
 } from "@shared/core-types";
 import { streamBus, type StreamHandler } from "./streamBus";
@@ -79,11 +79,14 @@ export function createCoreClient(
       if (opts.source) p.set("source", opts.source);
       return call<{ changes: ChangeRow[] }>("GET", `/v1/changes${p.toString() ? `?${p}` : ""}`).then((r) => r.changes);
     },
+    /** Same as `listChanges`, plus the limits the core noted about its tracking ("project too large to watch fully"). */
+    listChangesWithNotes: () => call<{ changes: ChangeRow[]; notes?: { session_id: string; turn_id: string; text: string; ts: number }[] }>("GET", "/v1/changes").then((r) => ({ changes: r.changes, notes: r.notes ?? [] })),
     getChange: (id: string) => call<ChangeDetail>("GET", `/v1/changes/${enc(id)}`),
     undoChanges: (target: { ids: string[] } | { turnId: string }, partial = false) =>
       call<UndoResult>("POST", "/v1/changes/undo", "ids" in target ? { ids: target.ids, partial } : { turn_id: target.turnId, partial }),
     // -- git (typed operations: the renderer never sends git arguments) --
     gitStatus: () => call<GitStatus>("GET", "/v1/git/status"),
+    sandboxReport: () => call<SandboxReport>("GET", "/v1/sandbox"),
     gitDiff: (path: string, staged: boolean) => call<GitDiff>("GET", `/v1/git/diff?path=${enc(path)}&staged=${staged ? 1 : 0}`),
     gitStage: (paths: string[]) => call<{ staged: string[] }>("POST", "/v1/git/stage", { paths }),
     gitUnstage: (paths: string[]) => call<{ unstaged: string[] }>("POST", "/v1/git/unstage", { paths }),

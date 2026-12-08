@@ -34,17 +34,21 @@ export function DiffView({ diff }: { diff: DiffContent }) {
   return (
     <div className="diff">
       <div className="diff__bar">
-        <strong>{diff.title}</strong>
-        {diff.source && <Chip tone={diff.source === "agent" ? "warning" : undefined}>{SOURCE_LABEL[diff.source] ?? diff.source}</Chip>}
-        <span className="muted">{diff.originalLabel} → {diff.modifiedLabel}</span>
-        {diff.note && <Chip>{diff.note}</Chip>}
-        <span className="grow" />
-        {!diff.unsupported && <>
-          <span className="muted" data-testid="diff-count">{count} change{count === 1 ? "" : "s"}</span>
-          <Button variant="ghost" title="Previous change" aria-label="Previous change" onClick={() => ed.current?.goToDiff("previous")}>↑</Button>
-          <Button variant="ghost" title="Next change" aria-label="Next change" onClick={() => ed.current?.goToDiff("next")}>↓</Button>
-          <Button variant="ghost" onClick={() => setInline((v) => !v)}>{inline ? "Side by side" : "Inline"}</Button>
-        </>}
+        <div className="diff__row">
+          <strong className="diff__title" title={diff.title}>{diff.title}</strong>
+          {diff.source && <Chip tone={diff.source === "agent" ? "warning" : undefined}>{SOURCE_LABEL[diff.source] ?? diff.source}</Chip>}
+          <span className="grow" />
+          {!diff.unsupported && <>
+            <span className="muted nowrap" data-testid="diff-count">{count} change{count === 1 ? "" : "s"}</span>
+            <Button variant="ghost" title="Previous change" aria-label="Previous change" onClick={() => ed.current?.goToDiff("previous")}>↑</Button>
+            <Button variant="ghost" title="Next change" aria-label="Next change" onClick={() => ed.current?.goToDiff("next")}>↓</Button>
+            <Button variant="ghost" className="nowrap" onClick={() => setInline((v) => !v)}>{inline ? "Side by side" : "Inline"}</Button>
+          </>}
+        </div>
+        <div className="diff__row diff__row--meta">
+          <span className="muted">{diff.originalLabel} → {diff.modifiedLabel}</span>
+          {diff.note && <Chip>{diff.note}</Chip>}
+        </div>
       </div>
       {diff.unsupported ? <div className="empty"><p className="muted">{diff.unsupported}</p></div> : <div className="code-editor" ref={host} data-testid="diff-host" />}
     </div>

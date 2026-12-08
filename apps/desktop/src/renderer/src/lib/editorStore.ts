@@ -1,6 +1,7 @@
 import type { FileContent, SaveResult, StatEntry } from "@shared/core-types";
 import { CoreError } from "./core";
 import { Store, errorMessage } from "./store";
+import type { DraftBackup } from "./draftBackup";
 
 export interface EditorApi {
   readFile(path: string): Promise<FileContent>;
@@ -22,6 +23,7 @@ export interface Tab {
   conflict: boolean; // the file changed on disk while there were unsaved edits
   external: null | "changed" | "deleted"; // the file was changed or deleted behind the editor's back
   encoding?: string;
+  restored?: "applied" | "stale"; // unsaved text from before a crash/close: applied (file unchanged) or offered (file changed since)
 }
 
 export interface EditorState { tabs: Tab[]; active: string | null }
@@ -34,8 +36,27 @@ export const isDirty = (t: Tab): boolean => t.status === "ready" && t.editable &
  * carries the version it was based on, and the core refuses it if the file changed meanwhile.
  */
 export class EditorStore extends Store<EditorState> {
-  constructor(private readonly api: EditorApi) {
+  constructor(private readonly api: EditorApi, private readonly backup?: DraftBackup) {
     super({ tabs: [], active: null });
+  }
+
+  /** Brings back unsaved text from a previous run. Only when the file is still the one it was based on. */
+  private restore(path: string, content: string, sha: string): Partial<Tab> {
+    const d = this.backup?.get(path);
+    if (!d || d.text === content) { this.backup?.remove(path); return {}; }
+    if (d.baseSha === sha) return { draft: d.text, restored: "applied" };
+    return { restored: "stale" };
+  }
+
+  /** The file changed since the backup was made: the user chooses to bring the old unsaved text back as edits. */
+  applyBackup(path: string): void {
+    const d = this.backup?.get(path);
+    if (d) this.update(path, { draft: d.text, restored: "applied" });
+  }
+
+  discardBackup(path: string): void {
+    this.backup?.remove(path);
+    this.update(path, { restored: undefined });
   }
 
   tab(path: string): Tab | undefined {
@@ -61,6 +82,7 @@ export class EditorStore extends Store<EditorState> {
       this.update(path, {
         status: "ready", editable: f.editable, readOnlyReason: f.editable ? undefined : f.reason ?? (f.binary ? "binary file" : "read-only"),
         saved: f.content, draft: f.content, sha: f.sha, encoding: f.encoding,
+        ...(f.editable ? this.restore(path, f.content, f.sha) : {}),
       });
     } catch (e) {
       this.update(path, { status: "error", error: errorMessage(e) });
@@ -73,7 +95,11 @@ export class EditorStore extends Store<EditorState> {
 
   setDraft(path: string, text: string): void {
     const t = this.tab(path);
-    if (t && t.editable && t.draft !== text) this.update(path, { draft: text, saveError: undefined });
+    if (t && t.editable && t.draft !== text) {
+      this.update(path, { draft: text, saveError: undefined });
+      if (text !== t.saved) this.backup?.put(path, { text, baseSha: t.sha, at: Date.now() });
+      else this.backup?.remove(path);
+    }
   }
 
   /** Saves the editor text. Returns whether the file now holds it. */
@@ -85,7 +111,8 @@ export class EditorStore extends Store<EditorState> {
     try {
       const r = await this.api.saveFile(path, text, t.sha);
       // typing during the request stays dirty: `saved` is what was written, not what is in the editor now
-      this.update(path, { saving: false, saved: text, sha: r.sha, conflict: false, external: null });
+      this.update(path, { saving: false, saved: text, sha: r.sha, conflict: false, external: null, restored: undefined });
+      if (this.tab(path)?.draft === text) this.backup?.remove(path); // typing during the save stays backed up
       return true;
     } catch (e) {
       if (e instanceof CoreError && e.code === "conflict") {
@@ -125,7 +152,8 @@ export class EditorStore extends Store<EditorState> {
   async reload(path: string): Promise<void> {
     try {
       const f = await this.api.readFile(path);
-      this.update(path, { saved: f.content, draft: f.content, sha: f.sha, conflict: false, external: null, saveError: undefined, editable: f.editable });
+      this.update(path, { saved: f.content, draft: f.content, sha: f.sha, conflict: false, external: null, saveError: undefined, editable: f.editable, restored: undefined });
+      this.backup?.remove(path); // the user chose the disk version over the edits
     } catch (e) {
       this.update(path, { saveError: errorMessage(e) });
     }
@@ -141,6 +169,7 @@ export class EditorStore extends Store<EditorState> {
   }
 
   forceClose(path: string): void {
+    this.backup?.remove(path); // closing on purpose (after Save or Discard) is a decision, not a crash
     const tabs = this.state.tabs.filter((t) => t.path !== path);
     let active = this.state.active;
     if (active === path) {

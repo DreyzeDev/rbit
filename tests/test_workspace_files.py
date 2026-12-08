@@ -252,3 +252,26 @@ def test_permission_errors_are_reported_not_raised(ws: Path) -> None:
         assert err(wf(ws).tree, "locked").code == "permission"
     finally:
         d.chmod(0o755)
+
+
+# --- Phase 7: interrupted saves ------------------------------------------------------------------
+
+
+def test_a_save_that_dies_midway_leaves_the_original_file_and_no_temp_litter(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    import os as _os
+
+    from rbit.workfiles import WorkFiles
+
+    (tmp_path / "doc.txt").write_text("original\n")
+    wf = WorkFiles(tmp_path, dict)
+    base = wf.read("doc.txt")["sha"]
+
+    def boom(*_a: object, **_k: object) -> None:
+        raise OSError("disk went away")
+
+    monkeypatch.setattr(_os, "replace", boom)
+    with pytest.raises(Exception):  # noqa: B017 - any failure is fine as long as nothing was damaged
+        wf.save("doc.txt", "new content that never lands\n", base)
+    monkeypatch.undo()
+    assert (tmp_path / "doc.txt").read_text() == "original\n"
+    assert sorted(p.name for p in tmp_path.iterdir() if not p.name.startswith(".rbit")) == ["doc.txt"], "a temp file was left behind"

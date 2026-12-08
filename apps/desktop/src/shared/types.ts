@@ -17,6 +17,10 @@ export interface SidecarStatus {
   state: SidecarState;
   error?: string;
   version?: string;
+  /** The core stopped on its own (not because Desktop stopped it). */
+  crashed?: boolean;
+  /** Desktop is starting it again; an interrupted task is NOT resumed. */
+  restarting?: boolean;
 }
 
 export interface CoreProbe {
@@ -62,6 +66,8 @@ export interface RbitBridge {
     start(projectId: string): Promise<SidecarStatus>;
     stop(projectId: string): Promise<void>;
     status(projectId: string): Promise<SidecarStatus>;
+    /** Pushed when a core stops unexpectedly, is restarted, or fails to restart. */
+    onStatus(cb: (s: SidecarStatus) => void): () => void;
   };
   api(req: ApiRequest): Promise<ApiResponse>;
   stream: {

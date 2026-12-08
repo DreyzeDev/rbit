@@ -4,6 +4,7 @@ import { createServer } from "node:net";
 import http from "node:http";
 import type { ApiRequest, ApiResponse, CoreProbe, Project, SidecarStatus } from "../shared/types";
 import { NdjsonParser } from "./ndjson";
+import { RestartPolicy } from "./restartPolicy";
 
 // Drop '' and '.' from sys.path first so a rbit/ folder or json.py inside the user's
 // project can never shadow the real code (same guard the CLI desktop prototype uses).
@@ -67,7 +68,13 @@ export class SidecarManager {
   private starting = new Map<string, Promise<SidecarStatus>>();
   private streams = new Map<string, http.ClientRequest>();
 
-  constructor(private readonly resolveProject: (id: string) => Project | undefined) {}
+  private policies = new Map<string, RestartPolicy>();
+  private quitting = false;
+
+  constructor(
+    private readonly resolveProject: (id: string) => Project | undefined,
+    private readonly onStatus: (s: SidecarStatus) => void = () => undefined,
+  ) {}
 
   status(projectId: string): SidecarStatus {
     return this.entries.get(projectId)?.status ?? { projectId, state: "stopped" };
@@ -113,11 +120,13 @@ export class SidecarManager {
     });
     child.on("exit", (code) => {
       if (this.entries.get(projectId) === entry) {
+        const wasReady = entry.status.state === "ready";
         entry.status =
           entry.status.state === "ready" || entry.status.state === "starting"
             ? { projectId, state: "stopped", error: code ? `exited with code ${code}\n${stderrTail}` : undefined }
             : entry.status;
         this.entries.delete(projectId);
+        if (wasReady && !this.quitting) this.recover(projectId, entry.status.error);
       }
     });
 
@@ -137,6 +146,21 @@ export class SidecarManager {
     return { projectId, state: "failed", error: "core did not become ready in time" };
   }
 
+  /** The core died by itself. Tell the window, and start it again unless it keeps crashing. */
+  private recover(projectId: string, error?: string): void {
+    const policy = this.policies.get(projectId) ?? new RestartPolicy();
+    this.policies.set(projectId, policy);
+    if (!policy.allow(Date.now())) {
+      this.onStatus({ projectId, state: "failed", crashed: true, error: `The core keeps stopping.${error ? `\n${error}` : ""}` });
+      return;
+    }
+    this.onStatus({ projectId, state: "starting", crashed: true, restarting: true, error });
+    setTimeout(() => {
+      if (this.quitting || this.entries.has(projectId)) return;
+      void this.start(projectId).then((s) => this.onStatus(s.state === "ready" ? { ...s, crashed: true } : { ...s, crashed: true }));
+    }, 800);
+  }
+
   stop(projectId: string): void {
     const e = this.entries.get(projectId);
     if (!e) return;
@@ -145,6 +169,7 @@ export class SidecarManager {
   }
 
   stopAll(): void {
+    this.quitting = true;
     for (const id of [...this.entries.keys()]) this.stop(id);
     for (const r of this.streams.values()) r.destroy();
     this.streams.clear();

@@ -18,6 +18,10 @@ export class TurnStore {
   private turns = new Map<string, LiveTurn>();
   private clients = new Map<string, CoreClient>();
   private closers = new Map<string, () => void>();
+  /** Which `start()` call owns a key now. Events of an older stream (a delayed tail after a retry) are dropped. */
+  private gens = new Map<string, number>();
+  private generation = 0;
+  private lastEvent = new Map<string, number>();
   private listeners = new Set<Listener>();
   private snapshot: LiveTurn[] = [];
   private pending = false;
@@ -69,13 +73,21 @@ export class TurnStore {
     if (this.running().some((t) => t.projectId === projectId)) {
       throw new Error("Another task is already running in this project. Wait for it or stop it first.");
     }
+    this.closers.get(key)?.(); // a finished turn's stream must not feed the new one
+    this.closers.delete(key);
+    const gen = ++this.generation;
+    this.gens.set(key, gen);
+    this.lastEvent.set(key, this.now());
     this.clients.set(key, client);
     this.set({ ...startTurn(request.prompt, this.now()), key, projectId, request, sessionId: request.session_id });
     try {
       const close = await client.startTurn(request, (event, error) => {
+        if (this.gens.get(key) !== gen) return; // stale: belongs to an earlier turn of this session
         const cur = this.turns.get(key);
         if (!cur) return;
+        this.lastEvent.set(key, this.now());
         if (event) {
+          if (cur.phase !== "running") return; // a finished or stopped turn never changes again
           this.set({ ...cur, ...reduceTurn(cur, event, this.now()) });
           return;
         }
@@ -84,11 +96,29 @@ export class TurnStore {
         this.set({ ...cur, ...ended });
         this.closers.delete(key);
       });
-      if (this.turns.get(key)?.phase === "running") this.closers.set(key, close);
+      if (this.turns.get(key)?.phase === "running" && this.gens.get(key) === gen) this.closers.set(key, close);
+      else close(); // it ended (or was replaced) while the stream was being opened
     } catch (e) {
+      if (this.gens.get(key) !== gen) return;
       const cur = this.turns.get(key)!;
       this.set({ ...cur, ...reduceTurn(cur, { type: "error", text: e instanceof Error ? e.message : String(e) }, this.now()) });
     }
+  }
+
+  /**
+   * A running turn whose stream has been silent for `timeoutMs` (the core sends a heartbeat every 15 s) is
+   * not coming back: end it with an error instead of leaving the interface loading forever.
+   */
+  checkStalled(timeoutMs = 60_000): string[] {
+    const stalled: string[] = [];
+    for (const t of this.running()) {
+      if (this.now() - (this.lastEvent.get(t.key) ?? this.now()) < timeoutMs) continue;
+      this.closers.get(t.key)?.();
+      this.closers.delete(t.key);
+      this.set({ ...t, ...reduceTurn(t, { type: "error", text: "The RBit core stopped responding. The task was interrupted; files it already changed stay changed." }, this.now()) });
+      stalled.push(t.key);
+    }
+    return stalled;
   }
 
   /** Asks the core to cancel the turn. The stream then reports `aborted` and `done`. */
@@ -114,6 +144,8 @@ export class TurnStore {
     this.turns.delete(key);
     this.clients.delete(key);
     this.closers.delete(key);
+    this.gens.delete(key);
+    this.lastEvent.delete(key);
     this.flush();
   }
 

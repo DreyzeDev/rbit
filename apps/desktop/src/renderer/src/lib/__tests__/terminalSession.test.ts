@@ -136,3 +136,27 @@ describe("TerminalSession", () => {
     expect(t.api.terminalResize).toHaveBeenLastCalledWith("t1", 120, 30);
   });
 });
+
+describe("TerminalSession after the core restarted (Phase 7)", () => {
+  it("does not keep reconnecting to a terminal the core no longer has, and says why", async () => {
+    const t = setup();
+    await t.session.start();
+    t.handlers[0](null, '{"error":"terminal not found"}');
+    await flush();
+    expect(t.sink.lost).toHaveBeenCalledTimes(1);
+    expect(vi.mocked(t.sink.lost).mock.calls[0][0]).toMatch(/no longer exists/);
+    expect(t.handlers).toHaveLength(1); // no second connection attempt
+  });
+  it("input to a vanished terminal is reported once and later input is not sent", async () => {
+    const t = setup();
+    await t.session.start();
+    vi.mocked(t.api.terminalInput).mockRejectedValueOnce(new Error("HTTP 404"));
+    t.session.send("ls\n");
+    await flush();
+    await flush();
+    expect(t.sink.lost).toHaveBeenCalledWith("HTTP 404");
+    t.session.send("more");
+    await flush();
+    expect(t.api.terminalInput).toHaveBeenCalledTimes(1);
+  });
+});

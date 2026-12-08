@@ -1,0 +1,136 @@
+"""Changes made by shell commands: observed by comparing the project before and after, and undone safely."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+from pathlib import Path
+
+import pytest
+
+from rbit import changes as changes_mod
+from rbit.changes import ChangeJournal
+from rbit.models import Session
+from rbit.tools import ToolExecutor
+
+
+class Env:
+    def __init__(self, root: Path) -> None:
+        self.root = root.resolve()
+        self.journal = ChangeJournal(self.root)
+        self.ex = ToolExecutor(workspace=self.root, session=Session(), get_config=lambda: {"shell_sandbox": "off"})
+        self.ex.always_allow_bash = True
+        self.ex.shell_watch = self.journal.shell_watch("sess", lambda: "turn-1")
+
+    def sh(self, command: str) -> None:
+        res = asyncio.run(self.ex.execute("bash", {"command": command}))
+        assert res.ok, res
+
+    def rows(self) -> dict[str, dict]:
+        return {r["path"]: r for r in self.journal.changes()}
+
+
+@pytest.fixture()
+def env(tmp_path: Path) -> Env:
+    root = tmp_path / "p"
+    root.mkdir()
+    return Env(root)
+
+
+def test_a_command_that_creates_changes_and_deletes_files_is_journaled_and_undoable(env: Env) -> None:
+    (env.root / "keep.txt").write_text("keep\n")
+    (env.root / "edit.txt").write_text("old\n")
+    (env.root / "gone.txt").write_text("bye\n")
+    env.sh("echo new > created.txt && echo changed > edit.txt && rm gone.txt")
+    rows = env.rows()
+    assert set(rows) == {"created.txt", "edit.txt", "gone.txt"}
+    assert all(r["recoverable"] and r["tool"] == "bash" and r["source"] == "agent" for r in rows.values())
+    res = env.journal.undo(turn_id="turn-1")
+    assert res["ok"], res
+    assert (env.root / "edit.txt").read_text() == "old\n"
+    assert (env.root / "gone.txt").read_text() == "bye\n"
+    assert not (env.root / "created.txt").exists()
+    assert (env.root / "keep.txt").read_text() == "keep\n"
+
+
+def test_a_later_user_edit_makes_the_undo_a_conflict_that_changes_nothing(env: Env) -> None:
+    (env.root / "a.txt").write_text("one\n")
+    (env.root / "b.txt").write_text("bee\n")
+    env.sh("echo two > a.txt && echo three > b.txt")
+    (env.root / "a.txt").write_text("two\nuser typed this\n")
+    res = env.journal.undo(turn_id="turn-1")
+    assert not res["ok"]
+    assert (env.root / "a.txt").read_text() == "two\nuser typed this\n"
+    assert (env.root / "b.txt").read_text() == "three\n", "group undo is all-or-nothing"
+
+
+def test_a_large_file_is_listed_but_not_recoverable(env: Env, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(changes_mod, "WATCH_CAPTURE_FILE", 100)
+    (env.root / "big.bin").write_bytes(b"x" * 500)
+    env.sh("echo more >> big.bin")
+    row = env.rows()["big.bin"]
+    assert row["recoverable"] is False and "not captured" in row["reason"]
+    res = env.journal.undo(ids=[row["id"]])
+    assert not res["ok"] and res["results"][0]["status"] == "not_recoverable"
+    assert (env.root / "big.bin").read_bytes().endswith(b"more\n")
+
+
+def test_secret_files_are_seen_but_their_content_is_never_stored(env: Env) -> None:
+    (env.root / ".env").write_text("API_KEY=old-secret-value\n")
+    env.sh("echo API_KEY=new-secret-value > .env")
+    row = env.rows()[".env"]
+    assert row["recoverable"] is False and "secret" in row["reason"]
+    stored = b"".join(p.read_bytes() for p in (env.root / ".rbit" / "changes").rglob("*") if p.is_file())
+    assert b"old-secret-value" not in stored and b"new-secret-value" not in stored
+
+
+def test_read_only_commands_are_not_watched_and_untouched_files_leave_no_entry(env: Env) -> None:
+    (env.root / "a.txt").write_text("a")
+    assert env.ex.shell_watch.begin("ls -la") is None
+    env.sh("cat a.txt")
+    assert env.journal.changes() == []
+
+
+def test_git_rbit_dependency_folders_and_outside_links_are_not_followed(env: Env, tmp_path: Path) -> None:
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "x.txt").write_text("x")
+    (env.root / "link").symlink_to(outside)
+    (env.root / "node_modules").mkdir()
+    (env.root / ".git").mkdir()
+    env.sh(f"echo m > node_modules/m.js && echo g > .git/HEAD2 && echo y > {outside}/x.txt && echo ok > ok.txt")
+    assert set(env.rows()) == {"ok.txt"}
+
+
+def test_a_project_larger_than_the_scan_limit_is_reported_not_claimed_complete(env: Env, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(changes_mod, "WATCH_MAX_ENTRIES", 5)
+    for i in range(20):
+        (env.root / f"f{i}.txt").write_text("x")
+    env.sh("echo z > zzz.txt")
+    assert any("more than 5 files" in n["text"] for n in env.journal.notes)
+
+
+def test_too_many_changes_in_one_command_are_capped_and_reported(env: Env, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(changes_mod, "WATCH_MAX_CHANGES", 3)
+    env.sh("for i in 1 2 3 4 5 6; do echo $i > n$i.txt; done")
+    assert len(env.journal.changes()) == 3
+    assert any("3 more files changed" in n["text"] for n in env.journal.notes)
+
+
+def test_a_cancelled_command_still_records_what_it_already_changed(env: Env) -> None:
+    async def run() -> None:
+        task = asyncio.create_task(env.ex.execute("bash", {"command": "echo partial > p.txt; sleep 30"}))
+        await asyncio.sleep(1.5)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+
+    asyncio.run(run())
+    assert "p.txt" in env.rows()
+
+
+def test_a_failure_in_the_watcher_never_breaks_the_command(env: Env, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(changes_mod.ShellWatch, "_scan", lambda self, capture: (_ for _ in ()).throw(OSError("boom")))
+    env.sh("echo hi > hi.txt")
+    assert (env.root / "hi.txt").exists()
+    assert json.dumps(env.journal.changes()) == "[]"

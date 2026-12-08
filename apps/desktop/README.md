@@ -41,3 +41,19 @@ Known limits (also tracked for later phases):
 - Terminals: no Windows (ConPTY) yet; sandboxed shells are not yet verified on a real Landlock/bwrap/macOS host.
 - If the app or the core dies mid-task, the prompt is kept but tool progress of that task is lost.
 - Clipboard image paste is not supported; images attach as project files.
+
+## Reliability and platform status (Phase 7)
+
+The measured status per platform (what was tested, what was not) is in
+[docs/security/desktop-capability-report.md](../../docs/security/desktop-capability-report.md). Short version: Linux is
+tested end to end with real Electron and a real Core; macOS and Windows are **not** verified, and Windows has no terminal.
+
+* If a project's core stops on its own, Desktop says so and restarts it (at most 3 times a minute). It never resumes an
+  interrupted task: the session is shown as interrupted and you decide what to do.
+* A task whose stream goes silent for a minute ends with an error instead of loading forever; "Stop" kills the running
+  command, not just the turn.
+* Unsaved editor text is backed up locally and offered again after a crash; nothing is saved without Save.
+* Git commits made in Desktop **do not run Git hooks**; the Git panel lists the repository's hooks and warns.
+* Shell commands run by the agent (`bash`) are compared before/after: files up to 256 KiB (never secret files) can be
+  undone; bigger or secret ones are listed as not recoverable. The `terminal` tool, `run_tests`, your own terminal and
+  other programs are not tracked, and projects over 20 000 files are only partly watched (the panel says when).

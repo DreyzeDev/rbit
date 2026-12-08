@@ -59,8 +59,11 @@ export function useSidecar(projectId: string | null) {
       .start(projectId)
       .then((s) => live && setStatus(s))
       .catch((e) => live && setStatus({ projectId, state: "failed", error: String(e) }));
+    // The main process tells us when the core stops by itself, is restarted, or cannot be.
+    const off = window.rbit.sidecar.onStatus((s) => live && s.projectId === projectId && setStatus(s));
     return () => {
       live = false;
+      off();
     };
   }, [projectId]);
 

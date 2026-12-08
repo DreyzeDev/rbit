@@ -39,7 +39,8 @@ def test_bubblewrap_argv_makes_everything_read_only_but_the_workspace(
 ) -> None:
     monkeypatch.setenv("HOME", "/home/me")
     argv = sandbox.wrap("echo hi", tmp_path, network=False, tool="bwrap")
-    assert argv[0] == "bwrap" and argv[-3:] == ["/bin/sh", "-c", "echo hi"]
+    assert argv[-3:] == ["/bin/sh", "-c", "echo hi"]
+    assert "bwrap" in argv[:5] and (argv[0] == "bwrap" or "--seccomp" in argv[:8])  # optionally behind the filter opener
     first = argv.index("--ro-bind")
     assert argv[first : first + 3] == ["--ro-bind", "/", "/"]
     assert "--unshare-net" in argv and "--die-with-parent" in argv
@@ -122,7 +123,7 @@ async def test_with_a_backend_the_command_is_started_through_the_wrapper(
     with pytest.raises(RuntimeError):
         await ex._spawn_shell("echo hi", capture=True)
 
-    assert seen and seen[0][0] == "bwrap" and seen[0][-1] == "echo hi" and "--unshare-net" in seen[0]
+    assert seen and "bwrap" in seen[0][:5] and seen[0][-1] == "echo hi" and "--unshare-net" in seen[0]
     off = _executor(tmp_path, {})
     seen.clear()
 
@@ -186,6 +187,7 @@ def test_standard_sandbox_mode_is_supported(monkeypatch: pytest.MonkeyPatch) -> 
 
 def test_cli_sandbox_policy_json_prints_active_policy(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
     import json
+
     from rbit.cli import main
 
     (tmp_path / ".rbit").mkdir()
@@ -199,6 +201,7 @@ def test_cli_sandbox_policy_json_prints_active_policy(tmp_path: Path, capsys: py
 @pytest.mark.asyncio
 async def test_policy_violation_is_recorded_in_audit_log(tmp_path: Path) -> None:
     import json
+
     from rbit.audit import AuditLog
     from rbit.models import Session
     from rbit.storage import StorageManager
@@ -210,7 +213,7 @@ async def test_policy_violation_is_recorded_in_audit_log(tmp_path: Path) -> None
         workspace=tmp_path,
         session=Session(),
         storage=StorageManager(tmp_path),
-        get_config=lambda: {},
+        get_config=dict,
         audit=audit,
     )
     res = await ex.execute("bash", {"command": "rm -rf /"})

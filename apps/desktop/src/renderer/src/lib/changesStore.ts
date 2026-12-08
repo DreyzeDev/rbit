@@ -4,9 +4,12 @@ import { Store, errorMessage } from "./store";
 
 export interface ChangesApi {
   listChanges(opts?: { sessionId?: string; turnId?: string; source?: string }): Promise<ChangeRow[]>;
+  listChangesWithNotes?(): Promise<{ changes: ChangeRow[]; notes: TrackingNote[] }>;
   getChange(id: string): Promise<ChangeDetail>;
   undoChanges(target: { ids: string[] } | { turnId: string }, partial?: boolean): Promise<UndoResult>;
 }
+
+export interface TrackingNote { session_id: string; turn_id: string; text: string; ts: number }
 
 export interface TurnGroup {
   turnId: string;
@@ -63,16 +66,21 @@ export function summarizeUndo(res: UndoResult): UndoSummary {
   return { tone: "danger", title: refused.length ? "Cannot undo" : "Nothing was undone", lines, conflicts: [] };
 }
 
-export interface ChangesState { rows: ChangeRow[]; loading: boolean; error: string | null; busy: string | null; last: UndoSummary | null }
+export interface ChangesState { notes: TrackingNote[]; rows: ChangeRow[]; loading: boolean; error: string | null; busy: string | null; last: UndoSummary | null }
 
 export class ChangesStore extends Store<ChangesState> {
   constructor(private readonly api: ChangesApi) {
-    super({ rows: [], loading: false, error: null, busy: null, last: null });
+    super({ notes: [], rows: [], loading: false, error: null, busy: null, last: null });
   }
 
   async refresh(): Promise<void> {
     try {
-      this.patch({ rows: await this.api.listChanges(), loading: false, error: null });
+      if (this.api.listChangesWithNotes) {
+        const r = await this.api.listChangesWithNotes();
+        this.patch({ rows: r.changes, notes: r.notes, loading: false, error: null });
+      } else {
+        this.patch({ rows: await this.api.listChanges(), loading: false, error: null });
+      }
     } catch (e) {
       this.patch({ loading: false, error: errorMessage(e) });
     }

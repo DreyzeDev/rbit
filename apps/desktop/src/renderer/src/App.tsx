@@ -67,7 +67,18 @@ export function App() {
   const running = useAllTurns().filter((t) => t.phase === "running");
   const projectBusy = running.some((t) => t.projectId === activeId);
 
-  const bump = () => setTick((t) => t + 1);
+  const bump = useCallback(() => setTick((t) => t + 1), []);
+  // A turn whose stream went silent must end in an error, never stay "running" forever.
+  useEffect(() => {
+    const t = setInterval(() => { if (turnStore.checkStalled().length) bump(); }, 10_000);
+    return () => clearInterval(t);
+  }, []);
+  const [coreNote, setCoreNote] = useState<string | null>(null);
+  useEffect(() => {
+    if (status?.crashed && status.state === "starting") setCoreNote("The RBit core stopped unexpectedly and is restarting. A task that was running was interrupted and is not resumed automatically.");
+    else if (status?.crashed && status.state === "ready") setCoreNote("The RBit core was restarted after it stopped unexpectedly. Your saved sessions and files are intact; a task that was running was interrupted: check the session before running it again.");
+    else if (status?.crashed && status.state === "failed") setCoreNote(`The RBit core keeps stopping and was not restarted again. ${status.error ?? ""}`);
+  }, [status]);
   const openProject = useCallback((id: string) => {
     if (id !== activeId && codeDirty.current > 0 && !window.confirm("You have unsaved changes in the editor. Switch project and lose them?")) return;
     if (id !== activeId) { setSessionId(null); setCodeSeen(false); codeDirty.current = 0; }
@@ -177,10 +188,17 @@ export function App() {
         <nav className="nav">{nav("settings", "Settings", <IconSettings />, "Settings (Ctrl/Cmd+,)")}</nav>
       </aside>
       <div className="main-col">
+      {coreNote && activeProject && (
+        <div className="banner banner--warn core-note" role="alert" data-testid="core-note">
+          <span>{coreNote}</span><span className="grow" />
+          {status?.state === "failed" && <Button variant="ghost" onClick={() => { setCoreNote(null); retry(); }}>Restart core</Button>}
+          <Button variant="ghost" onClick={() => setCoreNote(null)}>Dismiss</Button>
+        </div>
+      )}
       <main className="main">
         {codeSeen && activeProject && client && ready && (
           <Suspense fallback={page === "code" ? <div className="empty"><span className="spinner" /></div> : null}>
-            <CodePage key={activeProject.id} client={client} projectName={activeProject.name} active={page === "code"} onDirty={onCodeDirty} />
+            <CodePage key={activeProject.id} client={client} projectId={activeProject.id} projectName={activeProject.name} active={page === "code"} onDirty={onCodeDirty} />
           </Suspense>
         )}
         {page === "code" ? null : page === "settings" ? (

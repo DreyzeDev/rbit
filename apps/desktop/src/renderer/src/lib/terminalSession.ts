@@ -85,8 +85,18 @@ export class TerminalSession {
     }
   }
 
+  /** The core answered that this terminal does not exist (it was restarted, or the terminal was closed elsewhere). */
+  private static isGone(reason: string): boolean {
+    return /\b404\b|not found|no such terminal|unknown terminal/i.test(reason);
+  }
+
   private scheduleRetry(reason: string): void {
     if (this.disposed || this.ended) return;
+    if (TerminalSession.isGone(reason)) {
+      this.ended = true; // retrying cannot bring a shell back; do not keep reconnecting
+      this.sink.lost("This terminal no longer exists: the core that ran it was restarted or it was closed. Open a new terminal.");
+      return;
+    }
     if (this.failures >= RETRY_MS.length) {
       this.sink.lost(reason);
       return;
@@ -112,7 +122,11 @@ export class TerminalSession {
         try {
           await this.api.terminalInput(this.id, chunk);
         } catch (e) {
-          if (!this.ended) this.sink.lost(e instanceof Error ? e.message : String(e));
+          const msg = e instanceof Error ? e.message : String(e);
+          if (!this.ended) {
+            if (TerminalSession.isGone(msg)) this.ended = true; // no point typing into a shell that is gone
+            this.sink.lost(msg);
+          }
           this.pending = "";
           return;
         }

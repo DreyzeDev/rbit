@@ -13,6 +13,7 @@ from __future__ import annotations
 import os
 import shutil
 import socket
+import subprocess
 import sys
 import tempfile
 from dataclasses import dataclass
@@ -34,8 +35,11 @@ class Check:
     detail: str = ""
 
 
-def _run(code: str, arg: str, policy: Any, timeout: float = 60.0) -> tuple[int, str]:
-    proc = run_sync([sys.executable, "-c", code, arg], policy, timeout=timeout)
+def _run(code: str, arg: str, policy: Any, timeout: float = 20.0) -> tuple[int, str]:
+    try:
+        proc = run_sync([sys.executable, "-c", code, arg], policy, timeout=timeout)
+    except subprocess.TimeoutExpired:
+        return 124, "timed out (the probe program hung)"  # a hang is a failed check, not a crashed report
     text = (proc.stdout + proc.stderr).decode("utf-8", errors="replace").strip()
     return proc.returncode, text
 

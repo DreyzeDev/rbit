@@ -10,9 +10,11 @@ repository chose. The Git panel says so next to the commit button.
 
 from __future__ import annotations
 
+import functools
 import os
 import re
 import subprocess
+import threading
 from pathlib import Path
 from typing import Any
 
@@ -40,9 +42,49 @@ def _scrub(text: str) -> str:
     return _CRED_URL.sub(r"\1***@", text)
 
 
+_LOCKS: dict[str, threading.RLock] = {}
+_LOCKS_GUARD = threading.Lock()
+
+
+def _lock_for(workspace: Path) -> threading.RLock:
+    """One lock per repository: two requests must not change the index at the same time (git would fail
+    one of them with `index.lock`, or worse, interleave a stage with a commit)."""
+    key = str(workspace)
+    with _LOCKS_GUARD:
+        return _LOCKS.setdefault(key, threading.RLock())
+
+
+def _serialized(fn: Any) -> Any:
+    @functools.wraps(fn)
+    def wrapper(self: Vcs, *args: Any, **kwargs: Any) -> Any:
+        with _lock_for(self.workspace):
+            return fn(self, *args, **kwargs)
+
+    return wrapper
+
+
 class Vcs:
     def __init__(self, workspace: Path) -> None:
         self.workspace = workspace.resolve()
+
+    def active_hooks(self) -> list[str]:
+        """Names of the repository's hooks that git itself would run. Desktop commits do NOT run them."""
+        # `run` neutralizes core.hooksPath, so ask the repository's own files where its hooks are
+        common = self.run("rev-parse", "--git-common-dir")
+        if common.returncode != 0:
+            return []
+        gitdir = Path(common.stdout.decode("utf-8", errors="replace").strip())
+        if not gitdir.is_absolute():
+            gitdir = self.workspace / gitdir
+        hooks = gitdir / "hooks"
+        cfg = subprocess.run(["git", "config", "--file", str(gitdir / "config"), "--get", "core.hooksPath"], capture_output=True, text=True, check=False)
+        if cfg.returncode == 0 and cfg.stdout.strip():
+            custom = Path(os.path.expanduser(cfg.stdout.strip()))
+            hooks = custom if custom.is_absolute() else self.workspace / custom
+        try:
+            return sorted(f.name for f in hooks.iterdir() if f.is_file() and not f.name.endswith(".sample") and os.access(f, os.X_OK))
+        except OSError:
+            return []
 
     # -- plumbing -------------------------------------------------------------------------------
 
@@ -205,7 +247,7 @@ class Vcs:
                 if (gd / marker).exists():
                     op = name
                     break
-        info.update(files=files, has_remote=bool(remotes), remotes=remotes, operation=op, truncated=len(files) >= MAX_FILES,
+        info.update(files=files, has_remote=bool(remotes), hooks=self.active_hooks(), remotes=remotes, operation=op, truncated=len(files) >= MAX_FILES,
                     conflicts=sum(1 for f in files if f["conflict"]), clean=not files)
         return info
 
@@ -276,12 +318,14 @@ class Vcs:
             raise GitError("too many paths in one request", 400, "bad_path")
         return [self._path(p) for p in raw]
 
+    @_serialized
     def stage(self, raw: object) -> dict[str, Any]:
         self._require_repo()
         paths = self._paths(raw)
         self._must("add", "-A", "--", *[self._spec(p) for p in paths])
         return {"staged": paths}
 
+    @_serialized
     def unstage(self, raw: object) -> dict[str, Any]:
         self._require_repo()
         paths = self._paths(raw)
@@ -293,6 +337,7 @@ class Vcs:
             self._must("rm", "--cached", "-r", "-q", "--", *specs)
         return {"unstaged": paths}
 
+    @_serialized
     def discard(self, raw: object, confirm: object) -> dict[str, Any]:
         """Throws away working-tree changes of the named files (never staged changes, never anything else)."""
         if confirm is not True:
@@ -324,6 +369,7 @@ class Vcs:
                 target.unlink()
         return {"discarded": paths}
 
+    @_serialized
     def commit(self, message: object) -> dict[str, Any]:
         self._require_repo()
         if not isinstance(message, str) or not message.strip():
@@ -337,7 +383,7 @@ class Vcs:
         if proc.returncode != 0:
             raise GitError(self._text(proc) or "git commit failed", 400, self._code(self._text(proc)))
         head = self.run("rev-parse", "--short", "HEAD").stdout.decode().strip()
-        return {"committed": True, "sha": head, "summary": self._text(proc).splitlines()[0] if proc.stdout or proc.stderr else ""}
+        return {"committed": True, "hooks_run": False, "skipped_hooks": self.active_hooks(), "sha": head, "summary": self._text(proc).splitlines()[0] if proc.stdout or proc.stderr else ""}
 
     # -- network --------------------------------------------------------------------------------
 
@@ -347,6 +393,7 @@ class Vcs:
             raise GitError("this repository has no remote configured", 400, "no_remote")
         return "origin" if "origin" in remotes else remotes[0]
 
+    @_serialized
     def fetch(self) -> dict[str, Any]:
         self._require_repo()
         remote = self._remote()
@@ -355,6 +402,7 @@ class Vcs:
             raise GitError(self._text(proc) or "fetch failed", 502, self._code(self._text(proc)))
         return {"fetched": remote, "output": self._text(proc)}
 
+    @_serialized
     def pull(self) -> dict[str, Any]:
         """Fast-forward only: it never creates a merge commit and never rewrites local work."""
         self._require_repo()
@@ -375,6 +423,7 @@ class Vcs:
             raise GitError(msg or "pull failed", 409 if code in ("not_fast_forward", "local_changes", "conflict") else 502, code)
         return {"pulled": True, "output": self._text(proc)}
 
+    @_serialized
     def push(self, set_upstream: bool = False) -> dict[str, Any]:
         """Plain push (never forced). Without an upstream the client must ask to publish the branch explicitly."""
         self._require_repo()

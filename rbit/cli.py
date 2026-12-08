@@ -3518,6 +3518,7 @@ API_OPERATIONS: dict[str, tuple[str, str]] = {
     "git.fetch": ("POST", "/v1/git/fetch"),
     "git.pull": ("POST", "/v1/git/pull"),
     "git.push": ("POST", "/v1/git/push"),
+    "sandbox.report": ("GET", "/v1/sandbox"),
     "config.reload": ("POST", "/v1/reload"),
     "artifacts.list": ("GET", "/v1/artifacts"),
     "artifacts.create": ("POST", "/v1/artifacts"),
@@ -4981,6 +4982,7 @@ def build_openapi_spec() -> dict:
             "/v1/git/commit": {"post": {"operationId": "git.commit", "summary": "Commit the staged files", "requestBody": {"content": {"application/json": {}}}, "responses": {"200": {"description": "OK"}}}},
             "/v1/git/fetch": {"post": {"operationId": "git.fetch", "summary": "Fetch", "requestBody": {"content": {"application/json": {}}}, "responses": {"200": {"description": "OK"}}}},
             "/v1/git/pull": {"post": {"operationId": "git.pull", "summary": "Pull (fast-forward only)", "requestBody": {"content": {"application/json": {}}}, "responses": {"200": {"description": "OK"}}}},
+            "/v1/sandbox": {"get": {"operationId": "sandbox.report", "summary": "What confines the agent's programs right now (backend, state, label)", "responses": {"200": {"description": "OK"}}}},
             "/v1/git/push": {"post": {"operationId": "git.push", "summary": "Push (never forced)", "requestBody": {"content": {"application/json": {}}}, "responses": {"200": {"description": "OK"}}}},
             "/v1/terminals": {
                 "get": {"operationId": "terminals.list", "summary": "List terminals", "responses": {"200": {"description": "Terminals"}}},
@@ -5180,6 +5182,7 @@ def _run_serve(
     # via POST /v1/approvals. Without it everything runs unattended.
     approvals: dict[str, dict] = {}
     active_turns: dict[str, dict] = {}
+    shutting_down = _threading.Event()  # the server is stopping: turns are cancelled but stay marked unfinished
     active_lock = _threading.Lock()
     session_lock = _threading.Lock()
     caution_re = _re.compile(
@@ -5338,6 +5341,7 @@ def _run_serve(
                 session.messages.append(user)
                 # Durable journal of this turn's file edits (so they can be inspected and undone after the turn).
                 executor.change_recorder = work_api.journal.recorder(session.id, lambda: user.id)
+                executor.shell_watch = work_api.journal.shell_watch(session.id, lambda: user.id)
                 session.finished = False
                 # Persist the user message immediately: a turn may take minutes
                 # (tool approvals), and closing the app must not lose it.
@@ -5389,7 +5393,8 @@ def _run_serve(
             try:
                 loop.run_until_complete(task)
             except asyncio.CancelledError:
-                session.finished = True
+                if not shutting_down.is_set():  # a server stop is an interruption, a user Stop is a decision
+                    session.finished = True
                 storage.save_session(session)
                 sink.put({"type": "aborted", "session_id": session.id})
             except Exception as exc:  # noqa: BLE001 - surfaced to the HTTP client
@@ -5399,7 +5404,7 @@ def _run_serve(
         except Exception as exc:  # noqa: BLE001 - surfaced to the HTTP client
             sink.put({"type": "error", "text": str(exc)})
         finally:
-            if not session.finished:
+            if not session.finished and not shutting_down.is_set():
                 session.finished = True
                 try:
                     storage.save_session(session)
@@ -6419,6 +6424,22 @@ def _run_serve(
     except KeyboardInterrupt:
         pass
     finally:
+        # Stop what the agent started: cancelling a turn kills its running command (otherwise it would
+        # outlive this process), and the interrupted session stays marked unfinished for the next start.
+        shutting_down.set()
+        with active_lock:
+            running_now = [e for e in active_turns.values() if e.get("loop") is not None and e.get("task") is not None]
+        for entry in running_now:
+            try:
+                entry["loop"].call_soon_threadsafe(entry["task"].cancel)
+            except RuntimeError:
+                pass
+        deadline = _time.time() + 8
+        while _time.time() < deadline:
+            with active_lock:
+                if not active_turns:
+                    break
+            _time.sleep(0.05)
         terminals.close_all()
     return 0
 

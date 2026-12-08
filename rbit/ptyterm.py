@@ -12,6 +12,7 @@ POSIX only for now: Windows needs ConPTY, which is reported as unsupported inste
 from __future__ import annotations
 
 import base64
+import concurrent.futures
 import os
 import shutil
 import signal
@@ -29,6 +30,14 @@ SCROLLBACK_BYTES = 512 * 1024  # what a reconnecting client can replay
 READ_CHUNK = 16384
 # Secrets of the rbit process itself: a shell the user types into must not inherit them.
 _PRIVATE_ENV = {"RBIT_SERVER_TOKEN", "RBIT_PAIR_TOKEN"}
+_PRIVATE_SUFFIXES = ("_KEY", "_TOKEN", "_SECRET", "_PASSWORD", "_PASSPHRASE", "_PASS")
+GROUP_GRACE_SECONDS = 3.0  # how long programs left in the terminal's process group get to exit after SIGHUP
+
+
+def _private(name: str) -> bool:
+    """rbit's own credentials (RBIT_API_KEY, RBIT_SERVER_TOKEN ...). The user's other variables stay."""
+    upper = name.upper()
+    return upper in _PRIVATE_ENV or (upper.startswith("RBIT_") and upper.endswith(_PRIVATE_SUFFIXES))
 
 
 class TerminalError(RuntimeError):
@@ -76,7 +85,7 @@ class Terminal:
 
         start_dir = (cwd or workspace)
         argv = [self.shell, "-i"]
-        env = {k: v for k, v in os.environ.items() if k not in _PRIVATE_ENV}
+        env = {k: v for k, v in os.environ.items() if not _private(k)}
         sandbox.ensure(cfg)  # strict without a backend raises: the shell is never started unconfined
         self.sandboxed = sandbox.enabled(cfg)
         self.backend = sandbox.backend() if self.sandboxed else None
@@ -117,6 +126,7 @@ class Terminal:
         os.close(slave)
         self._master = master
         threading.Thread(target=self._pump, daemon=True, name=f"rbit-term-{self.id}").start()
+        threading.Thread(target=self._watch_exit, daemon=True, name=f"rbit-term-exit-{self.id}").start()
 
     # -- output ---------------------------------------------------------------------------------
 
@@ -135,14 +145,81 @@ class Terminal:
                 while self._size > SCROLLBACK_BYTES and len(self._chunks) > 1:
                     self._size -= len(self._chunks.pop(0)[1])
                 self._cond.notify_all()
+        self._finish()
+
+    def _finish(self) -> None:
         code = self._proc.wait()
         with self._cond:
-            self.exit_code = code
+            if self.exit_code is None:
+                self.exit_code = code
             self._cond.notify_all()
         try:
             os.close(self._master)
         except OSError:
             pass
+
+    def _watch_exit(self) -> None:
+        """The shell exited. A program it left running in the terminal's process group (`sleep 300 &`)
+        keeps the pty open, so the output pump never sees the end and the terminal would look alive
+        forever. Report the exit now, then stop what is left, like closing a terminal window does."""
+        code = self._proc.wait()
+        with self._cond:
+            if self.exit_code is None:
+                self.exit_code = code
+            self._cond.notify_all()
+        self._stop_group()
+
+    def _session_pids(self) -> list[int]:
+        """Programs still in the shell's session. An interactive shell puts every job in its own process
+        group, so signalling the shell's group alone would miss `sleep 300 &`; the session catches them
+        (a program that calls setsid() itself has deliberately left, and is not touched).
+        Linux reads /proc; elsewhere only the shell's process group can be reached."""
+        sid = self._proc.pid
+        found: list[int] = []
+        proc = Path("/proc")
+        if proc.is_dir():
+            for entry in proc.iterdir():
+                if not entry.name.isdigit():
+                    continue
+                try:
+                    stat = (entry / "stat").read_text()
+                    fields = stat[stat.rindex(")") + 2 :].split()
+                    if int(fields[3]) == sid and fields[0] != "Z":  # fields: state ppid pgrp session
+                        found.append(int(entry.name))
+                except (OSError, ValueError, IndexError):
+                    continue
+        return found
+
+    def _signal_all(self, sig: int) -> bool:
+        """Signals the shell's process group and the rest of its session. True while anything was reachable."""
+        reached = False
+        try:
+            os.killpg(self._proc.pid, sig)
+            reached = True
+        except (OSError, ProcessLookupError):
+            pass
+        for pid in self._session_pids():
+            try:
+                os.kill(pid, sig)
+                reached = True
+            except (OSError, ProcessLookupError):
+                pass
+        return reached
+
+    def _stop_group(self) -> None:
+        """SIGHUP, then SIGKILL after a grace period, for every program still in the terminal."""
+        if not self._signal_all(signal.SIGHUP):
+            return  # nothing is left
+        self._signal_all(signal.SIGCONT)
+        deadline = time.monotonic() + GROUP_GRACE_SECONDS
+        while time.monotonic() < deadline:
+            if not self._session_pids():
+                try:
+                    os.killpg(self._proc.pid, 0)
+                except (OSError, ProcessLookupError):
+                    return
+            time.sleep(0.05)
+        self._signal_all(signal.SIGKILL)
 
     def read(self, since: int, timeout: float) -> tuple[bytes, int, int | None]:
         """Output from byte offset `since` on: (data, offset after it, exit code once the shell ended).
@@ -197,18 +274,11 @@ class Terminal:
         if self._closed:
             return
         self._closed = True
-        if self._proc.poll() is None:
-            try:
-                os.killpg(self._proc.pid, signal.SIGHUP)  # what closing a terminal window does
-            except (OSError, ProcessLookupError):
-                pass
-            try:
-                self._proc.wait(timeout=2)
-            except subprocess.TimeoutExpired:
-                try:
-                    os.killpg(self._proc.pid, signal.SIGKILL)
-                except (OSError, ProcessLookupError):
-                    pass
+        self._stop_group()  # also what the shell left behind; a group that is already gone is not an error
+        try:
+            self._proc.wait(timeout=2)
+        except subprocess.TimeoutExpired:
+            pass
 
     def info(self) -> dict[str, Any]:
         return {
@@ -237,6 +307,11 @@ class TerminalManager:
         self.workspace = workspace
         self._terminals: dict[str, Terminal] = {}
         self._lock = threading.Lock()
+        # Shells are started from this one long-lived thread. A sandbox wrapper such as `bwrap --die-with-parent`
+        # kills its program when the *thread* that started it ends (PR_SET_PDEATHSIG is per thread), and the
+        # server handles every request in a short-lived thread: a sandboxed terminal created there would be
+        # killed as soon as that request's connection closed.
+        self._spawner = concurrent.futures.ThreadPoolExecutor(max_workers=1, thread_name_prefix="rbit-term-spawn")
 
     def create(self, cfg: dict[str, Any], cols: int = 80, rows: int = 24, cwd: str | None = None) -> Terminal:
         start: Path | None = None
@@ -254,7 +329,7 @@ class TerminalManager:
             if len(self._terminals) >= MAX_TERMINALS:
                 raise TerminalError(f"at most {MAX_TERMINALS} terminals at once", 429)
             try:
-                term = Terminal(self.workspace, cfg, cols, rows, start)
+                term = self._spawner.submit(Terminal, self.workspace, cfg, cols, rows, start).result()
             except sandbox.SandboxUnavailable as exc:
                 raise TerminalError(str(exc), 403) from exc
             self._terminals[term.id] = term

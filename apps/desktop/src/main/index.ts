@@ -11,7 +11,12 @@ type ThemePref = "light" | "dark" | "system";
 
 const userData = app.getPath("userData");
 const projects = new ProjectStore(join(userData, "projects.json"));
-const sidecars = new SidecarManager((id) => projects.get(id));
+const sidecars = new SidecarManager(
+  (id) => projects.get(id),
+  (s) => {
+    if (win && !win.isDestroyed()) win.webContents.send("sidecar:status-event", s);
+  },
+);
 const settingsFile = join(userData, "settings.json");
 
 function readTheme(): ThemePref {

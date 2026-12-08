@@ -62,6 +62,11 @@ export function GitPanel({ git, onOpenDiff }: { git: GitStore; onOpenDiff: (f: G
         </div>
       )}
       {st.notice && <p className="git__notice" role="status">{st.notice}</p>}
+      {!!s.hooks?.length && (
+        <p className="git__warn" data-testid="hooks-warning">
+          This repository has Git hooks ({s.hooks.join(", ")}). Commits made here do <strong>not run them</strong>, so checks they enforce (formatting, tests, commit-message rules) are skipped. Commit in the terminal if you need them.
+        </p>
+      )}
       <div className="git__commit">
         <textarea className="input" rows={3} placeholder="Commit message" value={msg} onChange={(e) => setMsg(e.target.value)} aria-label="Commit message" />
         <Button variant="primary" disabled={!can.ok || busy} title={can.reason ?? "Commit staged changes"} onClick={() => void git.commit(msg).then((ok) => ok && setMsg(""))}>

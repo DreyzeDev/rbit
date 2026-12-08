@@ -1320,6 +1320,7 @@ class ToolExecutor:
         self.redo_stack: list[FileSnapshot] = []
         #: Optional durable journal of file edits (rbit/changes.py); `rbit serve` sets it so an edit can be undone later.
         self.change_recorder: Callable[[FileSnapshot], None] | None = None
+        self.shell_watch: Any = None  # `changes.ShellWatch`: journals the files a shell command changed
         self.always_allow_bash: bool = False
         self.allowed_bash_prefixes: list[str] = []
         self.saved_permissions: list[dict[str, str]] = []
@@ -2397,7 +2398,13 @@ class ToolExecutor:
             elif name == "job":
                 res = await self._tool_job(args)
             elif name == "bash":
-                res = await self._tool_bash(args, agent_mode=agent_mode)
+                watch = self.shell_watch
+                snap = await asyncio.to_thread(watch.begin, str(args.get("command") or "")) if watch is not None else None
+                try:
+                    res = await self._tool_bash(args, agent_mode=agent_mode)
+                finally:  # also when the command was cancelled: what it already changed is still recorded
+                    if watch is not None and snap is not None:
+                        await asyncio.shield(asyncio.to_thread(watch.end, snap, "bash"))
             elif is_mcp:
                 # MCP tools come from third-party servers, so their risk is
                 # classified from annotations or the tool name and then gated by
@@ -5699,6 +5706,11 @@ class ToolExecutor:
 
         try:
             stdout_b, stderr_b = await asyncio.wait_for(collect(), timeout=timeout_s)
+        except asyncio.CancelledError:
+            # The user stopped the turn: the command must not keep running (and holding files) behind a
+            # turn that already reported "stopped".
+            await asyncio.shield(_kill_process_tree(proc))
+            raise
         except asyncio.TimeoutError:
             await _kill_process_tree(proc)
             try:

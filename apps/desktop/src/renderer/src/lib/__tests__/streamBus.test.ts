@@ -47,3 +47,17 @@ describe("StreamBus", () => {
     expect(aborted).toEqual(["s1"]);
   });
 });
+
+describe("StreamBus buffering (Phase 7)", () => {
+  it("does not keep events of streams nobody claims forever", async () => {
+    let cb: (e: { streamId: string; event: Record<string, unknown> | null }) => void = () => {};
+    const bus = new StreamBus({ open: async () => "x", abort: async () => undefined, onEvent: (f) => { cb = f as typeof cb; return () => undefined; } });
+    await bus.open({ projectId: "p", method: "GET", path: "/v1/x" }, () => undefined);
+    for (let i = 0; i < 200; i++) cb({ streamId: `ghost-${i}`, event: { type: "ping" } });
+    for (let i = 0; i < 5000; i++) cb({ streamId: "ghost-199", event: { type: "ping" } });
+    // internal bound: at most 50 unclaimed ids, 1000 events each
+    const early = (bus as unknown as { early: Map<string, unknown[]> }).early;
+    expect(early.size).toBeLessThanOrEqual(50);
+    expect([...early.values()].every((l) => l.length <= 1000)).toBe(true);
+  });
+});
