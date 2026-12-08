@@ -1,5 +1,5 @@
 import type { ApiRequest, ApiResponse } from "@shared/types";
-import type { CoreStatus, ModelsInfo, SessionDetail, SessionSummary, TurnRequest } from "@shared/core-types";
+import type { CoreStatus, ModelsInfo, SessionDetail, SessionSummary, TerminalInfo, TurnRequest } from "@shared/core-types";
 import { streamBus, type StreamHandler } from "./streamBus";
 
 type Transport = (req: ApiRequest) => Promise<ApiResponse>;
@@ -49,6 +49,13 @@ export function createCoreClient(
     /** Stops the running turn of a session (this is the real abort, not just closing the stream). */
     abortSession: (id: string) => call<{ ok: boolean; aborted: boolean }>("POST", `/v1/sessions/${enc(id)}/abort`, {}),
     answerApproval: (id: string, approved: boolean, always = false) => call<{ ok: boolean }>("POST", "/v1/approvals", { id, approved, always }),
+    listTerminals: () => call<{ terminals: TerminalInfo[]; supported: boolean }>("GET", "/v1/terminals"),
+    createTerminal: (cols: number, rows: number) => call<TerminalInfo>("POST", "/v1/terminals", { cols, rows }),
+    closeTerminal: (id: string) => call<{ ok: boolean }>("DELETE", `/v1/terminals/${enc(id)}`),
+    terminalInput: (id: string, data: string) => call<{ ok: boolean }>("POST", `/v1/terminals/${enc(id)}/input`, { data }),
+    terminalResize: (id: string, cols: number, rows: number) => call<{ ok: boolean }>("POST", `/v1/terminals/${enc(id)}/resize`, { cols, rows }),
+    /** Streams a terminal's output from byte `from` on (the core keeps a scrollback, so a reconnect loses nothing). */
+    streamTerminal: (id: string, from: number, handler: StreamHandler) => openStream({ projectId, method: "GET", path: `/v1/terminals/${enc(id)}/stream?from=${from}` }, handler),
     deleteSession: (id: string) => call<{ deleted: boolean }>("DELETE", `/v1/sessions/${enc(id)}`),
   };
 }

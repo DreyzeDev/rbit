@@ -166,3 +166,19 @@ button { font: inherit; color: inherit; }
 .home__lead { text-align: center; color: var(--text-muted); margin: 0; }
 .quick { display: flex; flex-wrap: wrap; gap: var(--sp-2); justify-content: center; }
 .nav__badge { margin-left: auto; }
+
+/* Terminal dock */
+.main-col { display: flex; flex-direction: column; min-height: 0; min-width: 0; }
+.main-col > .main { flex: 1; min-height: 0; }
+.term { display: flex; flex-direction: column; border-top: 1px solid var(--border-strong); background: var(--bg-sunken); min-height: 120px; position: relative; }
+.term__grip { position: absolute; top: -3px; left: 0; right: 0; height: 6px; cursor: ns-resize; z-index: 2; }
+.term__bar { display: flex; align-items: center; gap: var(--sp-3); padding: var(--sp-1) var(--sp-3); border-bottom: 1px solid var(--border); background: var(--bg-elevated); }
+.term__tabs { display: flex; align-items: center; gap: var(--sp-1); flex: 1; min-width: 0; overflow-x: auto; }
+.term__tab { display: inline-flex; align-items: center; border-radius: var(--r-sm); color: var(--text-muted); }
+.term__tab[data-active="true"] { background: var(--bg-active); color: var(--text); }
+.term__tab button { background: none; border: 0; color: inherit; font: inherit; font-size: var(--fs-sm); padding: var(--sp-1) var(--sp-2); cursor: pointer; }
+.term__tab .term__x { padding: var(--sp-1); opacity: 0.6; }
+.term__cwd { max-width: 28ch; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font: var(--fs-xs) var(--font-mono); color: var(--text-faint); }
+.term__view { position: relative; flex: 1; min-height: 0; padding: var(--sp-2) 0 0 var(--sp-3); }
+.term__host { position: absolute; inset: var(--sp-2) 0 0 var(--sp-3); }
+.term__note { position: absolute; left: var(--sp-3); right: var(--sp-3); bottom: var(--sp-2); padding: var(--sp-2) var(--sp-3); border-radius: var(--r-sm); background: var(--warning-soft); color: var(--warning); font-size: var(--fs-sm); }

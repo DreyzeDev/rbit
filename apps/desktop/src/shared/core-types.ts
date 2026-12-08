@@ -85,3 +85,17 @@ export interface TurnRequest {
   effort?: string;
   attachments?: string[];
 }
+
+/** One interactive terminal of the core (`/v1/terminals`): a real PTY, started inside the OS sandbox. */
+export interface TerminalInfo {
+  id: string;
+  shell: string;
+  cwd: string;
+  cols: number;
+  rows: number;
+  sandboxed: boolean; // false: `shell_sandbox` is off or this machine has no sandbox backend
+  backend: string | null; // landlock | bwrap | sandbox-exec | appcontainer
+  running: boolean;
+  exit_code: number | null;
+  offset: number; // bytes produced so far
+}

@@ -38,10 +38,18 @@ Electron-specific code is confined to `src/main` (windows, dialogs, process mana
 All logic is in Core or in the renderer, which talks to `window.rbit` (typed in `src/shared/types.ts`).
 Swapping the shell would mean re-implementing that bridge only.
 
-## PTY and sandbox (Phase 5 design, additive to Core)
-- New Core endpoint spawns the shell **through `sandbox.wrap_argv`/`spawn`** with the project policy; the UI
-  never starts a process itself. POSIX: stdlib `pty`. Windows: ConPTY — the combination with AppContainer
-  is the main technical risk and will be tested before it is promised.
-- Transport without new dependencies: NDJSON output stream + POST for input/resize/kill, authenticated like
-  the rest of the API. Sandbox policy, secret scrubbing (`envscrub`) and audit log apply unchanged.
-- If a platform cannot confine a PTY, the terminal is refused there (strict) rather than run unconfined.
+## PTY and sandbox (Phase 5, implemented; additive to Core)
+- `rbit/ptyterm.py` + `/v1/terminals` in `rbit serve`: create / list / close, `…/{id}/stream` (NDJSON,
+  base64 output with byte offsets, `?from=` resumes), `…/{id}/input`, `…/{id}/resize`. Same bearer token as
+  the rest of the API; the UI never starts a process itself.
+- The shell is started through `sandbox.wrap_argv` with the project policy and the sandbox env allowlist.
+  `strict` without a backend refuses to start; with the sandbox `off`/unavailable the terminal still works
+  and the UI says "Not sandboxed" (like the agent's shell in `auto`). A wrapper that cannot wrap never
+  falls back to a bare shell. Unsandboxed shells do not inherit `RBIT_SERVER_TOKEN`.
+- POSIX: stdlib `pty` (controlling tty is set when the sandbox allows it; bwrap's `--new-session` means no
+  job control there). The Core keeps 512 KiB of scrollback, so the UI can reattach after hiding the dock or
+  navigating. SIGTERM (how the app stops its server) closes every shell; nothing is left behind.
+- Windows: ConPTY is **not implemented**; the API answers 501 and the UI says so. The ConPTY + AppContainer
+  combination is the main technical risk and is tested before it is promised.
+- Not yet verified against a real sandbox backend (the CI container has neither Landlock nor bwrap): the
+  wrapping is covered with a stand-in wrapper only.

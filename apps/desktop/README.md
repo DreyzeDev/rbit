@@ -22,16 +22,21 @@ The older prototype in `../desktop` is left untouched until this app reaches par
 
 ## Status
 
-Phases 1-4 done: audit, foundation, projects and sessions, and the AI workspace.
+Phases 1-5 done: audit, foundation, projects and sessions, the AI workspace, and the terminal.
 
 The workspace runs the real RBit agent engine through `rbit serve`: streaming replies rendered as
 Markdown, live tool cards (diffs, command output), shell-command approvals (Allow once / Always allow
 similar / Deny), Stop, Retry, attachments (project files and `@diff`/`@staged`/`@git`/`@tree`
-context), model / agent-mode / effort selection, token and time stats.
+context), model / agent-mode / effort selection, token and time stats, and the core's live status line
+(localised by the core's `locale` setting).
+
+The terminal (sidebar "Terminal" or Ctrl/Cmd+`) is a real PTY of the core, started inside the OS sandbox
+when one is available; it shows "Not sandboxed" when it is not. Terminals survive hiding the dock and page
+navigation. POSIX only for now: on Windows the terminal reports that ConPTY is not implemented yet.
 
 Known limits (also tracked for later phases):
 - One running task per project; parallel tasks need isolated workspaces (Phase 8).
 - No Pause (the core can only abort) and no Undo yet (checkpoints are wired in Phase 6).
-- Status lines the core emits are not localised, so the UI shows its own indicators instead.
+- Terminals: no Windows (ConPTY) yet; sandboxed shells are not yet verified on a real Landlock/bwrap/macOS host.
 - If the app or the core dies mid-task, the prompt is kept but tool progress of that task is lost.
 - Clipboard image paste is not supported; images attach as project files.

@@ -7,6 +7,7 @@ import asyncio
 import json
 import logging
 import os
+import signal
 import platform
 import re
 import shlex
@@ -3491,6 +3492,12 @@ API_OPERATIONS: dict[str, tuple[str, str]] = {
     "sessions.archive": ("POST", "/v1/sessions/{id}/archive"),
     "turns.create": ("POST", "/v1/turns"),
     "approvals.create": ("POST", "/v1/approvals"),
+    "terminals.list": ("GET", "/v1/terminals"),
+    "terminals.create": ("POST", "/v1/terminals"),
+    "terminals.close": ("DELETE", "/v1/terminals/{id}"),
+    "terminals.stream": ("GET", "/v1/terminals/{id}/stream"),
+    "terminals.input": ("POST", "/v1/terminals/{id}/input"),
+    "terminals.resize": ("POST", "/v1/terminals/{id}/resize"),
     "config.reload": ("POST", "/v1/reload"),
     "artifacts.list": ("GET", "/v1/artifacts"),
     "artifacts.create": ("POST", "/v1/artifacts"),
@@ -4935,6 +4942,22 @@ def build_openapi_spec() -> dict:
                     "responses": {"200": {"description": "Recorded"}},
                 }
             },
+            "/v1/terminals": {
+                "get": {"operationId": "terminals.list", "summary": "List terminals", "responses": {"200": {"description": "Terminals"}}},
+                "post": {"operationId": "terminals.create", "summary": "Start an interactive terminal (a PTY, sandboxed like the agent shell)", "requestBody": {"content": {"application/json": {}}}, "responses": {"201": {"description": "Created"}}},
+            },
+            "/v1/terminals/{id}": {
+                "delete": {"operationId": "terminals.close", "summary": "Close a terminal", "responses": {"200": {"description": "Closed"}}},
+            },
+            "/v1/terminals/{id}/stream": {
+                "get": {"operationId": "terminals.stream", "summary": "NDJSON output stream (?from=<offset> to resume)", "responses": {"200": {"description": "NDJSON stream", "content": {"application/x-ndjson": {}}}}},
+            },
+            "/v1/terminals/{id}/input": {
+                "post": {"operationId": "terminals.input", "summary": "Send keystrokes to a terminal", "requestBody": {"content": {"application/json": {}}}, "responses": {"200": {"description": "Written"}}},
+            },
+            "/v1/terminals/{id}/resize": {
+                "post": {"operationId": "terminals.resize", "summary": "Resize a terminal", "requestBody": {"content": {"application/json": {}}}, "responses": {"200": {"description": "Resized"}}},
+            },
             "/v1/artifacts": {
                 "get": {"operationId": "artifacts.list", "summary": "List artifacts", "responses": {"200": {"description": "Artifacts"}}},
                 "post": {"operationId": "artifacts.create", "summary": "Create an artifact", "responses": {"201": {"description": "Created"}}},
@@ -5388,6 +5411,10 @@ def _run_serve(
     MAX_REQUEST_BODY = 10 * 1024 * 1024
     HEARTBEAT_SECONDS = 15.0
     BODY_READ_TIMEOUT = 30.0
+    from rbit import ptyterm as terminal_mod
+    from rbit.ptyterm import TerminalError, TerminalManager
+
+    terminals = TerminalManager(workspace)
 
     from rbit.throttle import AuthThrottle
 
@@ -5580,6 +5607,42 @@ def _run_serve(
             self.send_header("Content-Length", "0")
             self.end_headers()
 
+        def _terminal_stream(self) -> None:
+            """NDJSON stream of one terminal's output (`output` with a base64 payload and its byte offset,
+            `exit`, `ping`). `?from=<offset>` resumes after the last byte a reconnecting client saw."""
+            from urllib.parse import parse_qs, urlparse
+
+            term = terminals.get(self.path.split("/")[3])
+            if term is None:
+                self._send_json({"error": "terminal not found"}, 404)
+                return
+            try:
+                since = max(0, int(parse_qs(urlparse(self.raw_path).query).get("from", ["0"])[0]))
+            except ValueError:
+                since = 0
+            self.send_response(200)
+            self._cors()
+            self.send_header("Content-Type", "application/x-ndjson")
+            self.send_header("Cache-Control", "no-cache")
+            self.send_header("X-Accel-Buffering", "no")
+            self.end_headers()
+            try:
+                while True:
+                    data, offset, code = term.read(since, HEARTBEAT_SECONDS)
+                    if data:
+                        event: dict[str, Any] = {"type": "output", "offset": offset, "data": terminal_mod.encode(data)}
+                    elif code is not None:
+                        event = {"type": "exit", "code": code}
+                    else:
+                        event = {"type": "ping"}
+                    since = offset
+                    self.wfile.write((_json.dumps(event) + "\n").encode("utf-8"))
+                    self.wfile.flush()
+                    if code is not None and not data:
+                        return
+            except (BrokenPipeError, ConnectionResetError, OSError):
+                return  # the client left; the terminal keeps running for a reconnect
+
         def do_GET(self) -> None:  # noqa: N802
             if not self._begin():
                 return
@@ -5699,6 +5762,10 @@ def _run_serve(
                             )
                     else:
                         self._send_json({"error": "not found"}, 404)
+            elif self.path == "/v1/terminals":
+                self._send_json({"terminals": terminals.list(), "supported": terminal_mod.supported()})
+            elif self.path.startswith("/v1/terminals/") and self.path.endswith("/stream"):
+                self._terminal_stream()
             elif self.path == "/v1/usage":
                 from rbit.usage import UsageLedger
 
@@ -6010,6 +6077,39 @@ def _run_serve(
                         aborted = False
                 self._send_json({"ok": True, "aborted": aborted, "id": sid})
                 return
+            if self.path == "/v1/terminals":
+                req = self._read_json()
+                if req is None:
+                    return
+                try:
+                    term = terminals.create(cfg, req.get("cols", 80), req.get("rows", 24), str(req["cwd"]) if req.get("cwd") else None)
+                except TerminalError as exc:
+                    self._send_json({"error": str(exc)}, exc.status)
+                    return
+                self._send_json(term.info(), 201)
+                return
+            if self.path.startswith("/v1/terminals/") and self.path.endswith(("/input", "/resize")):
+                req = self._read_json()
+                if req is None:
+                    return
+                target = terminals.get(self.path.split("/")[3])
+                if target is None:
+                    self._send_json({"error": "terminal not found"}, 404)
+                    return
+                try:
+                    if self.path.endswith("/resize"):
+                        target.resize(req.get("cols", target.cols), req.get("rows", target.rows))
+                    else:
+                        raw = req.get("data")
+                        if not isinstance(raw, str):
+                            self._send_json({"error": "data must be a string (base64 when encoding is base64)"}, 400)
+                            return
+                        target.write(terminal_mod.decode(raw) if req.get("encoding") == "base64" else raw.encode("utf-8"))
+                except (TerminalError, ValueError) as exc:
+                    self._send_json({"error": str(exc)}, getattr(exc, "status", 400))
+                    return
+                self._send_json({"ok": True})
+                return
             if self.path == "/v1/approvals":
                 req = self._read_json()
                 if req is None:
@@ -6137,6 +6237,12 @@ def _run_serve(
         def do_DELETE(self) -> None:  # noqa: N802
             if not self._begin():
                 return
+            if self.path.startswith("/v1/terminals/"):
+                if terminals.close(self.path.split("/")[3]):
+                    self._send_json({"ok": True})
+                else:
+                    self._send_json({"error": "terminal not found"}, 404)
+                return
             if self.path.startswith("/v1/schedules/"):
                 from rbit.scheduler import Scheduler
 
@@ -6245,10 +6351,17 @@ def _run_serve(
             f"rbit serve on http://{hostname}:{args.port}  "
             "(POST /v1/turns, GET /health, GET /v1/models, GET /v1/sessions)"
         )
+    if os.name == "posix":
+        try:  # `kill <pid>` (the desktop app stopping its server) must close the terminals, not orphan their shells
+            signal.signal(signal.SIGTERM, lambda _sig, _frame: (_ for _ in ()).throw(KeyboardInterrupt()))
+        except ValueError:
+            pass  # not the main thread (embedded use, tests): the caller owns signals
     try:
         server.serve_forever()
     except KeyboardInterrupt:
         pass
+    finally:
+        terminals.close_all()
     return 0
 
 

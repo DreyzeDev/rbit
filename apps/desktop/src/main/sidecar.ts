@@ -205,7 +205,7 @@ export class SidecarManager {
     emit: (event: Record<string, unknown> | null, error?: string) => void,
   ): void {
     const e = this.ready(req);
-    const data = Buffer.from(JSON.stringify(req.body ?? {}));
+    const data = req.method === "GET" ? null : Buffer.from(JSON.stringify(req.body ?? {})); // a GET carries no body
     const parser = new NdjsonParser();
     const r = http.request(
       {
@@ -213,7 +213,7 @@ export class SidecarManager {
         port: e.port,
         path: req.path,
         method: req.method,
-        headers: { Authorization: `Bearer ${e.token}`, "Content-Type": "application/json", "Content-Length": data.length },
+        headers: { Authorization: `Bearer ${e.token}`, ...(data ? { "Content-Type": "application/json", "Content-Length": data.length } : {}) },
       },
       (res) => {
         if ((res.statusCode ?? 0) >= 400) {
@@ -242,7 +242,7 @@ export class SidecarManager {
       if (this.streams.delete(streamId)) emit(null, err.message);
     });
     this.streams.set(streamId, r);
-    r.write(data);
+    if (data) r.write(data);
     r.end();
   }
 

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Button } from "@/components/ui";
 import { IconFolder, IconPin, IconPlus, IconSettings, IconSidebar } from "@/components/Icons";
 import { ProjectsPage } from "@/pages/Projects";
@@ -6,6 +6,8 @@ import { SessionsPage } from "@/pages/Sessions";
 import { HomePage } from "@/pages/Home";
 import { Workspace } from "@/pages/Workspace";
 import { SettingsPage } from "@/pages/Settings";
+// xterm.js is large and only needed once the terminal is opened.
+const TerminalDock = lazy(() => import("@/components/TerminalDock").then((m) => ({ default: m.TerminalDock })));
 import { useTheme } from "@/lib/theme";
 import { useProjects, useSidecar } from "@/lib/useProjects";
 import { useSessions } from "@/lib/useSessions";
@@ -27,6 +29,8 @@ export function App() {
   const [archived, setArchived] = useState(false);
   const [tick, setTick] = useState(0);
   const [focusSearch, setFocusSearch] = useState(0);
+  const [termOpen, setTermOpen] = useState(false);
+  const [termHeight, setTermHeight] = useState(() => Number(localStorage.getItem("terminal.height")) || 280);
   const sessionRestored = useRef(false);
   const { pref, setPref } = useTheme();
   const store = useProjects();
@@ -47,6 +51,7 @@ export function App() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [store.projects]);
 
+  useEffect(() => localStorage.setItem("terminal.height", String(termHeight)), [termHeight]);
   useEffect(() => localStorage.setItem("sidebar.collapsed", collapsed ? "1" : "0"), [collapsed]);
   useEffect(() => { activeId ? localStorage.setItem(LS_PROJECT, activeId) : localStorage.removeItem(LS_PROJECT); }, [activeId]);
   useEffect(() => { sessionId ? localStorage.setItem(LS_SESSION, sessionId) : localStorage.removeItem(LS_SESSION); }, [sessionId]);
@@ -98,6 +103,7 @@ export function App() {
       else if (e.key === ",") { e.preventDefault(); setPage("settings"); }
       else if (k === "k") { e.preventDefault(); setPage("sessions"); setFocusSearch((n) => n + 1); }
       else if (k === "n" && !e.shiftKey) { e.preventDefault(); newChat(); }
+      else if (e.key === "`") { e.preventDefault(); setTermOpen((o) => !o); }
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
@@ -123,6 +129,11 @@ export function App() {
           </button>
           {nav("projects", "Projects", <IconFolder />)}
           {nav("sessions", "Sessions", <IconSearchLike />, "Sessions and search (Ctrl/Cmd+K)")}
+          {activeProject && ready && (
+            <button type="button" className="nav__item" aria-pressed={termOpen} onClick={() => setTermOpen((o) => !o)} title="Terminal (Ctrl/Cmd+`)">
+              <IconTerminal /> <span className="nav__label">Terminal</span>
+            </button>
+          )}
         </nav>
         {running.length > 0 && (
           <>
@@ -158,6 +169,7 @@ export function App() {
         </div>
         <nav className="nav">{nav("settings", "Settings", <IconSettings />, "Settings (Ctrl/Cmd+,)")}</nav>
       </aside>
+      <div className="main-col">
       <main className="main">
         {page === "settings" ? (
           <SettingsPage theme={pref} onTheme={setPref} />
@@ -189,7 +201,21 @@ export function App() {
           />
         )}
       </main>
+      {termOpen && activeProject && client && ready && (
+        <Suspense fallback={<div className="term" style={{ height: termHeight }}><div className="empty"><span className="spinner" /></div></div>}>
+          <TerminalDock client={client} projectName={activeProject.name} height={termHeight} onResizeHeight={setTermHeight} onClose={() => setTermOpen(false)} />
+        </Suspense>
+      )}
+      </div>
     </div>
+  );
+}
+
+function IconTerminal() {
+  return (
+    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <rect x="3" y="4" width="18" height="16" rx="2" /><path d="m7 9 3 3-3 3M13 15h4" />
+    </svg>
   );
 }
 
