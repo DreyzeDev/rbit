@@ -97,6 +97,7 @@ function finish(s: TurnState, now: number): TurnState {
   return {
     ...s,
     thinking: false,
+    status: "", // the live status line belongs to a running turn only
     approvals: [],
     endedAt: s.endedAt ?? now,
     tools: s.tools.map((t) => (t.status === "running" ? { ...t, status: s.phase === "done" ? t.status : "interrupted" } : t)),
@@ -109,4 +110,17 @@ export function elapsedSeconds(s: TurnState, now: number): number {
 
 export function removeApproval(s: TurnState, id: string): TurnState {
   return { ...s, approvals: s.approvals.filter((a) => a.id !== id) };
+}
+
+/**
+ * The single "what is the agent doing right now" line of a running turn, or null when something else
+ * on screen already shows it (streamed text, a running tool card). The text comes from the core's
+ * `status` events (localized by the core) and is replaced in place, never appended.
+ */
+export function liveActivity(s: TurnState): { kind: "thinking" | "status"; label: string } | null {
+  if (s.phase !== "running" || s.text) return null;
+  const status = s.status.trim();
+  if (s.thinking) return { kind: "thinking", label: status || "Thinking…" }; // a retry/compaction notice beats the generic label
+  if (s.tools.some((t) => t.status === "running")) return null;
+  return { kind: "status", label: status || "Working…" };
 }

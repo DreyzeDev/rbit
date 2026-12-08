@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { elapsedSeconds, reduceTurn, removeApproval, startTurn, type TurnState } from "../turn";
+import { elapsedSeconds, liveActivity, reduceTurn, removeApproval, startTurn, type TurnState } from "../turn";
 
 const run = (events: Record<string, unknown>[], t0 = 1000): TurnState =>
   events.reduce((s, e, i) => reduceTurn(s, e, t0 + (i + 1) * 100), startTurn("go", t0));
@@ -65,5 +65,51 @@ describe("reduceTurn", () => {
   });
   it("a done without anything else is a clean finish", () => {
     expect(run([{ type: "done" }]).phase).toBe("done");
+  });
+});
+
+describe("live status", () => {
+  const st = (text: string) => ({ type: "status", text });
+  it("starts with no status and shows the generic indicator", () => {
+    const s = startTurn("go", 0);
+    expect(s.status).toBe("");
+    expect(liveActivity(s)).toEqual({ kind: "status", label: "Working…" });
+  });
+  it("replaces the status in place instead of accumulating", () => {
+    const s = run([st("Запрос к m..."), st("Чтение файла a.py...")]);
+    expect(s.status).toBe("Чтение файла a.py...");
+    expect(s.tools).toHaveLength(0);
+    expect(liveActivity(s)).toEqual({ kind: "status", label: "Чтение файла a.py..." });
+  });
+  it("shows the core's localized text verbatim, whatever the language", () => {
+    expect(liveActivity(run([st("Calling gpt...")]))?.label).toBe("Calling gpt...");
+    expect(liveActivity(run([st("Запрос к gpt...")]))?.label).toBe("Запрос к gpt...");
+  });
+  it("falls back to Working… for a blank status", () => {
+    expect(liveActivity(run([st("   ")]))?.label).toBe("Working…");
+  });
+  it("does not duplicate other indicators: thinking, running tool, streamed text", () => {
+    expect(liveActivity(run([{ type: "thinking", active: true }]))).toEqual({ kind: "thinking", label: "Thinking…" });
+    expect(liveActivity(run([st("Calling m..."), { type: "thinking", active: true }]))).toEqual({ kind: "thinking", label: "Calling m..." });
+    expect(liveActivity(run([st("x"), { type: "tool_call", id: "t1", name: "read_file" }]))).toBeNull();
+    expect(liveActivity(run([st("x"), { type: "delta", text: "Hi" }]))).toBeNull();
+  });
+  it("returns to the status once the tool finished", () => {
+    const s = run([{ type: "tool_call", id: "t1", name: "read_file" }, st("Calling m..."), { type: "tool_result", id: "t1", status: "success" }]);
+    expect(liveActivity(s)).toEqual({ kind: "status", label: "Calling m..." });
+  });
+  it("clears the status and the indicator on done, error and abort", () => {
+    for (const end of [{ type: "done" }, { type: "error", text: "boom" }, { type: "aborted" }]) {
+      const s = run([st("Calling m..."), end]);
+      expect(s.status).toBe("");
+      expect(liveActivity(s)).toBeNull();
+    }
+  });
+  it("a late status after the turn ended does not bring the indicator back", () => {
+    const s = run([{ type: "done" }, st("late")]);
+    expect(liveActivity(s)).toBeNull();
+  });
+  it("a new turn starts without the previous turn's status", () => {
+    expect(startTurn("next", 5).status).toBe("");
   });
 });

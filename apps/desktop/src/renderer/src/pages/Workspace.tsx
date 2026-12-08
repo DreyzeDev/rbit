@@ -7,7 +7,7 @@ import { ToolCard } from "@/components/ToolCard";
 import { ApprovalDialog } from "@/components/ApprovalDialog";
 import type { CoreClient } from "@/lib/core";
 import { formatTokens, relativeTime } from "@/lib/format";
-import { elapsedSeconds } from "@/lib/turn";
+import { elapsedSeconds, liveActivity } from "@/lib/turn";
 import { TurnStore, turnStore } from "@/lib/turnStore";
 import { useNow, useTurn } from "@/lib/useTurns";
 
@@ -102,6 +102,7 @@ export function Workspace({ client, projectId, sessionId, agents, models, approv
   const stored = detail?.messages ?? [];
   const last = stored[stored.length - 1];
   // The core stores the user message at once; do not show the live copy of the prompt twice.
+  const live = turn ? liveActivity(turn) : null;
   const promptStored = !!turn && last?.role === "user" && last.content === turn.prompt;
   // Once the stored history contains the finished reply, the live copy must not be shown as well.
   const finalStored = !!turn?.final && stored.some((m) => m.id === turn.final!.id);
@@ -129,11 +130,9 @@ export function Workspace({ client, projectId, sessionId, agents, models, approv
               {running && !promptStored && <div className="bubble">{turn.prompt}</div>}
               <div className="assistant" aria-live="polite">
                 {turn.tools.map((t) => <ToolCard key={t.id} tool={t} />)}
-                {running && turn.thinking && !turn.text && <div className="live"><Spinner /> Thinking…</div>}
+                {live && <div className="live" data-testid="live-status" data-kind={live.kind}><Spinner /> {live.label}</div>}
                 {turn.reasoning && running && <div className="reasoning">{turn.reasoning.slice(-1200)}</div>}
                 {turn.text && phase !== "done" && <Markdown text={turn.text} />}
-                {/* The core's free-text status lines are not localised, so the UI derives its own indicator. */}
-                {running && !turn.thinking && turn.tools.every((t) => t.status !== "running") && !turn.text && <div className="live"><Spinner /> Working…</div>}
                 {phase === "aborted" && <div className="banner">Stopped. {turn.tools.some((t) => t.status === "interrupted") ? "A running step was interrupted; files it already changed stay changed." : ""}</div>}
                 {phase === "error" && <div className="banner banner--danger" role="alert">{turn.error}</div>}
                 {(phase === "error" || phase === "aborted") && (
