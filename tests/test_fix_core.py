@@ -1076,7 +1076,7 @@ async def test_predictive_compact_triggers_before_overflow_and_keeps_pinned(tmp_
     engine = AgentEngine(
         workspace=tmp_path,
         executor=executor,
-        get_config=lambda: {"auto_compact": True, "auto_compact_at": 85},
+        get_config=lambda: {"auto_compact": True, "auto_compact_at": 85, "locale": "ru"},  # asserts Russian wording
         storage=storage,
     )
     engine.extra_models = [ModelInfo(id="tiny/model", name="Tiny", provider="test", context_window=2000)]

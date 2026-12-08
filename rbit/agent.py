@@ -21,6 +21,7 @@ from typing import Any, Awaitable, Callable
 import httpx
 
 from .gitsafe import safe_git, subcommand
+from .i18n import tr_cfg
 from .models import (
     ChatMessage,
     ModelInfo,
@@ -544,13 +545,13 @@ class AgentEngine:
                     raise
                 delay = self._retry_delay(attempt)
                 if on_status is not None:
-                    await on_status(f"Сеть недоступна ({exc}) — повтор {attempt}/{self.retry_attempts - 1} через {delay:.1f}s...")
+                    await on_status(self._t("status_net_retry", exc=exc, attempt=attempt, total=self.retry_attempts - 1, delay=delay))
                 await asyncio.sleep(delay)
                 continue
             if resp.status_code in RETRYABLE_STATUS and attempt < self.retry_attempts:
                 delay = self._retry_delay(attempt, resp)
                 if on_status is not None:
-                    await on_status(f"HTTP {resp.status_code} — повтор {attempt}/{self.retry_attempts - 1} через {delay:.1f}s...")
+                    await on_status(self._t("status_http_retry", code=resp.status_code, attempt=attempt, total=self.retry_attempts - 1, delay=delay))
                 await asyncio.sleep(delay)
                 continue
             return resp
@@ -972,6 +973,10 @@ class AgentEngine:
             headers.update({str(k): str(v) for k, v in extra.items()})
         return headers
 
+    def _t(self, key: str, **kwargs: object) -> str:
+        """User-facing text in the language of this engine's `locale` setting (see rbit/i18n.py)."""
+        return tr_cfg(self.get_config(), key, **kwargs)
+
     async def run_turn(
         self,
         session: Session,
@@ -1090,7 +1095,7 @@ class AgentEngine:
             routed = route_model_for_task(model_id, user_msg, routing)
             if routed and routed != model_id:
                 if on_status is not None:
-                    await on_status(f"роутинг: {routed}")
+                    await on_status(self._t("status_routing", model=routed))
                 model_id = routed
                 model_id, routed_variant = self._split_model_variant(model_id)
                 if model_id.startswith("opencode-go/"):
@@ -1283,7 +1288,7 @@ class AgentEngine:
                 content = await _dispatch_remote(model_id)
             else:
                 if not model_info.is_local_smart and not api_key:
-                    await on_status("API-ключ не задан — используется встроенный Smart-агент (/connect для API)")
+                    await on_status(self._t("status_no_key_smart"))
                 content = await self._run_smart_local_agent(
                     session=session,
                     user_msg=user_msg,
@@ -1336,7 +1341,8 @@ class AgentEngine:
             )
             is_401 = content.startswith("Ошибка API (401") or bool(notice and notice.group("status") == "401")
             reason = "401: ключ недействителен или не подходит к этому API" if is_401 else "404"
-            await on_status(f"Модель недоступна ({reason}) — fallback на rbit/smart-local...")
+            status_reason = self._t("status_reason_401") if is_401 else reason  # `reason` itself stays: it is part of the reply text below
+            await on_status(self._t("status_model_unavailable", reason=status_reason))
             if already_wrote:
                 # The turn already modified files; letting the built-in agent run
                 # would overwrite the model's real work with synthesized stubs.
@@ -1658,7 +1664,7 @@ class AgentEngine:
 
         async def _drive_steps(client: httpx.AsyncClient) -> str:
             nonlocal spent_usd
-            await on_status(f"Запрос к {model_id}...")
+            await on_status(self._t("status_request", model=model_id))
             step_texts: list[str] = []
             loop_guard = _LoopGuard()
 
@@ -1688,7 +1694,7 @@ class AgentEngine:
                         middle = api_messages[head_end:cut]
                         if len(middle) >= 2:
                             if on_status is not None:
-                                await on_status(f"Предиктивная компакция шага ({cur_tokens}/{window} токенов)...")
+                                await on_status(self._t("status_predictive_compact_step", tokens=cur_tokens, window=window))
                             bullets: list[str] = []
                             for mm in middle[-12:]:
                                 role = mm.get("role", "")
@@ -1967,7 +1973,7 @@ class AgentEngine:
                 tc, fn_name, parsed_args = batch[0]
                 _emit(tc, fn_name, await _safe_invoke(fn_name, parsed_args))
             else:
-                await on_status(f"Параллельный вызов ({len(batch)} read-only инструментов)...")
+                await on_status(self._t("status_parallel_tools", count=len(batch)))
                 sem = asyncio.Semaphore(MAX_PARALLEL_TOOLS)
 
                 async def _bounded_call(name: str, args: dict[str, Any], sem: asyncio.Semaphore = sem) -> ToolResult:
@@ -2072,7 +2078,7 @@ class AgentEngine:
                 ) as resp:
                     if resp.status_code in RETRYABLE_STATUS and not last_try:
                         delay = self._retry_delay(attempt, resp)
-                        await on_status(f"HTTP {resp.status_code} — повтор {attempt}/{self.retry_attempts - 1} через {delay:.1f}s...")
+                        await on_status(self._t("status_http_retry", code=resp.status_code, attempt=attempt, total=self.retry_attempts - 1, delay=delay))
                         await asyncio.sleep(delay)
                         continue
                     if resp.status_code >= 400:
@@ -2107,7 +2113,7 @@ class AgentEngine:
                                     await on_text(live_text)
                         if retry_error:
                             delay = self._retry_delay(attempt)
-                            await on_status(f"Gemini: {retry_error[:80]} — повтор {attempt}/{self.retry_attempts - 1} через {delay:.1f}s...")
+                            await on_status(self._t("status_gemini_retry", error=retry_error[:80], attempt=attempt, total=self.retry_attempts - 1, delay=delay))
                             await asyncio.sleep(delay)
                             continue
                     else:
@@ -2126,7 +2132,7 @@ class AgentEngine:
                 if last_try:
                     return f"Gemini network error: {exc}", [], None, ""
                 delay = self._retry_delay(attempt)
-                await on_status(f"Сеть недоступна ({exc}) — повтор {attempt}/{self.retry_attempts - 1} через {delay:.1f}s...")
+                await on_status(self._t("status_net_retry", exc=exc, attempt=attempt, total=self.retry_attempts - 1, delay=delay))
                 await asyncio.sleep(delay)
         return "Gemini network error: retry attempts exhausted", [], None, ""
 
@@ -2408,7 +2414,7 @@ class AgentEngine:
                 async with client.stream("POST", endpoint, headers=headers, json=body) as resp:
                     if resp.status_code in RETRYABLE_STATUS and not last_try:
                         delay = self._retry_delay(attempt, resp)
-                        await on_status(f"HTTP {resp.status_code} — повтор {attempt}/{self.retry_attempts - 1} через {delay:.1f}s...")
+                        await on_status(self._t("status_http_retry", code=resp.status_code, attempt=attempt, total=self.retry_attempts - 1, delay=delay))
                         await asyncio.sleep(delay)
                         continue
                     if resp.status_code >= 400:
@@ -2429,7 +2435,7 @@ class AgentEngine:
                     result = await self._read_anthropic_sse(resp, on_text)
                     if result[0] and "overloaded_error" in result[0] and not last_try:
                         delay = self._retry_delay(attempt)
-                        await on_status(f"Anthropic перегружен — повтор {attempt}/{self.retry_attempts - 1} через {delay:.1f}s...")
+                        await on_status(self._t("status_anthropic_overloaded", attempt=attempt, total=self.retry_attempts - 1, delay=delay))
                         await asyncio.sleep(delay)
                         continue
                     return result
@@ -2437,7 +2443,7 @@ class AgentEngine:
                 if last_try:
                     return f"Anthropic network error: {exc}", [], None, ""
                 delay = self._retry_delay(attempt)
-                await on_status(f"Сеть недоступна ({exc}) — повтор {attempt}/{self.retry_attempts - 1} через {delay:.1f}s...")
+                await on_status(self._t("status_net_retry", exc=exc, attempt=attempt, total=self.retry_attempts - 1, delay=delay))
                 await asyncio.sleep(delay)
         return "Anthropic network error: retry attempts exhausted", [], None, ""
 
@@ -2801,7 +2807,7 @@ class AgentEngine:
                         delay = self._retry_delay(attempt, resp)
                         if on_status is not None:
                             await on_status(
-                                f"HTTP {resp.status_code} — повтор {attempt}/{self.retry_attempts - 1} через {delay:.1f}s..."
+                                self._t("status_http_retry", code=resp.status_code, attempt=attempt, total=self.retry_attempts - 1, delay=delay)
                             )
                         await asyncio.sleep(delay)
                         continue
@@ -2911,7 +2917,7 @@ class AgentEngine:
                                     args_progress[last_tc_key] = (name_now, args_len)
                                     label = f"{name_now} · {args_len} B" if name_now else "tool call…"
                                     try:
-                                        await on_status(f"стрим аргументов: {label}")
+                                        await on_status(self._t("status_tool_args", label=label))
                                     except Exception:
                                         logger.debug("status hook failed", exc_info=True)
                 if stream_error is None and stray_text and not full_text and not tc_acc and not saw_done:
@@ -2926,8 +2932,7 @@ class AgentEngine:
                         delay = self._retry_delay(attempt)
                         if on_status is not None:
                             await on_status(
-                                f"Ошибка провайдера в потоке: {stream_error[:120]} — повтор "
-                                f"{attempt}/{self.retry_attempts - 1} через {delay:.1f}s..."
+                                self._t("status_stream_error", error=stream_error[:120], attempt=attempt, total=self.retry_attempts - 1, delay=delay)
                             )
                         await asyncio.sleep(delay)
                         continue
@@ -2975,7 +2980,7 @@ class AgentEngine:
                     delay = self._retry_delay(attempt)
                     if on_status is not None:
                         await on_status(
-                            f"Сеть недоступна ({exc}) — повтор {attempt}/{self.retry_attempts - 1} через {delay:.1f}s..."
+                            self._t("status_net_retry", exc=exc, attempt=attempt, total=self.retry_attempts - 1, delay=delay)
                         )
                     await asyncio.sleep(delay)
                     continue
@@ -3046,7 +3051,7 @@ class AgentEngine:
                     delay = self._retry_delay(attempt)
                     if on_status is not None:
                         await on_status(
-                            f"Сеть недоступна ({exc}) — повтор {attempt}/{self.retry_attempts - 1} через {delay:.1f}s..."
+                            self._t("status_net_retry", exc=exc, attempt=attempt, total=self.retry_attempts - 1, delay=delay)
                         )
                     await asyncio.sleep(delay)
                     continue
@@ -3060,7 +3065,7 @@ class AgentEngine:
                 delay = self._retry_delay(attempt, resp)
                 if on_status is not None:
                     await on_status(
-                        f"HTTP {resp.status_code} — повтор {attempt}/{self.retry_attempts - 1} через {delay:.1f}s..."
+                        self._t("status_http_retry", code=resp.status_code, attempt=attempt, total=self.retry_attempts - 1, delay=delay)
                     )
                 await asyncio.sleep(delay)
                 continue
@@ -3203,7 +3208,7 @@ class AgentEngine:
                 return result
             delay = self._retry_delay(attempt)
             if on_status is not None:
-                await on_status(f"Ollama: повтор {attempt}/{self.retry_attempts - 1} через {delay:.1f}s...")
+                await on_status(self._t("status_ollama_retry", attempt=attempt, total=self.retry_attempts - 1, delay=delay))
             await asyncio.sleep(delay)
         return result
 
@@ -4138,7 +4143,7 @@ class AgentEngine:
         if not older:
             return False
         if on_status is not None:
-            await on_status(f"Предиктивная компакция ({estimated}/{info.context_window} токенов)...")
+            await on_status(self._t("status_predictive_compact", tokens=estimated, window=info.context_window))
         pinned_older = [m for m in older if m.pinned]
         compacted_cost = round(sum(max(0.0, float(m.cost_usd or 0.0)) for m in older if not m.pinned), 6)
         compacted_priced = any(m.cost_priced for m in older if not m.pinned)
@@ -4315,7 +4320,7 @@ class AgentEngine:
         attached_summaries: list[str] = []
         attached_blocks: list[str] = []
         if user_msg.attachments:
-            await on_status(f"Чтение контекста ({len(user_msg.attachments)} элементов)...")
+            await on_status(self._t("status_read_context", count=len(user_msg.attachments)))
             att_sem = asyncio.Semaphore(MAX_PARALLEL_TOOLS)
 
             async def _read_att(rel: str) -> tuple[str, ToolResult | None, str]:
@@ -4350,7 +4355,7 @@ class AgentEngine:
         url_match = re.search(r"(https?://[^\s`\"'>]+)", text)
         if url_match and any(w in lower for w in ("открой", "скачай", "прочитай", "fetch", "сайт", "страниц", "url")):
             url = url_match.group(1)
-            await on_status(f"Загрузка страницы {url}...")
+            await on_status(self._t("status_load_page", url=url))
             res = await invoke_tool("webfetch", {"url": url})
             return f"Содержимое `{url}` ({res.summary}):\n\n```text\n{res.output[:1800]}\n```"
 
@@ -4360,7 +4365,7 @@ class AgentEngine:
         )
         if cmd_match:
             cmd = cmd_match.group(1).strip()
-            await on_status(f"Выполнение команды: {cmd}...")
+            await on_status(self._t("status_exec_command", cmd=cmd))
             res = await invoke_tool("bash", {"command": cmd})
             status_word = "успешно выполнена" if res.ok else "завершилась с ошибкой или отклонена"
             return f"Команда `{cmd}` {status_word}.\n\n```text\n{res.output[:1500]}\n```"
@@ -4369,7 +4374,7 @@ class AgentEngine:
         grep_match = re.search(r"(?:найди|ищи|поиск|grep)\s+['\"`]?([\w.\-/]+)['\"`]?", text, re.IGNORECASE)
         if grep_match and "файл" not in lower:
             term = grep_match.group(1)
-            await on_status(f"Поиск `{term}` по кодовой базе...")
+            await on_status(self._t("status_search_code", term=term))
             res = await invoke_tool("grep", {"pattern": re.escape(term)})
             return f"Результаты поиска по паттерну `{term}`:\n\n```text\n{res.output[:1800]}\n```"
 
@@ -4377,7 +4382,7 @@ class AgentEngine:
         read_match = re.search(r"(?:прочитай|покажи файл|открой)\s+([^\s]+)", text, re.IGNORECASE)
         if read_match:
             fpath = read_match.group(1).lstrip("@").strip("'\"`")
-            await on_status(f"Чтение файла {fpath}...")
+            await on_status(self._t("status_read_file", path=fpath))
             res = await invoke_tool("read", {"filePath": fpath, "limit": 120})
             return f"Содержимое `{fpath}`:\n\n```text\n{res.output[:2200]}\n```"
 
@@ -4390,7 +4395,7 @@ class AgentEngine:
         if create_match:
             filename = create_match.group(1)
             if agent_mode == "plan":
-                await on_status("Составление плана в режиме PLAN...")
+                await on_status(self._t("status_plan_mode"))
                 await invoke_tool(
                     "todowrite",
                     {
@@ -4408,7 +4413,7 @@ class AgentEngine:
                     "2. Нажмите **`Tab`**, чтобы переключиться в режим **BUILD**, и повторите запрос — файл будет создан с полным diff'ом!"
                 )
 
-            await on_status(f"Планирование создания {filename}...")
+            await on_status(self._t("status_plan_write", name=filename))
             todos = [
                 {"content": f"Подготовить код для {filename}", "status": "in_progress", "priority": "high"},
                 {"content": f"Записать файл {filename} и сформировать diff", "status": "pending", "priority": "high"},
@@ -4421,7 +4426,7 @@ class AgentEngine:
             todos[1]["status"] = "in_progress"
             await invoke_tool("todowrite", {"todos": todos})
 
-            await on_status(f"Запись файла {filename}...")
+            await on_status(self._t("status_write_file", name=filename))
             write_res = await invoke_tool("write", {"filePath": filename, "content": code})
 
             if not write_res.ok:
@@ -4444,11 +4449,11 @@ class AgentEngine:
             kw in lower
             for kw in ("анализ", "проект", "структур", "план", "туду", "тудо", "todo", "задач", "init", "архитектур", "файлы")
         ) or agent_mode == "plan":
-            await on_status("Сканирование рабочей директории...")
+            await on_status(self._t("status_scan_workspace"))
             glob_res = await invoke_tool("glob", {"pattern": "*"})
             files = [ln for ln in glob_res.output.splitlines() if ln and not ln.startswith("No files")]
 
-            await on_status("Формирование списка задач (Todo)...")
+            await on_status(self._t("status_todo_build"))
             sample_file = files[0] if files else None
             sample_info = ""
             if sample_file:
@@ -4486,7 +4491,7 @@ class AgentEngine:
                 "или подключите внешний LLM API / локальную Ollama через `/connect`."
             )
 
-        await on_status("Проверка контекста рабочей папки...")
+        await on_status(self._t("status_context_check"))
         dir_res = await invoke_tool("read", {"filePath": ".", "limit": 30})
         return (
             f"Принял запрос в режиме **{agent_mode.upper()}**: *{text}*\n\n"

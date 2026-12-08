@@ -31,6 +31,7 @@ from .models import _migrate_session_dict
 from .app import RbitApp
 from . import lockfile
 from .gitsafe import safe_git, subcommand
+from .i18n import is_default_session_title, set_locale, tr_cfg
 from .models import ChatMessage, Session, ToolCallRecord, get_model_info, short_id
 from .storage import StorageManager
 from .tools import MUTATING_TOOLS, ToolExecutor, detect_test_command, redact_secrets
@@ -284,7 +285,7 @@ async def _run_headless(args: argparse.Namespace) -> int:
         session = forked
     if getattr(args, "title", None) is not None:
         session.title = args.title or prompt_text[:44]
-    elif len(session.messages) == 0 and session.title in ("New Session", "Новая сессия", ""):
+    elif len(session.messages) == 0 and is_default_session_title(session.title):
         session.title = prompt_text[:44]
     if getattr(args, "archived", False):
         session.archived = True
@@ -5058,6 +5059,7 @@ def _run_serve(
     workspace = _resolve_workspace(args.dir)
     storage = StorageManager(workspace)
     cfg = storage.load_config()
+    set_locale(str(cfg.get("locale") or "auto"))  # default session titles follow the configured language
     model_id = str(cfg.get("model", "rbit/smart-local"))
     server_token = os.environ.get("RBIT_SERVER_TOKEN") or str(cfg.get("server_token") or "")
     pair_token = ""
@@ -5267,8 +5269,8 @@ def _run_serve(
                 sink.put({"type": "reasoning", "text": piece})
 
             async def _turn() -> None:
-                if len(session.messages) == 0 and session.title in ("", "Новая сессия", "New Session"):
-                    session.title = " ".join(prompt_text.split())[:44] or "Новая сессия"
+                if len(session.messages) == 0 and is_default_session_title(session.title):
+                    session.title = " ".join(prompt_text.split())[:44] or tr_cfg(turn_cfg, "default_session_title")
                 user = ChatMessage(id=short_id(), role="user", content=prompt_text, attachments=list(attachments or []))
                 session.messages.append(user)
                 session.finished = False
@@ -5872,6 +5874,7 @@ def _run_serve(
             if self.path == "/v1/reload":
                 nonlocal cfg, model_id, pair_token
                 cfg = storage.load_config()
+                set_locale(str(cfg.get("locale") or "auto"))
                 model_id = str(cfg.get("model", "rbit/smart-local"))
                 try:
                     if service_manager is not None:
@@ -5940,7 +5943,7 @@ def _run_serve(
                 if req is None:
                     return
                 s = Session()
-                s.title = (str(req.get("title") or "").strip()[:80] or "Новая сессия")
+                s.title = (str(req.get("title") or "").strip()[:80] or tr_cfg(cfg, "default_session_title"))
                 s.archived = bool(req.get("archived"))
                 with session_lock:
                     sessions[s.id] = s

@@ -3105,7 +3105,7 @@ async def test_sidebar_file_opens_diff_modal(tmp_path: Path) -> None:
 @pytest.mark.asyncio
 async def test_tool_args_streaming_status_hint(tmp_path: Path) -> None:
     executor = ToolExecutor(workspace=tmp_path, session=Session())
-    cfg: dict[str, Any] = {"api_key": "test"}
+    cfg: dict[str, Any] = {"api_key": "test", "locale": "ru"}  # the wording asserted below is Russian
 
     def handler(_request: httpx.Request) -> httpx.Response:
         chunks = [

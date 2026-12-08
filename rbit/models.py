@@ -8,6 +8,8 @@ from typing import Any
 import re
 import uuid
 
+from .i18n import tr
+
 try:
     import tiktoken
 except ImportError:  # optional dependency
@@ -236,7 +238,7 @@ def _migrate_session_dict(data: dict[str, Any]) -> dict[str, Any]:
 @dataclass
 class Session:
     id: str = field(default_factory=short_id)
-    title: str = "Новая сессия"
+    title: str = field(default_factory=lambda: tr("default_session_title"))
     created_at: str = field(default_factory=lambda: datetime.now().strftime("%Y-%m-%d %H:%M"))
     messages: list[ChatMessage] = field(default_factory=list)
     todos: list[TodoItem] = field(default_factory=list)

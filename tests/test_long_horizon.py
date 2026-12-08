@@ -31,6 +31,7 @@ async def test_long_horizon_multi_step_with_midturn_compaction(tmp_path: Path) -
         "auto_compact": True,
         "auto_compact_at": 60,
         "max_steps": 20,
+        "locale": "ru",  # the wording asserted below is Russian
     }
     engine = AgentEngine(workspace=tmp_path, executor=executor, get_config=lambda: cfg, storage=storage)
     engine.extra_models = [ModelInfo(id="small/ctx", name="Small", provider="test", context_window=6000)]
