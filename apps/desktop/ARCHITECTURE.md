@@ -53,3 +53,22 @@ Swapping the shell would mean re-implementing that bridge only.
   combination is the main technical risk and is tested before it is promised.
 - Not yet verified against a real sandbox backend (the CI container has neither Landlock nor bwrap): the
   wrapping is covered with a stand-in wrapper only.
+
+## Editor, Git and undo (Phase 6, implemented; additive to Core)
+
+Everything the Code page does goes through the Core over the same authenticated API; the renderer has no file-system, process or Git access of its own.
+
+Core additions (all new routes; existing ones unchanged, see `/v1/openapi.json`):
+
+| Route | Purpose |
+| --- | --- |
+| `GET /v1/workspace/tree`, `/search`, `/file` | list a folder (one level), find files by name, read a file (with `sha`, encoding, read-only reason) |
+| `POST /v1/workspace/stat`, `/save`, `/create`, `/rename`, `/delete` | save requires `base_sha` and is refused with `409 conflict` if the file changed; delete requires `confirm: true` |
+| `GET /v1/changes`, `/v1/changes/{id}`; `POST /v1/changes/undo` | agent change journal, inspection (before/after/current), undo one change, several, or a whole task |
+| `GET /v1/git/status`, `/diff`; `POST /v1/git/stage`, `/unstage`, `/discard`, `/commit`, `/fetch`, `/pull`, `/push` | Git through `safe_git`; arguments are built in the Core from validated paths, never taken from the renderer |
+
+Rules enforced in the Core (`rbit/workfiles.py`): paths are validated and resolved against the project (no `..`, no absolute paths, no drive/UNC paths, no symlink escape, no `.git`/`.rbit`), secret files are listed but never read or written, and edits honour the same `edit` permission rules the agent obeys.
+
+Undo (`rbit/changes.py`): each agent file write/edit is journaled in `.rbit/changes/` with the original and resulting content (content-addressed blobs). Undo only restores a file whose current content is exactly what the agent left; otherwise it reports a conflict and changes nothing. Group undo is all-or-nothing. Files that are secret, over 5 MiB or outside the project are recorded as not recoverable. Changes made by `bash` or other programs are not journaled; Git hooks are not run by Desktop commits.
+
+Renderer: Monaco is bundled without the TypeScript/JSON/CSS/HTML language services (syntax highlighting only) and loaded lazily with the Code page. Editor/tree/Git/changes state lives in plain stores (`lib/*Store.ts`) that are unit-tested without a DOM.

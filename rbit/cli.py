@@ -3498,6 +3498,26 @@ API_OPERATIONS: dict[str, tuple[str, str]] = {
     "terminals.stream": ("GET", "/v1/terminals/{id}/stream"),
     "terminals.input": ("POST", "/v1/terminals/{id}/input"),
     "terminals.resize": ("POST", "/v1/terminals/{id}/resize"),
+    "workspace.tree": ("GET", "/v1/workspace/tree"),
+    "workspace.search": ("GET", "/v1/workspace/search"),
+    "workspace.file": ("GET", "/v1/workspace/file"),
+    "workspace.stat": ("POST", "/v1/workspace/stat"),
+    "workspace.save": ("POST", "/v1/workspace/save"),
+    "workspace.create": ("POST", "/v1/workspace/create"),
+    "workspace.rename": ("POST", "/v1/workspace/rename"),
+    "workspace.delete": ("POST", "/v1/workspace/delete"),
+    "changes.list": ("GET", "/v1/changes"),
+    "changes.get": ("GET", "/v1/changes/{id}"),
+    "changes.undo": ("POST", "/v1/changes/undo"),
+    "git.status": ("GET", "/v1/git/status"),
+    "git.diff": ("GET", "/v1/git/diff"),
+    "git.stage": ("POST", "/v1/git/stage"),
+    "git.unstage": ("POST", "/v1/git/unstage"),
+    "git.discard": ("POST", "/v1/git/discard"),
+    "git.commit": ("POST", "/v1/git/commit"),
+    "git.fetch": ("POST", "/v1/git/fetch"),
+    "git.pull": ("POST", "/v1/git/pull"),
+    "git.push": ("POST", "/v1/git/push"),
     "config.reload": ("POST", "/v1/reload"),
     "artifacts.list": ("GET", "/v1/artifacts"),
     "artifacts.create": ("POST", "/v1/artifacts"),
@@ -4942,6 +4962,26 @@ def build_openapi_spec() -> dict:
                     "responses": {"200": {"description": "Recorded"}},
                 }
             },
+            "/v1/workspace/tree": {"get": {"operationId": "workspace.tree", "summary": "One directory level of the project", "responses": {"200": {"description": "OK"}}}},
+            "/v1/workspace/search": {"get": {"operationId": "workspace.search", "summary": "Search file names", "responses": {"200": {"description": "OK"}}}},
+            "/v1/workspace/file": {"get": {"operationId": "workspace.file", "summary": "Read a text file with its version (sha)", "responses": {"200": {"description": "OK"}}}},
+            "/v1/workspace/stat": {"post": {"operationId": "workspace.stat", "summary": "Current versions of files", "requestBody": {"content": {"application/json": {}}}, "responses": {"200": {"description": "OK"}}}},
+            "/v1/workspace/save": {"post": {"operationId": "workspace.save", "summary": "Save a file (needs base_sha; 409 on conflict)", "requestBody": {"content": {"application/json": {}}}, "responses": {"200": {"description": "OK"}}}},
+            "/v1/workspace/create": {"post": {"operationId": "workspace.create", "summary": "Create a file or folder", "requestBody": {"content": {"application/json": {}}}, "responses": {"200": {"description": "OK"}}}},
+            "/v1/workspace/rename": {"post": {"operationId": "workspace.rename", "summary": "Rename or move", "requestBody": {"content": {"application/json": {}}}, "responses": {"200": {"description": "OK"}}}},
+            "/v1/workspace/delete": {"post": {"operationId": "workspace.delete", "summary": "Delete (confirm: true)", "requestBody": {"content": {"application/json": {}}}, "responses": {"200": {"description": "OK"}}}},
+            "/v1/changes": {"get": {"operationId": "changes.list", "summary": "Journaled file changes", "responses": {"200": {"description": "OK"}}}},
+            "/v1/changes/{id}": {"get": {"operationId": "changes.get", "summary": "A change with before, after and current text", "responses": {"200": {"description": "OK"}}}},
+            "/v1/changes/undo": {"post": {"operationId": "changes.undo", "summary": "Undo agent changes safely (conflicts are reported, never overwritten)", "requestBody": {"content": {"application/json": {}}}, "responses": {"200": {"description": "OK"}}}},
+            "/v1/git/status": {"get": {"operationId": "git.status", "summary": "Branch, files, upstream, conflicts", "responses": {"200": {"description": "OK"}}}},
+            "/v1/git/diff": {"get": {"operationId": "git.diff", "summary": "Both versions of a file for a diff", "responses": {"200": {"description": "OK"}}}},
+            "/v1/git/stage": {"post": {"operationId": "git.stage", "summary": "Stage files", "requestBody": {"content": {"application/json": {}}}, "responses": {"200": {"description": "OK"}}}},
+            "/v1/git/unstage": {"post": {"operationId": "git.unstage", "summary": "Unstage files", "requestBody": {"content": {"application/json": {}}}, "responses": {"200": {"description": "OK"}}}},
+            "/v1/git/discard": {"post": {"operationId": "git.discard", "summary": "Discard working-tree changes (confirm: true)", "requestBody": {"content": {"application/json": {}}}, "responses": {"200": {"description": "OK"}}}},
+            "/v1/git/commit": {"post": {"operationId": "git.commit", "summary": "Commit the staged files", "requestBody": {"content": {"application/json": {}}}, "responses": {"200": {"description": "OK"}}}},
+            "/v1/git/fetch": {"post": {"operationId": "git.fetch", "summary": "Fetch", "requestBody": {"content": {"application/json": {}}}, "responses": {"200": {"description": "OK"}}}},
+            "/v1/git/pull": {"post": {"operationId": "git.pull", "summary": "Pull (fast-forward only)", "requestBody": {"content": {"application/json": {}}}, "responses": {"200": {"description": "OK"}}}},
+            "/v1/git/push": {"post": {"operationId": "git.push", "summary": "Push (never forced)", "requestBody": {"content": {"application/json": {}}}, "responses": {"200": {"description": "OK"}}}},
             "/v1/terminals": {
                 "get": {"operationId": "terminals.list", "summary": "List terminals", "responses": {"200": {"description": "Terminals"}}},
                 "post": {"operationId": "terminals.create", "summary": "Start an interactive terminal (a PTY, sandboxed like the agent shell)", "requestBody": {"content": {"application/json": {}}}, "responses": {"201": {"description": "Created"}}},
@@ -5296,6 +5336,8 @@ def _run_serve(
                     session.title = " ".join(prompt_text.split())[:44] or tr_cfg(turn_cfg, "default_session_title")
                 user = ChatMessage(id=short_id(), role="user", content=prompt_text, attachments=list(attachments or []))
                 session.messages.append(user)
+                # Durable journal of this turn's file edits (so they can be inspected and undone after the turn).
+                executor.change_recorder = work_api.journal.recorder(session.id, lambda: user.id)
                 session.finished = False
                 # Persist the user message immediately: a turn may take minutes
                 # (tool approvals), and closing the app must not lose it.
@@ -5415,6 +5457,9 @@ def _run_serve(
     from rbit.ptyterm import TerminalError, TerminalManager
 
     terminals = TerminalManager(workspace)
+    from rbit.workapi import WorkspaceApi
+
+    work_api = WorkspaceApi(workspace, lambda: cfg)
 
     from rbit.throttle import AuthThrottle
 
@@ -5645,6 +5690,12 @@ def _run_serve(
 
         def do_GET(self) -> None:  # noqa: N802
             if not self._begin():
+                return
+            if work_api.handles(self.path):
+                from urllib.parse import urlparse as _urlparse
+
+                status, payload = work_api.dispatch("GET", self.path, _urlparse(self.raw_path).query, None)
+                self._send_json(payload, status)
                 return
             if self.path == "/health":
                 self._send_json(
@@ -5937,6 +5988,13 @@ def _run_serve(
 
         def do_POST(self) -> None:  # noqa: N802
             if not self._begin():
+                return
+            if work_api.handles(self.path):
+                wreq = self._read_json()
+                if wreq is None:
+                    return
+                status, payload = work_api.dispatch("POST", self.path, "", wreq)
+                self._send_json(payload, status)
                 return
             if self.path == "/v1/reload":
                 nonlocal cfg, model_id, pair_token

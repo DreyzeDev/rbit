@@ -58,6 +58,16 @@ function createWindow(): void {
   win.once("ready-to-show", () => win?.show());
   win.on("closed", () => (win = null));
 
+  // The renderer blocks unload while there are unsaved editor changes; ask before the window or page goes away.
+  win.webContents.on("will-prevent-unload", (event) => {
+    if (!win) return;
+    const choice = dialog.showMessageBoxSync(win, {
+      type: "warning", buttons: ["Stay", "Discard changes and close"], defaultId: 0, cancelId: 0,
+      title: "Unsaved changes", message: "You have unsaved changes in the editor.", detail: "If you close now, they are lost.",
+    });
+    if (choice === 1) event.preventDefault(); // preventDefault here means "ignore the beforeunload veto and proceed"
+  });
+
   // The renderer may only ever show our own page; external links open in the OS browser.
   win.webContents.on("will-navigate", (e, url) => {
     if (!isOwnPage(url)) e.preventDefault();

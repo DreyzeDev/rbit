@@ -7,6 +7,7 @@ import { HomePage } from "@/pages/Home";
 import { Workspace } from "@/pages/Workspace";
 import { SettingsPage } from "@/pages/Settings";
 // xterm.js is large and only needed once the terminal is opened.
+const CodePage = lazy(() => import("@/pages/Code").then((m) => ({ default: m.CodePage })));
 const TerminalDock = lazy(() => import("@/components/TerminalDock").then((m) => ({ default: m.TerminalDock })));
 import { useTheme } from "@/lib/theme";
 import { useProjects, useSidecar } from "@/lib/useProjects";
@@ -16,7 +17,7 @@ import { useAllTurns } from "@/lib/useTurns";
 import { turnStore } from "@/lib/turnStore";
 import type { SendPayload } from "@/components/Composer";
 
-type Page = "home" | "projects" | "sessions" | "session" | "settings";
+type Page = "home" | "projects" | "sessions" | "session" | "settings" | "code";
 const LS_PROJECT = "active.project";
 const LS_SESSION = "active.session";
 
@@ -31,6 +32,9 @@ export function App() {
   const [focusSearch, setFocusSearch] = useState(0);
   const [termOpen, setTermOpen] = useState(false);
   const [termHeight, setTermHeight] = useState(() => Number(localStorage.getItem("terminal.height")) || 280);
+  const [codeSeen, setCodeSeen] = useState(false);
+  const codeDirty = useRef(0);
+  const onCodeDirty = useCallback((n: number) => { codeDirty.current = n; }, []);
   const sessionRestored = useRef(false);
   const { pref, setPref } = useTheme();
   const store = useProjects();
@@ -65,7 +69,8 @@ export function App() {
 
   const bump = () => setTick((t) => t + 1);
   const openProject = useCallback((id: string) => {
-    if (id !== activeId) setSessionId(null);
+    if (id !== activeId && codeDirty.current > 0 && !window.confirm("You have unsaved changes in the editor. Switch project and lose them?")) return;
+    if (id !== activeId) { setSessionId(null); setCodeSeen(false); codeDirty.current = 0; }
     setActiveId(id);
     setPage("home");
     void store.touch(id);
@@ -103,6 +108,7 @@ export function App() {
       else if (e.key === ",") { e.preventDefault(); setPage("settings"); }
       else if (k === "k") { e.preventDefault(); setPage("sessions"); setFocusSearch((n) => n + 1); }
       else if (k === "n" && !e.shiftKey) { e.preventDefault(); newChat(); }
+      else if (k === "e" && e.shiftKey) { e.preventDefault(); setPage("code"); setCodeSeen(true); }
       else if (e.key === "`") { e.preventDefault(); setTermOpen((o) => !o); }
     };
     window.addEventListener("keydown", onKey);
@@ -111,7 +117,7 @@ export function App() {
 
   const pinned = (store.projects ?? []).filter((p) => p.pinned);
   const nav = (id: Page, label: string, icon: JSX.Element, title = label) => (
-    <button type="button" className="nav__item" aria-current={page === id || (id === "sessions" && page === "session") ? "page" : undefined} onClick={() => setPage(id)} title={title}>
+    <button type="button" className="nav__item" aria-current={page === id || (id === "sessions" && page === "session") ? "page" : undefined} onClick={() => { setPage(id); if (id === "code") setCodeSeen(true); }} title={title}>
       {icon} <span className="nav__label">{label}</span>
     </button>
   );
@@ -128,6 +134,7 @@ export function App() {
             <IconPlus /> <span className="nav__label">New Chat</span>
           </button>
           {nav("projects", "Projects", <IconFolder />)}
+          {activeProject && nav("code", "Code", <IconCode />, "Files, editor, Git and agent changes (Ctrl/Cmd+Shift+E)")}
           {nav("sessions", "Sessions", <IconSearchLike />, "Sessions and search (Ctrl/Cmd+K)")}
           {activeProject && ready && (
             <button type="button" className="nav__item" aria-pressed={termOpen} onClick={() => setTermOpen((o) => !o)} title="Terminal (Ctrl/Cmd+`)">
@@ -171,7 +178,12 @@ export function App() {
       </aside>
       <div className="main-col">
       <main className="main">
-        {page === "settings" ? (
+        {codeSeen && activeProject && client && ready && (
+          <Suspense fallback={page === "code" ? <div className="empty"><span className="spinner" /></div> : null}>
+            <CodePage key={activeProject.id} client={client} projectName={activeProject.name} active={page === "code"} onDirty={onCodeDirty} />
+          </Suspense>
+        )}
+        {page === "code" ? null : page === "settings" ? (
           <SettingsPage theme={pref} onTheme={setPref} />
         ) : page === "session" && client && sessionId && activeId ? (
           <Workspace client={client} projectId={activeId} sessionId={sessionId} agents={info.status?.agents ?? []} models={info.models} approvalsOn={info.status?.approvals ?? true} projectBusy={projectBusy} onBack={() => setPage("sessions")} onChanged={bump} />
@@ -215,6 +227,14 @@ function IconTerminal() {
   return (
     <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
       <rect x="3" y="4" width="18" height="16" rx="2" /><path d="m7 9 3 3-3 3M13 15h4" />
+    </svg>
+  );
+}
+
+function IconCode() {
+  return (
+    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <path d="m8 8-4 4 4 4M16 8l4 4-4 4M14 5l-4 14" />
     </svg>
   );
 }

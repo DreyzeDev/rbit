@@ -37,6 +37,7 @@ navigation. POSIX only for now: on Windows the terminal reports that ConPTY is n
 Known limits (also tracked for later phases):
 - One running task per project; parallel tasks need isolated workspaces (Phase 8).
 - No Pause (the core can only abort) and no Undo yet (checkpoints are wired in Phase 6).
+- Code page (sidebar "Code", Ctrl/Cmd+Shift+E): explorer, Monaco editor with tabs, diff viewer, Git panel and agent-change undo. Nothing is saved, committed, pushed or discarded without an explicit action. Syntax highlighting only (no language servers); files over 2 MiB open read-only-refused; Git hooks are not run by Desktop commits; changes made by `bash` are not in the undo journal.
 - Terminals: no Windows (ConPTY) yet; sandboxed shells are not yet verified on a real Landlock/bwrap/macOS host.
 - If the app or the core dies mid-task, the prompt is kept but tool progress of that task is lost.
 - Clipboard image paste is not supported; images attach as project files.

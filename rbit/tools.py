@@ -1318,6 +1318,8 @@ class ToolExecutor:
         self._browser_session: Any = None
         self.undo_stack: list[FileSnapshot] = []
         self.redo_stack: list[FileSnapshot] = []
+        #: Optional durable journal of file edits (rbit/changes.py); `rbit serve` sets it so an edit can be undone later.
+        self.change_recorder: Callable[[FileSnapshot], None] | None = None
         self.always_allow_bash: bool = False
         self.allowed_bash_prefixes: list[str] = []
         self.saved_permissions: list[dict[str, str]] = []
@@ -1912,6 +1914,11 @@ class ToolExecutor:
         snap.previous_bytes = old_bytes  # type: ignore[attr-defined]
         self.undo_stack.append(snap)
         self.redo_stack.clear()
+        if self.change_recorder is not None:
+            try:
+                self.change_recorder(snap)
+            except Exception:  # noqa: BLE001 - the journal is a safety net: it must never fail the edit itself
+                pass
 
     def _revert_snapshot(self, snap: FileSnapshot, force: bool) -> tuple[bool, str]:
         """Reverts one snapshot. Returns (done, message); a refusal leaves the file untouched."""
