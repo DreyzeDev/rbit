@@ -94,3 +94,41 @@ def test_rename_and_delete_still_work(port: int) -> None:
     assert _call(port, "POST", f"/v1/sessions/{sid}/rename", {"title": "new"})[1]["title"] == "new"
     assert _call(port, "DELETE", f"/v1/sessions/{sid}")[1]["deleted"] is True
     assert _call(port, "GET", f"/v1/sessions/{sid}")[0] == 404
+
+
+def _turn(port: int, body: dict) -> tuple[int, list[dict]]:
+    conn = http.client.HTTPConnection("127.0.0.1", port, timeout=30)
+    try:
+        conn.request("POST", "/v1/turns", body=json.dumps(body).encode(), headers={"Content-Type": "application/json"})
+        resp = conn.getresponse()
+        raw = resp.read().decode()
+        if resp.status != 200:
+            return resp.status, [json.loads(raw)]
+        return resp.status, [json.loads(line) for line in raw.splitlines() if line.strip()]
+    finally:
+        conn.close()
+
+
+@pytest.mark.parametrize("bad", ["/etc/passwd", "../secret.txt", "a/../../b", "C:\\Windows\\win.ini", "\\\\server\\share"])
+def test_turn_rejects_attachments_outside_project(port: int, bad: str) -> None:
+    sid = _call(port, "POST", "/v1/sessions", {"title": "t"})[1]["id"]
+    status, body = _turn(port, {"prompt": "hi", "session_id": sid, "attachments": [bad]})
+    assert status == 400 and "inside the project" in body[0]["error"]
+    # the session is not left "busy" after a rejected request
+    assert _turn(port, {"prompt": "hi", "session_id": sid})[0] == 200
+
+
+def test_turn_rejects_malformed_attachments(port: int) -> None:
+    assert _turn(port, {"prompt": "hi", "attachments": "a.py"})[0] == 400
+    assert _turn(port, {"prompt": "hi", "attachments": [1]})[0] == 400
+    assert _turn(port, {"prompt": "hi", "attachments": ["a"] * 21})[0] == 400
+
+
+def test_turn_stores_valid_attachments_on_the_user_message(port: int, tmp_path: Path) -> None:
+    (tmp_path / "notes.txt").write_text("hello", encoding="utf-8")
+    sid = _call(port, "POST", "/v1/sessions", {"title": "t"})[1]["id"]
+    status, events = _turn(port, {"prompt": "read it", "session_id": sid, "attachments": ["notes.txt", "@git"]})
+    assert status == 200 and events[-1]["type"] == "done"
+    detail = _call(port, "GET", f"/v1/sessions/{sid}")[1]
+    user = next(m for m in detail["messages"] if m["role"] == "user")
+    assert user["attachments"] == ["notes.txt", "git"]  # "@git" is normalised to the engine's name

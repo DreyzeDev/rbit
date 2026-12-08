@@ -5185,6 +5185,7 @@ def _run_serve(
         model_override: str = "",
         agent_override: str = "",
         effort_override: str = "",
+        attachments: list[str] | None = None,
     ):
         loop = asyncio.new_event_loop()
         asyncio.set_event_loop(loop)
@@ -5268,7 +5269,7 @@ def _run_serve(
             async def _turn() -> None:
                 if len(session.messages) == 0 and session.title in ("", "Новая сессия", "New Session"):
                     session.title = " ".join(prompt_text.split())[:44] or "Новая сессия"
-                user = ChatMessage(id=short_id(), role="user", content=prompt_text)
+                user = ChatMessage(id=short_id(), role="user", content=prompt_text, attachments=list(attachments or []))
                 session.messages.append(user)
                 session.finished = False
                 # Persist the user message immediately: a turn may take minutes
@@ -5344,6 +5345,28 @@ def _run_serve(
             sink.put({"type": "done", "session_id": session.id})
             sink.put(None)
             loop.close()
+
+    def _parse_attachments(raw: Any) -> tuple[list[str], str]:
+        """Validates the `attachments` field of a turn: project-relative paths or @diff/@git/@staged/@tree."""
+        if raw is None:
+            return [], ""
+        if not isinstance(raw, list) or len(raw) > 20:
+            return [], "attachments must be a list of at most 20 items"
+        from rbit.agent import VIRTUAL_ATTACHMENTS
+
+        clean: list[str] = []
+        for item in raw:
+            if not isinstance(item, str) or not item.strip() or len(item) > 500 or "\x00" in item:
+                return [], "attachments must be non-empty strings"
+            rel = item.strip()
+            if rel.startswith("@") and rel[1:] in VIRTUAL_ATTACHMENTS:
+                rel = rel[1:]  # "@git" and "git" both mean the virtual git-status context
+            if rel not in VIRTUAL_ATTACHMENTS:
+                parts = rel.replace("\\", "/").split("/")
+                if Path(rel).is_absolute() or rel.startswith(("/", "\\")) or ".." in parts or (len(rel) > 1 and rel[1] == ":"):
+                    return [], f"attachment must be a path inside the project: {rel}"
+            clean.append(rel)
+        return clean, ""
 
     _BODY_STRING_FIELDS = (
         "prompt", "title", "model", "agent", "mode", "effort", "name", "schedule", "session_id", "id", "content",
@@ -6055,11 +6078,17 @@ def _run_serve(
             model_req = str(req.get("model") or "").strip()
             agent_req = str(req.get("agent") or req.get("mode") or "").strip()
             effort_req = str(req.get("effort") or "").strip().lower()
+            attachments_req, attach_error = _parse_attachments(req.get("attachments"))
+            if attach_error:
+                with active_lock:
+                    active_turns.pop(session.id, None)  # the turn never started: free the session
+                self._send_json({"error": attach_error}, 400)
+                return
 
             events: _queue.Queue = _queue.Queue()
             worker = _threading.Thread(
                 target=run_turn_events,
-                args=(prompt_text, session, events, model_req, agent_req, effort_req),
+                args=(prompt_text, session, events, model_req, agent_req, effort_req, attachments_req),
                 daemon=True,
                 name=f"rbit-turn-{session.id}",
             )
