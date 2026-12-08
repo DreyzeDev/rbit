@@ -3487,6 +3487,7 @@ API_OPERATIONS: dict[str, tuple[str, str]] = {
     "sessions.delete": ("DELETE", "/v1/sessions/{id}"),
     "sessions.rename": ("POST", "/v1/sessions/{id}/rename"),
     "sessions.abort": ("POST", "/v1/sessions/{id}/abort"),
+    "sessions.archive": ("POST", "/v1/sessions/{id}/archive"),
     "turns.create": ("POST", "/v1/turns"),
     "approvals.create": ("POST", "/v1/approvals"),
     "config.reload": ("POST", "/v1/reload"),
@@ -4866,6 +4867,17 @@ def build_openapi_spec() -> dict:
                     "responses": {"200": {"description": "Renamed"}},
                 }
             },
+            "/v1/sessions/{id}/archive": {
+                "post": {
+                    "operationId": "sessions.archive",
+                    "summary": "Archive or unarchive a session",
+                    "parameters": [
+                        {"name": "id", "in": "path", "required": True, "schema": {"type": "string"}}
+                    ],
+                    "requestBody": {"content": {"application/json": {}}},
+                    "responses": {"200": {"description": "Archived flag set"}},
+                }
+            },
             "/v1/sessions/{id}/abort": {
                 "post": {
                     "operationId": "sessions.abort",
@@ -5800,9 +5812,24 @@ def _run_serve(
                 self.end_headers()
                 self.wfile.write(body)
             elif self.path.split("?", 1)[0] == "/v1/sessions":
+                from urllib.parse import parse_qs, urlparse
+
+                query = parse_qs(urlparse(self.raw_path).query)
+                with_archived = (query.get("archived") or ["0"])[0] in ("1", "true")
+                search = (query.get("q") or [""])[0].strip()
                 with session_lock:
-                    stored = storage.list_sessions()
-                self._send_json({"sessions": [_session_summary(s) for s in stored]})
+                    if search:
+                        hits = storage.search_sessions(search, limit=50, include_archived=with_archived)
+                        stored = [h["session"] for h in hits]
+                        snippets = {h["session"].id: h["snippet"] for h in hits}
+                    else:
+                        stored = storage.list_sessions(include_archived=with_archived)
+                        snippets = {}
+                rows = [_session_summary(s) for s in stored]
+                for row in rows:
+                    if row["id"] in snippets:
+                        row["snippet"] = snippets[row["id"]]
+                self._send_json({"sessions": rows})
             elif self.path.startswith("/v1/sessions/"):
                 from urllib.parse import unquote, urlparse
 
@@ -5920,6 +5947,27 @@ def _run_serve(
                     self._send_json({"error": "session not found", "id": sid}, 404)
                     return
                 self._send_json({"ok": True, "id": sess.id, "title": title})
+                return
+            if self.path.startswith("/v1/sessions/") and self.path.endswith("/archive"):
+                from urllib.parse import unquote
+
+                sid = unquote(self.path[len("/v1/sessions/") : -len("/archive")])
+                req = self._read_json()
+                if req is None:
+                    return
+                flag = bool(req.get("archived", True))
+                with session_lock:
+                    sess = storage.find_session(sid) if sid else None
+                    if sess:
+                        sess.archived = flag
+                        storage.save_session(sess)
+                        cached = sessions.get(sess.id)
+                        if cached is not None:
+                            cached.archived = flag
+                if not sess:
+                    self._send_json({"error": "session not found", "id": sid}, 404)
+                    return
+                self._send_json({"ok": True, "id": sess.id, "archived": flag})
                 return
             if self.path.startswith("/v1/sessions/") and self.path.split("?", 1)[0].endswith("/abort"):
                 from urllib.parse import unquote, urlparse
