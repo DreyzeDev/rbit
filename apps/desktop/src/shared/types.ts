@@ -55,6 +55,9 @@ export interface RbitBridge {
     remove(id: string): Promise<Project[]>;
     touch(id: string): Promise<Project[]>;
   };
+  openExternal(url: string): Promise<void>;
+  /** Native file picker in the project; files outside the project are returned in `rejected`. */
+  pickFiles(projectId: string): Promise<{ files: string[]; rejected: string[] }>;
   sidecar: {
     start(projectId: string): Promise<SidecarStatus>;
     stop(projectId: string): Promise<void>;

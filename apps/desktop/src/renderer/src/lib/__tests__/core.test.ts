@@ -50,3 +50,24 @@ describe("format", () => {
     expect(formatTokens(25000)).toBe("25k");
   });
 });
+
+describe("core client: agent turns", () => {
+  it("aborts a session and answers approvals through the real endpoints", async () => {
+    const calls: ApiRequest[] = [];
+    const client = createCoreClient("p1", async (r) => { calls.push(r); return { status: 200, body: { ok: true } }; });
+    await client.abortSession("s 1");
+    await client.answerApproval("a1", true, true);
+    await client.answerApproval("a2", false);
+    expect(calls.map((c) => [c.method, c.path, c.body])).toEqual([
+      ["POST", "/v1/sessions/s%201/abort", {}],
+      ["POST", "/v1/approvals", { id: "a1", approved: true, always: true }],
+      ["POST", "/v1/approvals", { id: "a2", approved: false, always: false }],
+    ]);
+  });
+  it("starts turns as POST /v1/turns on the project's stream", async () => {
+    const seen: ApiRequest[] = [];
+    const client = createCoreClient("p1", async () => ({ status: 200, body: {} }), async (req) => { seen.push(req); return () => {}; });
+    await client.startTurn({ prompt: "hi", session_id: "s", agent: "plan", attachments: ["a.py"] }, () => {});
+    expect(seen[0]).toMatchObject({ projectId: "p1", method: "POST", path: "/v1/turns", body: { prompt: "hi", session_id: "s", agent: "plan", attachments: ["a.py"] } });
+  });
+});

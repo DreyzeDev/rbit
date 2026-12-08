@@ -1,5 +1,6 @@
 import type { ApiRequest, ApiResponse } from "@shared/types";
-import type { SessionDetail, SessionSummary } from "@shared/core-types";
+import type { CoreStatus, ModelsInfo, SessionDetail, SessionSummary, TurnRequest } from "@shared/core-types";
+import { streamBus, type StreamHandler } from "./streamBus";
 
 type Transport = (req: ApiRequest) => Promise<ApiResponse>;
 
@@ -15,7 +16,11 @@ function errorText(body: unknown, status: number): string {
 }
 
 /** Typed client for the RBit core of one project. Pure: the transport is injected (tested without Electron). */
-export function createCoreClient(projectId: string, transport: Transport = (r) => window.rbit.api(r)) {
+export function createCoreClient(
+  projectId: string,
+  transport: Transport = (r) => window.rbit.api(r),
+  openStream: (req: ApiRequest, h: StreamHandler) => Promise<() => void> = (req, h) => streamBus().open(req, h),
+) {
   async function call<T>(method: ApiRequest["method"], path: string, body?: unknown): Promise<T> {
     const res = await transport({ projectId, method, path, body });
     if (res.status < 200 || res.status >= 300) throw new CoreError(errorText(res.body, res.status), res.status);
@@ -31,9 +36,19 @@ export function createCoreClient(projectId: string, transport: Transport = (r) =
       return (await call<{ sessions: SessionSummary[] }>("GET", `/v1/sessions${qs ? `?${qs}` : ""}`)).sessions;
     },
     getSession: (id: string) => call<SessionDetail>("GET", `/v1/sessions/${enc(id)}`),
-    createSession: (title = "New session") => call<SessionDetail>("POST", "/v1/sessions", { title }),
+    createSession: (title = "New Session") => call<SessionDetail>("POST", "/v1/sessions", { title }),
     renameSession: (id: string, title: string) => call<{ ok: boolean }>("POST", `/v1/sessions/${enc(id)}/rename`, { title }),
     archiveSession: (id: string, archived: boolean) => call<{ ok: boolean }>("POST", `/v1/sessions/${enc(id)}/archive`, { archived }),
+    getStatus: async (): Promise<CoreStatus> => {
+      const r = await call<{ version: string; workspace: CoreStatus["workspace"]; model: string; agents: CoreStatus["agents"]; approvals: boolean; busy: string[] }>("GET", "/v1/status");
+      return { version: r.version, workspace: r.workspace, model: r.model, agents: r.agents, approvals: r.approvals, busy: r.busy };
+    },
+    listModels: () => call<ModelsInfo>("GET", "/v1/models"),
+    /** Starts an agent turn; events stream to `handler` until it receives `null`. */
+    startTurn: (body: TurnRequest, handler: StreamHandler) => openStream({ projectId, method: "POST", path: "/v1/turns", body }, handler),
+    /** Stops the running turn of a session (this is the real abort, not just closing the stream). */
+    abortSession: (id: string) => call<{ ok: boolean; aborted: boolean }>("POST", `/v1/sessions/${enc(id)}/abort`, {}),
+    answerApproval: (id: string, approved: boolean, always = false) => call<{ ok: boolean }>("POST", "/v1/approvals", { id, approved, always }),
     deleteSession: (id: string) => call<{ deleted: boolean }>("DELETE", `/v1/sessions/${enc(id)}`),
   };
 }

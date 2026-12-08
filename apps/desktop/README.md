@@ -22,6 +22,16 @@ The older prototype in `../desktop` is left untouched until this app reaches par
 
 ## Status
 
-Phases 1–3 done: audit, foundation, projects and sessions (list, search, rename, archive/restore,
-delete with confirmation, read-only transcript, restore after restart). The agent workspace, terminal, editor, Git, models and
-MCP follow in later phases; screens are added only when they are backed by real code.
+Phases 1-4 done: audit, foundation, projects and sessions, and the AI workspace.
+
+The workspace runs the real RBit agent engine through `rbit serve`: streaming replies rendered as
+Markdown, live tool cards (diffs, command output), shell-command approvals (Allow once / Always allow
+similar / Deny), Stop, Retry, attachments (project files and `@diff`/`@staged`/`@git`/`@tree`
+context), model / agent-mode / effort selection, token and time stats.
+
+Known limits (also tracked for later phases):
+- One running task per project; parallel tasks need isolated workspaces (Phase 8).
+- No Pause (the core can only abort) and no Undo yet (checkpoints are wired in Phase 6).
+- Status lines the core emits are not localised, so the UI shows its own indicators instead.
+- If the app or the core dies mid-task, the prompt is kept but tool progress of that task is lost.
+- Clipboard image paste is not supported; images attach as project files.

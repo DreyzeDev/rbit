@@ -3,6 +3,7 @@ import { randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { ApiRequest } from "../shared/types";
+import { relativeInside } from "./paths";
 import { ProjectStore } from "./projects";
 import { probeCore, SidecarManager } from "./sidecar";
 
@@ -109,6 +110,25 @@ function registerIpc(): void {
   handle("projects:touch", (id: string) => {
     projects.touch(String(id));
     return projects.list();
+  });
+
+  handle("files:pick", async (projectId: string) => {
+    const project = projects.get(String(projectId));
+    if (!project) throw new Error("unknown project");
+    const res = await dialog.showOpenDialog(win!, { defaultPath: project.path, properties: ["openFile", "multiSelections"] });
+    const files: string[] = [];
+    const rejected: string[] = [];
+    for (const f of res.canceled ? [] : res.filePaths) {
+      const rel = relativeInside(project.path, f);
+      if (rel) files.push(rel);
+      else rejected.push(f);
+    }
+    return { files, rejected };
+  });
+
+  handle("shell:openExternal", (url: string) => {
+    if (typeof url === "string" && /^https?:\/\//i.test(url)) return shell.openExternal(url);
+    throw new Error("only http(s) links can be opened");
   });
 
   handle("sidecar:start", (id: string) => sidecars.start(String(id)));

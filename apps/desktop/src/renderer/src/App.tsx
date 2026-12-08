@@ -1,20 +1,25 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Button } from "@/components/ui";
-import { IconFolder, IconPin, IconSettings, IconSidebar } from "@/components/Icons";
+import { IconFolder, IconPin, IconPlus, IconSettings, IconSidebar } from "@/components/Icons";
 import { ProjectsPage } from "@/pages/Projects";
 import { SessionsPage } from "@/pages/Sessions";
-import { SessionView } from "@/pages/SessionView";
+import { HomePage } from "@/pages/Home";
+import { Workspace } from "@/pages/Workspace";
 import { SettingsPage } from "@/pages/Settings";
 import { useTheme } from "@/lib/theme";
 import { useProjects, useSidecar } from "@/lib/useProjects";
 import { useSessions } from "@/lib/useSessions";
+import { useCoreInfo } from "@/lib/useCoreInfo";
+import { useAllTurns } from "@/lib/useTurns";
+import { turnStore } from "@/lib/turnStore";
+import type { SendPayload } from "@/components/Composer";
 
-type Page = "projects" | "sessions" | "session" | "settings";
+type Page = "home" | "projects" | "sessions" | "session" | "settings";
 const LS_PROJECT = "active.project";
 const LS_SESSION = "active.session";
 
 export function App() {
-  const [page, setPage] = useState<Page>("projects");
+  const [page, setPage] = useState<Page>("home");
   const [collapsed, setCollapsed] = useState(() => localStorage.getItem("sidebar.collapsed") === "1");
   const [activeId, setActiveId] = useState<string | null>(() => localStorage.getItem(LS_PROJECT));
   const [sessionId, setSessionId] = useState<string | null>(() => localStorage.getItem(LS_SESSION));
@@ -35,7 +40,7 @@ export function App() {
     if (activeId && !activeProject) {
       setActiveId(null);
       setSessionId(null);
-    } else if (activeProject && page === "projects" && sessionId && !sessionRestored.current) {
+    } else if (activeProject && page === "home" && sessionId && !sessionRestored.current) {
       setPage("session");
     }
     sessionRestored.current = true;
@@ -49,15 +54,31 @@ export function App() {
   const list = useSessions(activeId, ready, { query, archived, tick });
   const recent = useSessions(activeId, ready, { query: "", archived: false, tick });
   const client = list.client;
+  const info = useCoreInfo(client);
+  const running = useAllTurns().filter((t) => t.phase === "running");
+  const projectBusy = running.some((t) => t.projectId === activeId);
 
   const bump = () => setTick((t) => t + 1);
   const openProject = useCallback((id: string) => {
     if (id !== activeId) setSessionId(null);
     setActiveId(id);
-    setPage("sessions");
+    setPage("home");
     void store.touch(id);
   }, [activeId, store]);
   const openSession = (id: string) => { setSessionId(id); setPage("session"); };
+  const newChat = useCallback(() => { setSessionId(null); setPage("home"); }, []);
+  const startFromHome = useCallback(async (p: SendPayload) => {
+    if (!client || !activeId) return;
+    try {
+      const created = await client.createSession();
+      setSessionId(created.id);
+      setPage("session");
+      await turnStore.start(activeId, client, { prompt: p.prompt, session_id: created.id, model: p.model, agent: p.agent, effort: p.effort, attachments: p.attachments });
+      bump();
+    } catch (e) {
+      alert(e instanceof Error ? e.message : String(e));
+    }
+  }, [client, activeId]);
   const createSession = useCallback(async () => {
     if (!client) return;
     try {
@@ -76,11 +97,11 @@ export function App() {
       if (k === "b") { e.preventDefault(); setCollapsed((c) => !c); }
       else if (e.key === ",") { e.preventDefault(); setPage("settings"); }
       else if (k === "k") { e.preventDefault(); setPage("sessions"); setFocusSearch((n) => n + 1); }
-      else if (k === "n" && !e.shiftKey) { e.preventDefault(); void createSession(); }
+      else if (k === "n" && !e.shiftKey) { e.preventDefault(); newChat(); }
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [createSession]);
+  }, [newChat]);
 
   const pinned = (store.projects ?? []).filter((p) => p.pinned);
   const nav = (id: Page, label: string, icon: JSX.Element, title = label) => (
@@ -97,9 +118,24 @@ export function App() {
           <Button variant="icon" className="btn--ghost" aria-label="Toggle sidebar (Ctrl/Cmd+B)" title="Toggle sidebar (Ctrl/Cmd+B)" onClick={() => setCollapsed((c) => !c)}><IconSidebar /></Button>
         </div>
         <nav className="nav">
+          <button type="button" className="nav__item" aria-current={page === "home" ? "page" : undefined} onClick={newChat} title="New chat (Ctrl/Cmd+N)">
+            <IconPlus /> <span className="nav__label">New Chat</span>
+          </button>
           {nav("projects", "Projects", <IconFolder />)}
           {nav("sessions", "Sessions", <IconSearchLike />, "Sessions and search (Ctrl/Cmd+K)")}
         </nav>
+        {running.length > 0 && (
+          <>
+            <div className="sidebar__section">Running</div>
+            <div className="nav">
+              {running.map((t) => (
+                <button key={t.key} type="button" className="nav__item" onClick={() => { setActiveId(t.projectId); setSessionId(t.sessionId ?? null); setPage("session"); }} title={t.prompt}>
+                  <span className="spinner" /> <span className="nav__label" style={{ overflow: "hidden", textOverflow: "ellipsis" }}>{t.prompt}</span>
+                </button>
+              ))}
+            </div>
+          </>
+        )}
         {activeProject && (recent.sessions?.length ?? 0) > 0 && (
           <>
             <div className="sidebar__section">Recent</div>
@@ -125,8 +161,16 @@ export function App() {
       <main className="main">
         {page === "settings" ? (
           <SettingsPage theme={pref} onTheme={setPref} />
-        ) : page === "session" && client && sessionId ? (
-          <SessionView client={client} sessionId={sessionId} onBack={() => setPage("sessions")} />
+        ) : page === "session" && client && sessionId && activeId ? (
+          <Workspace client={client} projectId={activeId} sessionId={sessionId} agents={info.status?.agents ?? []} models={info.models} approvalsOn={info.status?.approvals ?? true} projectBusy={projectBusy} onBack={() => setPage("sessions")} onChanged={bump} />
+        ) : page === "home" ? (
+          <HomePage
+            projects={store.projects} activeId={activeId} coreReady={ready && !!info.status} busyReason={projectBusy ? "A task is already running in this project. Open it under Running, or stop it first." : undefined} coreError={status?.state === "failed" ? status.error : info.error ?? undefined}
+            agents={info.status?.agents ?? []} models={info.models} recent={recent.sessions ?? []}
+            onSelectProject={openProject}
+            onAddProject={async () => { const p = await store.add(); if (p) openProject(p.id); }}
+            onSend={(p) => void startFromHome(p)} onOpenSession={openSession}
+          />
         ) : page === "sessions" || page === "session" ? (
           <SessionsPage
             projectName={activeProject?.name ?? null} coreReady={ready} sessions={list.sessions} error={list.error}

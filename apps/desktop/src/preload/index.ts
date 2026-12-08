@@ -13,6 +13,8 @@ const bridge: RbitBridge = {
     remove: (id) => invoke("projects:remove", id),
     touch: (id) => invoke("projects:touch", id),
   },
+  openExternal: (url) => invoke("shell:openExternal", url),
+  pickFiles: (projectId) => invoke("files:pick", projectId),
   sidecar: {
     start: (id) => invoke("sidecar:start", id),
     stop: (id) => invoke("sidecar:stop", id),

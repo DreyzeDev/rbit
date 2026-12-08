@@ -46,3 +46,42 @@ export interface SessionDetail extends Omit<SessionSummary, "messages"> {
   messages: ChatMessage[];
   modified_files: Record<string, unknown>;
 }
+
+export interface AgentOption {
+  name: string;
+  title: string;
+  description: string;
+}
+
+export interface ModelOption {
+  id: string;
+  name: string;
+  provider: string;
+  context_window: number;
+  priced: boolean;
+}
+
+export interface ModelsInfo {
+  models: ModelOption[];
+  current: string;
+  effort: string;
+  efforts: string[];
+}
+
+export interface CoreStatus {
+  version: string;
+  workspace: { path: string; name: string };
+  model: string;
+  agents: AgentOption[];
+  approvals: boolean;
+  busy: string[]; // sessions with a running turn
+}
+
+export interface TurnRequest {
+  prompt: string;
+  session_id: string;
+  model?: string;
+  agent?: string;
+  effort?: string;
+  attachments?: string[];
+}
