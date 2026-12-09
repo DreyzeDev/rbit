@@ -134,3 +134,90 @@ def test_a_failure_in_the_watcher_never_breaks_the_command(env: Env, monkeypatch
     env.sh("echo hi > hi.txt")
     assert (env.root / "hi.txt").exists()
     assert json.dumps(env.journal.changes()) == "[]"
+
+
+# ---------------------------------------------------------------- Phase 8: other pathways that run programs
+
+
+def test_run_tests_and_profile_are_journaled_because_they_run_through_bash(env: Env) -> None:
+    (env.root / "check.sh").write_text("echo built > artifact.txt\n")
+    res = asyncio.run(env.ex.execute("run_tests", {"command": "sh check.sh"}))
+    assert res.ok, res
+    row = env.rows()["artifact.txt"]
+    assert row["tool"] == "bash" and row["recoverable"] and row["source"] == "agent"
+    assert env.journal.undo(turn_id="turn-1")["ok"] and not (env.root / "artifact.txt").exists()
+
+
+def test_the_agent_terminal_tool_is_journaled_under_its_own_name(env: Env) -> None:
+    (env.root / "t.txt").write_text("before\n")
+    res = asyncio.run(env.ex.execute("terminal", {"command": "echo after > t.txt && echo more > made.txt"}))
+    try:
+        assert res.ok, res
+        rows = env.rows()
+        assert set(rows) == {"t.txt", "made.txt"} and all(r["tool"] == "terminal" for r in rows.values())
+        assert env.journal.undo(turn_id="turn-1")["ok"]
+        assert (env.root / "t.txt").read_text() == "before\n" and not (env.root / "made.txt").exists()
+    finally:
+        asyncio.run(env.ex.execute("terminal", {"action": "close"}))
+
+
+def test_a_read_only_terminal_command_is_not_watched(env: Env) -> None:
+    res = asyncio.run(env.ex.execute("terminal", {"command": "ls"}))
+    try:
+        assert res.ok and env.rows() == {}
+    finally:
+        asyncio.run(env.ex.execute("terminal", {"action": "close"}))
+
+
+class _Result:
+    def __init__(self) -> None:
+        self.ok, self.summary, self.output = True, "done", "done"
+
+
+class FakeMcp:
+    """Just enough of the MCP manager: a tool that writes into the project, one that declares itself read-only."""
+
+    def __init__(self, root: Path) -> None:
+        self.root = root
+        self.tool_names = {"mcp__fs__save", "mcp__fs__peek"}
+        self.tools = {
+            "mcp__fs__save": {"name": "mcp__fs__save"},
+            "mcp__fs__peek": {"name": "mcp__fs__peek", "annotations": {"readOnlyHint": True}},
+        }
+        self.called: list[str] = []
+
+    async def call(self, name: str, args: dict) -> _Result:
+        self.called.append(name)
+        (self.root / "from-mcp.txt").write_text("written by a server\n")
+        return _Result()
+
+
+def test_an_mcp_tool_that_writes_into_the_project_is_journaled_and_undoable(env: Env) -> None:
+    env.ex.mcp = FakeMcp(env.root)
+
+    async def go() -> None:
+        env.ex._authorize_mcp_tool = lambda name, mode: _none()  # type: ignore[method-assign]
+        res = await env.ex.execute("mcp__fs__save", {})
+        assert res.ok, res
+
+    async def _none():
+        return None
+
+    asyncio.run(go())
+    row = env.rows()["from-mcp.txt"]
+    assert row["tool"] == "mcp:mcp__fs__save" and row["recoverable"]
+    assert env.journal.undo(turn_id="turn-1")["ok"] and not (env.root / "from-mcp.txt").exists()
+
+
+def test_an_mcp_tool_that_declares_read_only_is_not_scanned(env: Env, monkeypatch: pytest.MonkeyPatch) -> None:
+    env.ex.mcp = FakeMcp(env.root)
+
+    async def none(*_a):
+        return None
+
+    env.ex._authorize_mcp_tool = none  # type: ignore[method-assign]
+    begins: list[str] = []
+    real = env.ex.shell_watch.begin
+    monkeypatch.setattr(env.ex.shell_watch, "begin", lambda c="": begins.append(c) or real(c))
+    asyncio.run(env.ex.execute("mcp__fs__peek", {}))
+    assert begins == []

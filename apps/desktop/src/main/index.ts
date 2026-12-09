@@ -10,6 +10,9 @@ import { probeCore, SidecarManager } from "./sidecar";
 type ThemePref = "light" | "dark" | "system";
 
 const userData = app.getPath("userData");
+// Python writes .pyc caches next to the code it imports. The installed app's resources folder may be read-only
+// (Program Files, an AppImage mount) and must not be modified by running it, so the caches go to the user data folder.
+if (!process.env.PYTHONPYCACHEPREFIX) process.env.PYTHONPYCACHEPREFIX = join(userData, "pycache");
 const projects = new ProjectStore(join(userData, "projects.json"));
 const sidecars = new SidecarManager(
   (id) => projects.get(id),

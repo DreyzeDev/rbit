@@ -50,7 +50,9 @@ class WorkspaceApi:
 
     def sandbox_report(self) -> dict[str, Any]:
         """What actually confines the programs the agent starts, measured now (not what the config asks for)."""
-        from . import sandbox
+        import os
+
+        from . import conpty, ptyterm, sandbox
 
         cfg = self._get_config()
         mode, backend = sandbox.mode(cfg), sandbox.backend()
@@ -61,8 +63,19 @@ class WorkspaceApi:
             state, label = "sandboxed", f"Sandboxed ({backend})"
         else:
             state, label = "unsandboxed", "Not sandboxed"
+        kind = "pty" if os.name == "posix" else "conpty" if conpty.available() else None
+        terminals = {
+            "supported": ptyterm.supported(), "kind": kind,
+            # ConPTY is a terminal emulator, not a sandbox: a Windows terminal is never confined (strict refuses it)
+            "confined": bool(confined and kind == "pty"),
+            "detail": (
+                "Terminals run in a PTY, inside the sandbox when it is active." if kind == "pty" else
+                "Windows terminals use ConPTY (experimental) and are never sandboxed; `strict` refuses them." if kind == "conpty" else
+                "Terminals are not available on this platform (Windows needs ConPTY: set RBIT_EXPERIMENTAL_CONPTY=1)."
+            ),
+        }
         return {
-            "platform": sys.platform, "mode": mode, "backend": backend, "confined": confined, "state": state, "label": label,
+            "platform": sys.platform, "mode": mode, "terminals": terminals, "backend": backend, "confined": confined, "state": state, "label": label,
             "network": sandbox.network_allowed(cfg),
             "detail": (
                 "Programs the agent starts run inside the sandbox backend."

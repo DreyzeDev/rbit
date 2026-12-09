@@ -1,0 +1,133 @@
+name: platform
+
+# Cross-platform validation for RBit Desktop and its Core. Each job states what it proves:
+#
+#   core-linux      unit + integration + Linux sandbox tests          (x86-64 and ARM64)
+#   core-windows    Windows tests incl. ConPTY terminals and the AppContainer sandbox
+#   core-macos      macOS tests incl. the real sandbox-exec checks    (Intel and Apple Silicon)
+#   desktop         type check, Vitest, production build, packaged-app smoke test (all three OSes)
+#
+# Nothing here is skipped to turn it green: a failing security test fails the job. Steps marked
+# `continue-on-error` are the *full* Python suites on Windows/macOS, which had no CI before this file
+# and are not baselined yet; their result is reported, and the targeted platform tests beside them are required.
+# Results of the first runs are recorded in docs/platform-support.md; until a job has run and passed there,
+# the platform is NOT claimed as tested.
+
+on:
+  push:
+    branches: [main, claude/desktop-foundation]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  core-linux:
+    name: core / linux ${{ matrix.arch }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { arch: x86-64, runner: ubuntu-24.04 }
+          - { arch: arm64, runner: ubuntu-24.04-arm }
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.12", cache: pip }
+      - name: Install bubblewrap and kernel headers (syscall tables are checked against them)
+        run: sudo apt-get update && sudo apt-get install -y bubblewrap linux-libc-dev
+      - name: Allow unprivileged user namespaces (Ubuntu 24.04 restricts them with AppArmor)
+        # This is the runner's configuration, not a code change: bubblewrap and the Landlock launcher need
+        # user namespaces. If the sysctl does not exist the step is a no-op.
+        run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
+      - name: Machine report (kernel, Landlock, LSMs)
+        run: |
+          uname -a
+          cat /sys/kernel/security/lsm || true
+          python - <<'PY'
+          import ctypes, platform
+          libc = ctypes.CDLL(None, use_errno=True)
+          print("machine:", platform.machine(), "| Landlock ABI:", libc.syscall(444, None, 0, 1))
+          PY
+      - run: pip install -e ".[dev]"
+      - name: Sandbox self-test (prints every check; fails on any failed check)
+        run: python -m rbit sandbox check
+      - name: Platform sandbox tests
+        run: pytest -q -rs tests/test_phase8_linux.py tests/test_sandbox_isolation.py tests/test_phase7_sandbox.py tests/test_fix_sandbox.py
+      - name: Process lifecycle tests
+        run: pytest -q -rs tests/test_ptyterm.py tests/test_turn_lifecycle.py tests/test_mcp.py tests/test_shell_watch.py
+      - name: Full suite
+        run: pytest -q -rs
+
+  core-windows:
+    name: core / windows
+    runs-on: windows-latest
+    env:
+      RBIT_EXPERIMENTAL_CONPTY: "1"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.12", cache: pip }
+      - run: pip install -e ".[dev]"
+      - name: Sandbox self-test (AppContainer + Job Object)
+        run: python -m rbit sandbox check
+      - name: ConPTY terminals and Windows sandbox tests
+        run: pytest -q -rs tests/test_conpty_windows.py tests/test_sandbox_isolation.py
+      - name: Full suite (not baselined on Windows yet)
+        continue-on-error: true
+        run: pytest -q -rs
+
+  core-macos:
+    name: core / macos ${{ matrix.arch }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { arch: intel, runner: macos-13 }
+          - { arch: apple-silicon, runner: macos-14 }
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.12", cache: pip }
+      - run: pip install -e ".[dev]"
+      - name: Sandbox self-test (sandbox-exec; prints every check)
+        run: |
+          uname -m; sw_vers
+          python -m rbit sandbox check
+      - name: Platform sandbox and terminal tests
+        run: pytest -q -rs tests/test_sandbox_isolation.py tests/test_ptyterm.py tests/test_shell_watch.py
+      - name: Full suite (not baselined on macOS yet)
+        continue-on-error: true
+        run: pytest -q -rs
+
+  desktop:
+    name: desktop / ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-latest, macos-14]
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        working-directory: apps/desktop
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: "22", cache: npm, cache-dependency-path: apps/desktop/package-lock.json }
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.12" }
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npm test
+      - run: npm run build
+      - name: Package (unpacked app directory, no installer, nothing published)
+        run: npm run package
+      - name: Packaged-app smoke test (Linux needs a display)
+        if: runner.os == 'Linux'
+        run: xvfb-run -a npm run smoke:packaged
+      - name: Packaged-app smoke test
+        if: runner.os != 'Linux'
+        run: npm run smoke:packaged

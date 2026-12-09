@@ -58,6 +58,10 @@ rbit = "rbit.__main__:main"
 
 [tool.pytest.ini_options]
 asyncio_default_fixture_loop_scope = "function"
+# Only the project's own tests: the desktop app's build output (apps/desktop/build, release) contains a bundled copy of
+# `rbit` and of third-party packages with their own tests, which would otherwise be collected and shadow the real package.
+testpaths = ["tests"]
+norecursedirs = ["apps", "node_modules", "build", "dist", ".git", "*.egg-info"]
 
 
 [tool.mypy]

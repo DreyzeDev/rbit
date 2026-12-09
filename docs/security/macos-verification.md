@@ -3,6 +3,10 @@
 The macOS backend (`sandbox-exec` with a generated Seatbelt profile, `rbit/sandbox/macos.py`)
 has **never been run on a Mac**. Its tests only check the text of the generated profile.
 Until someone runs the steps below on real hardware, treat macOS isolation as **unverified**.
+Phase 8 added a CI job (`.github/workflows/platform.yml`, `core-macos`, Intel and Apple Silicon runners) that runs step 1
+and the real isolation tests automatically; its results are recorded in `docs/platform-support.md` once it has run.
+Note: the profile now denies reading the whole home directory except the workspace and granted paths; the weakness
+described in step 3 (everything else in `$HOME` readable) applied to an older profile.
 
 ## 1. Run the built-in check (about a minute)
 

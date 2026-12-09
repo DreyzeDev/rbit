@@ -57,3 +57,12 @@ tested end to end with real Electron and a real Core; macOS and Windows are **no
 * Shell commands run by the agent (`bash`) are compared before/after: files up to 256 KiB (never secret files) can be
   undone; bigger or secret ones are listed as not recoverable. The `terminal` tool, `run_tests`, your own terminal and
   other programs are not tracked, and projects over 20 000 files are only partly watched (the panel says when).
+
+## Phase 8: cross-platform validation and packaging
+
+* Platform status (what is tested, on what): [`docs/platform-support.md`](../../docs/platform-support.md); evidence and
+  measurements: [`docs/security/phase8-validation.md`](../../docs/security/phase8-validation.md).
+* Package: `npm run package` (unpacked app + bundled Core in `resources/core`), `npm run dist` (installers),
+  `npm run smoke:packaged` (starts the packaged app, opens a project, checks contents and cleanup). Python 3.10+ must be installed.
+* The Core stops itself if the app dies without cleanup (`RBIT_PARENT_PID`).
+* Windows terminals (ConPTY) are experimental: `RBIT_EXPERIMENTAL_CONPTY=1`; never sandboxed.

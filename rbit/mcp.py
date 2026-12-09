@@ -22,6 +22,7 @@ import logging
 import os
 import re
 import shlex
+import signal
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -52,6 +53,38 @@ _ENV_ALLOWLIST = {
 
 def _base_env() -> dict[str, str]:
     return {k: v for k, v in os.environ.items() if k.upper() in _ENV_ALLOWLIST}
+
+
+
+_SIGTERM = signal.SIGTERM
+_SIGKILL = getattr(signal, "SIGKILL", signal.SIGTERM)  # Windows has no SIGKILL: terminate() is already a hard kill there
+
+
+async def _reap_group(proc: Any) -> None:
+    """The server has exited: end whatever it left running in its group (a wrapper such as `npx` may exit first)."""
+    try:
+        os.killpg(proc.pid, 0)
+    except OSError:
+        return  # nobody is left
+    _signal_tree(proc, _SIGTERM)
+    await asyncio.sleep(0.5)
+    _signal_tree(proc, _SIGKILL)
+
+
+def _signal_tree(proc: Any, sig: int) -> None:
+    """Signals the server and, on POSIX, everything in its process group (it was started as a group leader)."""
+    if os.name == "posix":
+        try:
+            os.killpg(proc.pid, sig)
+            return
+        except (ProcessLookupError, PermissionError):
+            pass
+        except OSError:
+            pass
+    try:
+        proc.kill() if sig == _SIGKILL else proc.terminate()
+    except ProcessLookupError:
+        pass
 
 
 class MCPError(RuntimeError):
@@ -218,6 +251,7 @@ class MCPClient:
                 cwd=str(cwd),
                 env=env,
                 limit=STREAM_LIMIT,
+                start_new_session=os.name == "posix",  # its own process group: `npx server` and what it starts end together
             )
         self._reader = asyncio.create_task(self._read_loop())
         self._stderr = asyncio.create_task(self._stderr_loop())
@@ -255,21 +289,17 @@ class MCPClient:
             try:
                 await asyncio.wait_for(proc.wait(), timeout=1.0)
             except asyncio.TimeoutError:
-                try:
-                    proc.terminate()
-                except ProcessLookupError:
-                    pass
+                _signal_tree(proc, _SIGTERM)
                 try:
                     await asyncio.wait_for(proc.wait(), timeout=2.0)
                 except asyncio.TimeoutError:
-                    try:
-                        proc.kill()
-                    except ProcessLookupError:
-                        pass
+                    _signal_tree(proc, _SIGKILL)
                     try:
                         await asyncio.wait_for(proc.wait(), timeout=2.0)
                     except asyncio.TimeoutError:
                         logger.debug("MCP %s: process did not exit after kill", self.name)
+        if proc is not None and os.name == "posix":
+            await _reap_group(proc)
         if self._owned_http and self.http_client is not None:
             try:
                 await self.http_client.aclose()
@@ -283,10 +313,7 @@ class MCPClient:
         proc = self._proc
         self._proc = None
         if proc is not None and proc.returncode is None:
-            try:
-                proc.terminate()
-            except ProcessLookupError:
-                pass
+            _signal_tree(proc, _SIGTERM)
         for task in (self._reader, self._stderr):
             if task is not None:
                 task.cancel()

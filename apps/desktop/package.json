@@ -2,7 +2,7 @@
   "name": "rbit-desktop-app",
   "version": "0.1.0",
   "private": true,
-  "description": "RBit Desktop — AI coding workspace on top of the RBit core",
+  "description": "RBit Desktop \u2014 AI coding workspace on top of the RBit core",
   "main": "out/main/index.js",
   "author": "DreyzeDev",
   "license": "MIT",
@@ -11,7 +11,11 @@
     "build": "electron-vite build",
     "start": "electron-vite preview",
     "typecheck": "tsc --noEmit -p tsconfig.node.json && tsc --noEmit -p tsconfig.web.json",
-    "test": "vitest run"
+    "test": "vitest run",
+    "prepare:core": "node scripts/prepare-core.mjs",
+    "package": "npm run build && npm run prepare:core && electron-builder --dir --publish never",
+    "dist": "npm run build && npm run prepare:core && electron-builder --publish never",
+    "smoke:packaged": "node scripts/smoke-packaged.mjs"
   },
   "dependencies": {
     "@xterm/addon-fit": "^0.11.0",
@@ -28,9 +32,69 @@
     "@types/react-dom": "^18.3.1",
     "@vitejs/plugin-react": "^4.3.4",
     "electron": "^33.2.0",
+    "electron-builder": "^25.1.8",
     "electron-vite": "^2.3.0",
+    "playwright": "^1.65.2",
     "typescript": "^5.6.3",
     "vite": "^5.4.11",
     "vitest": "^2.1.8"
+  },
+  "homepage": "https://github.com/DreyzeDev/rbit",
+  "build": {
+    "appId": "dev.dreyze.rbit.desktop",
+    "productName": "RBit Desktop",
+    "copyright": "Copyright \u00a9 DreyzeDev",
+    "electronDist": "node_modules/electron/dist",
+    "asar": true,
+    "directories": {
+      "output": "release"
+    },
+    "files": [
+      "out/**",
+      "package.json"
+    ],
+    "extraResources": [
+      {
+        "from": "build/core",
+        "to": "core",
+        "filter": [
+          "**/*",
+          "!**/__pycache__/**",
+          "!**/*.pyc"
+        ]
+      }
+    ],
+    "win": {
+      "target": [
+        "nsis"
+      ]
+    },
+    "nsis": {
+      "oneClick": false,
+      "perMachine": false,
+      "allowToChangeInstallationDirectory": true,
+      "deleteAppDataOnUninstall": false
+    },
+    "mac": {
+      "target": [
+        "dmg"
+      ],
+      "category": "public.app-category.developer-tools",
+      "identity": null
+    },
+    "linux": {
+      "target": [
+        "AppImage"
+      ],
+      "category": "Development",
+      "executableName": "rbit-desktop"
+    },
+    "publish": null,
+    "executableName": "rbit-desktop"
+  },
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/DreyzeDev/rbit.git",
+    "directory": "apps/desktop"
   }
 }

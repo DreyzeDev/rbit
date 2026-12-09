@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import sys
 from pathlib import Path
 
@@ -247,3 +248,45 @@ def test_legacy_mcp_servers_string_config_is_normalized(tmp_path: Path) -> None:
     assert manager.configured_count == 1
     assert Path(manager.clients["legacy"].command[0]).name.lower().startswith("python")
     assert manager.clients["legacy"].transport == "stdio"
+
+
+# A server that starts a helper (like `npx server` starting node) and ignores both stdin closing and SIGTERM.
+STUBBORN_SERVER = FAKE_STDIO_SERVER.replace(
+    "for line in sys.stdin:",
+    """import os, signal, subprocess
+signal.signal(signal.SIGTERM, signal.SIG_IGN)
+helper = subprocess.Popen([sys.executable, "-c", "import signal,time; signal.signal(signal.SIGTERM, signal.SIG_IGN); time.sleep(300)"])
+open(os.environ["HELPER_PID_FILE"], "w").write(str(helper.pid))
+for line in sys.stdin:""",
+    1,
+)
+
+
+def _alive(pid: int) -> bool:
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    stat = Path(f"/proc/{pid}/stat")
+    return not (stat.exists() and stat.read_text().rsplit(")", 1)[1].split()[0] == "Z")
+
+
+@pytest.mark.skipif(os.name != "posix", reason="process groups are POSIX; the Windows job object is covered in the windows CI job")
+@pytest.mark.asyncio
+async def test_closing_an_mcp_server_ends_what_it_started_even_if_it_ignores_sigterm(tmp_path: Path) -> None:
+    import time
+
+    script = tmp_path / "stubborn.py"
+    script.write_text(STUBBORN_SERVER, encoding="utf-8")
+    pidfile = tmp_path / "helper.pid"
+    cfg = {"mcp": {"demo": {"type": "local", "command": [sys.executable, str(script)], "timeout": 10,
+                            "environment": {"HELPER_PID_FILE": str(pidfile)}}}}
+    manager = MCPManager.from_config(cfg, tmp_path)
+    await manager.start()
+    helper = int(pidfile.read_text())
+    assert _alive(helper)
+    await manager.close()
+    deadline = time.time() + 10
+    while _alive(helper) and time.time() < deadline:
+        time.sleep(0.1)
+    assert not _alive(helper), "a program the MCP server started outlived it"

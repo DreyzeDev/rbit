@@ -6,7 +6,9 @@ the sandbox backend wraps the shell, and with `strict` and no backend nothing is
 When the sandbox is off or unavailable the terminal still works and says so (`sandboxed: false`),
 the same way the agent's shell does in `auto` mode.
 
-POSIX only for now: Windows needs ConPTY, which is reported as unsupported instead of faked.
+POSIX uses a real PTY. Windows uses ConPTY (`rbit.conpty`) only when it is enabled and available; ConPTY is
+not a sandbox, so a Windows terminal is never "sandboxed" and `strict` refuses to start one. Everywhere else
+terminals are reported as unsupported instead of faked.
 """
 
 from __future__ import annotations
@@ -23,7 +25,7 @@ import uuid
 from pathlib import Path
 from typing import Any
 
-from . import sandbox
+from . import conpty, sandbox
 
 MAX_TERMINALS = 8
 SCROLLBACK_BYTES = 512 * 1024  # what a reconnecting client can replay
@@ -49,7 +51,25 @@ class TerminalError(RuntimeError):
 
 
 def supported() -> bool:
-    return os.name == "posix"
+    return os.name == "posix" or conpty.available()
+
+
+def windows_policy(cfg: dict[str, Any] | None) -> None:
+    """What a ConPTY terminal may do under this configuration. ConPTY confines nothing, so under `strict`
+    (programs run sandboxed or not at all) it is refused; otherwise it runs, and says it is not sandboxed."""
+    if sandbox.mode(cfg) == "strict":
+        raise TerminalError(
+            "`shell_sandbox` is `strict`, but a Windows terminal cannot be confined (ConPTY is not a sandbox), "
+            "so no terminal was started. Set `shell_sandbox` to `auto` or `off` to use it unsandboxed.",
+            403,
+        )
+
+
+def _windows_shell() -> str:
+    for candidate in (os.environ.get("COMSPEC"), shutil.which("cmd.exe")):
+        if candidate and os.path.isfile(candidate):
+            return candidate
+    raise TerminalError("no shell found (looked for %COMSPEC% and cmd.exe)", 500)
 
 
 def _default_shell() -> str:
@@ -64,17 +84,17 @@ def _default_shell() -> str:
 
 class Terminal:
     def __init__(self, workspace: Path, cfg: dict[str, Any], cols: int, rows: int, cwd: Path | None = None) -> None:
-        import fcntl
-        import pty
-        import struct
-        import termios
-
         if not supported():
-            raise TerminalError("terminals are not supported on this platform yet (needs ConPTY)", 501)
+            raise TerminalError(
+                "terminals are not available on this platform (they need a POSIX PTY or Windows ConPTY"
+                + ("; ConPTY is experimental, set RBIT_EXPERIMENTAL_CONPTY=1 to try it)" if os.name == "nt" else ")"),
+                501,
+            )
+        self._win: conpty.ConPty | None = None
         self.id = uuid.uuid4().hex[:12]
         self.workspace = workspace
         self.cols, self.rows = _clamp(cols, 20, 500, 80), _clamp(rows, 5, 200, 24)
-        self.shell = _default_shell()
+        self.shell = _windows_shell() if os.name == "nt" else _default_shell()
         self.created_at = time.time()
         self.exit_code: int | None = None
         self._cond = threading.Condition()
@@ -84,6 +104,14 @@ class Terminal:
         self._closed = False
 
         start_dir = (cwd or workspace)
+        if os.name == "nt":
+            self._start_windows(cfg, start_dir)
+            return
+        import fcntl
+        import pty
+        import struct
+        import termios
+
         argv = [self.shell, "-i"]
         env = {k: v for k, v in os.environ.items() if not _private(k)}
         sandbox.ensure(cfg)  # strict without a backend raises: the shell is never started unconfined
@@ -127,6 +155,52 @@ class Terminal:
         self._master = master
         threading.Thread(target=self._pump, daemon=True, name=f"rbit-term-{self.id}").start()
         threading.Thread(target=self._watch_exit, daemon=True, name=f"rbit-term-exit-{self.id}").start()
+
+    def _start_windows(self, cfg: dict[str, Any], start_dir: Path) -> None:
+        windows_policy(cfg)
+        self.sandboxed, self.backend, self.cwd = False, None, start_dir
+        env = {k: v for k, v in os.environ.items() if not _private(k)}
+        env["TERM"] = "xterm-256color"
+        try:
+            self._win = conpty.ConPty([self.shell], str(start_dir), env, self.cols, self.rows)
+        except OSError as exc:
+            raise TerminalError(f"could not start the shell: {exc}", 500) from exc
+        threading.Thread(target=self._pump_windows, daemon=True, name=f"rbit-term-{self.id}").start()
+        threading.Thread(target=self._watch_exit_windows, daemon=True, name=f"rbit-term-exit-{self.id}").start()
+
+    def _store(self, data: bytes) -> None:
+        with self._cond:
+            self._chunks.append((self._next_seq, data))
+            self._next_seq += len(data)
+            self._size += len(data)
+            while self._size > SCROLLBACK_BYTES and len(self._chunks) > 1:
+                self._size -= len(self._chunks.pop(0)[1])
+            self._cond.notify_all()
+
+    def _pump_windows(self) -> None:
+        win = self._win
+        assert win is not None
+        while True:
+            data = win.read(READ_CHUNK)
+            if not data:
+                break
+            self._store(data)
+        with self._cond:  # the pipe ended: the shell is gone (or being closed)
+            self._cond.notify_all()
+        win.release()
+
+    def _watch_exit_windows(self) -> None:
+        """The shell exited: report its code, end whatever it left running (they are all in its job), and close
+        the pseudo-console, which is what lets the output pump reach the end of the pipe."""
+        win = self._win
+        assert win is not None
+        code = win.wait()
+        with self._cond:
+            if self.exit_code is None:
+                self.exit_code = code
+            self._cond.notify_all()
+        win.kill_tree()
+        win.close_console()
 
     # -- output ---------------------------------------------------------------------------------
 
@@ -250,6 +324,12 @@ class Terminal:
     def write(self, data: bytes) -> None:
         if self.exit_code is not None:
             raise TerminalError("the terminal has exited", 409)
+        if self._win is not None:
+            try:
+                self._win.write(data)
+            except OSError as exc:
+                raise TerminalError(f"write failed: {exc}", 409) from exc
+            return
         view = memoryview(data)
         while view:
             try:
@@ -259,11 +339,18 @@ class Terminal:
             view = view[n:]
 
     def resize(self, cols: int, rows: int) -> None:
+        self.cols, self.rows = _clamp(cols, 20, 500, self.cols), _clamp(rows, 5, 200, self.rows)
+        if self._win is not None:
+            if self.exit_code is None:
+                try:
+                    self._win.resize(self.cols, self.rows)
+                except OSError:
+                    pass
+            return
         import fcntl
         import struct
         import termios
 
-        self.cols, self.rows = _clamp(cols, 20, 500, self.cols), _clamp(rows, 5, 200, self.rows)
         if self.exit_code is None:
             try:
                 fcntl.ioctl(self._master, termios.TIOCSWINSZ, struct.pack("HHHH", self.rows, self.cols, 0, 0))
@@ -274,6 +361,9 @@ class Terminal:
         if self._closed:
             return
         self._closed = True
+        if self._win is not None:
+            self._win.close()  # ends the whole job and closes the console; the pump then releases the handles
+            return
         self._stop_group()  # also what the shell left behind; a group that is already gone is not an error
         try:
             self._proc.wait(timeout=2)

@@ -1,4 +1,6 @@
 import { spawn, spawnSync, type ChildProcess } from "node:child_process";
+import { existsSync } from "node:fs";
+import { join } from "node:path";
 import { randomBytes } from "node:crypto";
 import { createServer } from "node:net";
 import http from "node:http";
@@ -8,9 +10,20 @@ import { RestartPolicy } from "./restartPolicy";
 
 // Drop '' and '.' from sys.path first so a rbit/ folder or json.py inside the user's
 // project can never shadow the real code (same guard the CLI desktop prototype uses).
+// argv[1] is the folder of the core bundled with the installed app ("" in a development checkout, where rbit is
+// installed in the interpreter); it is put on the path *after* the cleanup, and never read from the environment.
 const BOOT =
   "import sys, runpy; sys.path[:] = [p for p in sys.path if p not in ('', '.')]; " +
+  "core = sys.argv.pop(1); core and sys.path.insert(0, core); " +
   "runpy.run_module('rbit.cli', run_name='__main__', alter_sys=True)";
+
+/** The Python package folder shipped inside the installed app (resources/core), or "" when running from source. */
+export function bundledCoreDir(): string {
+  const resources = (process as NodeJS.Process & { resourcesPath?: string }).resourcesPath;
+  if (!resources) return "";
+  const dir = join(resources, "core");
+  return existsSync(join(dir, "rbit", "__init__.py")) ? dir : "";
+}
 
 function pythonCandidates(): string[] {
   const fromEnv = process.env.RBIT_PYTHON;
@@ -18,19 +31,35 @@ function pythonCandidates(): string[] {
   return fromEnv ? [fromEnv, ...list] : list;
 }
 
+/** `-I` makes Python ignore PYTHONPYCACHEPREFIX, so the cache folder chosen by the main process is passed as an option. */
+function pycacheArgs(): string[] {
+  const prefix = process.env.PYTHONPYCACHEPREFIX;
+  return prefix ? ["-X", `pycache_prefix=${prefix}`] : [];
+}
+
 /** Finds an interpreter that can import rbit. */
 export function probeCore(): CoreProbe {
+  const core = bundledCoreDir();
   for (const py of pythonCandidates()) {
     const r = spawnSync(
       py,
-      ["-I", "-c", "import rbit,sys;print(rbit.__version__ if hasattr(rbit,'__version__') else '?')"],
+      [
+        "-I",
+        ...pycacheArgs(),
+        "-c",
+        "import sys; sys.argv[1] and sys.path.insert(0, sys.argv[1]); " +
+          "import rbit; print(rbit.__version__ if hasattr(rbit,'__version__') else '?')",
+        core,
+      ],
       { encoding: "utf8", timeout: 15000 },
     );
     if (r.status === 0) return { ok: true, python: py, version: r.stdout.trim() };
   }
   return {
     ok: false,
-    error: "Python 3.10+ with the rbit package was not found. Install it with `pip install rbit` or set RBIT_PYTHON.",
+    error: core
+      ? "Python 3.10 or newer was not found. RBit Desktop bundles its core but needs a Python interpreter: install Python 3.10+ (python.org) or set RBIT_PYTHON."
+      : "Python 3.10+ with the rbit package was not found. Install it with `pip install rbit` or set RBIT_PYTHON.",
   };
 }
 
@@ -98,12 +127,13 @@ export class SidecarManager {
 
     const port = await freePort();
     const token = randomBytes(24).toString("base64url");
-    const child = spawn(probe.python, ["-I", "-c", BOOT, "serve", "--port", String(port), "-d", project.path], {
+    const child = spawn(probe.python, ["-I", ...pycacheArgs(), "-c", BOOT, bundledCoreDir(), "serve", "--port", String(port), "-d", project.path], {
       cwd: project.path,
       env: {
         ...process.env,
         PYTHONUNBUFFERED: "1",
         RBIT_SERVER_TOKEN: token,
+        RBIT_PARENT_PID: String(process.pid), // the core stops itself if this app dies without cleaning up (crash, kill -9)
         RBIT_APPROVALS: "1", // every shell command is confirmed by the user
         RBIT_SHELL_SANDBOX: process.env.RBIT_SHELL_SANDBOX || "auto",
       },

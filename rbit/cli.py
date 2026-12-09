@@ -6419,6 +6419,7 @@ def _run_serve(
             signal.signal(signal.SIGTERM, lambda _sig, _frame: (_ for _ in ()).throw(KeyboardInterrupt()))
         except ValueError:
             pass  # not the main thread (embedded use, tests): the caller owns signals
+    _watch_parent(os.environ.get("RBIT_PARENT_PID"))
     try:
         server.serve_forever()
     except KeyboardInterrupt:
@@ -6442,6 +6443,63 @@ def _run_serve(
             _time.sleep(0.05)
         terminals.close_all()
     return 0
+
+
+def _process_alive(pid: int) -> bool:
+    """True while process `pid` exists (not a zombie on Linux)."""
+    if pid <= 0:
+        return False
+    if os.name == "nt":
+        import ctypes
+
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)  # type: ignore[attr-defined]
+        kernel32.OpenProcess.restype = ctypes.c_void_p
+        handle = kernel32.OpenProcess(0x1000, False, pid)  # PROCESS_QUERY_LIMITED_INFORMATION
+        if not handle:
+            return False
+        try:
+            code = ctypes.c_ulong(0)
+            return bool(kernel32.GetExitCodeProcess(ctypes.c_void_p(handle), ctypes.byref(code))) and code.value == 259  # STILL_ACTIVE
+        finally:
+            kernel32.CloseHandle(ctypes.c_void_p(handle))
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    try:
+        return Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()[0] != "Z"
+    except (OSError, IndexError):
+        return True
+
+
+def _watch_parent(raw: str | None, interval: float = 2.0) -> None:
+    """When the program that started this server (the desktop app) dies without stopping it, stop the server too.
+
+    `RBIT_PARENT_PID` is set by the desktop app. A crash or a kill -9 of the app cannot run its own cleanup, and the
+    server would otherwise keep running with its terminals and the agent's commands. Stopping goes through the same
+    path as Ctrl+C / SIGTERM (cancel turns, close terminals). Not set: nothing is watched.
+    """
+    try:
+        parent = int(raw or "")
+    except ValueError:
+        return
+    if parent <= 0 or parent == os.getpid():
+        return
+
+    import _thread
+    import threading
+    import time
+
+    def watch() -> None:
+        while True:
+            time.sleep(interval)
+            if not _process_alive(parent):
+                _thread.interrupt_main()
+                return
+
+    threading.Thread(target=watch, daemon=True, name="rbit-parent-watch").start()
 
 
 def _scan_tree(workspace: Path, snapshot: dict[str, float], report: bool = True) -> list[str]:

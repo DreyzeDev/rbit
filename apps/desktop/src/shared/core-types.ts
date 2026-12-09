@@ -197,4 +197,5 @@ export interface SandboxReport {
   label: string;
   network: boolean;
   detail: string;
+  terminals?: { supported: boolean; kind: "pty" | "conpty" | null; confined: boolean; detail: string };
 }

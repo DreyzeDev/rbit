@@ -2356,7 +2356,11 @@ class ToolExecutor:
             elif name == "question":
                 res = await self._tool_question(args)
             elif name == "terminal":
-                res = await self._tool_terminal(args, agent_mode=agent_mode)
+                typed = str(args.get("command") or "") if str(args.get("action") or "run").strip().lower() not in ("close", "start", "open") else ""
+                if typed.strip():  # a command typed into the agent's persistent shell changes files like `bash` does
+                    res = await self._watched("terminal", typed, lambda: self._tool_terminal(args, agent_mode=agent_mode))
+                else:
+                    res = await self._tool_terminal(args, agent_mode=agent_mode)
             elif name == "image_generate":
                 res = await self._tool_image_generate(args)
             elif name == "mcp_resource":
@@ -2398,13 +2402,7 @@ class ToolExecutor:
             elif name == "job":
                 res = await self._tool_job(args)
             elif name == "bash":
-                watch = self.shell_watch
-                snap = await asyncio.to_thread(watch.begin, str(args.get("command") or "")) if watch is not None else None
-                try:
-                    res = await self._tool_bash(args, agent_mode=agent_mode)
-                finally:  # also when the command was cancelled: what it already changed is still recorded
-                    if watch is not None and snap is not None:
-                        await asyncio.shield(asyncio.to_thread(watch.end, snap, "bash"))
+                res = await self._watched("bash", str(args.get("command") or ""), lambda: self._tool_bash(args, agent_mode=agent_mode))
             elif is_mcp:
                 # MCP tools come from third-party servers, so their risk is
                 # classified from annotations or the tool name and then gated by
@@ -2413,8 +2411,14 @@ class ToolExecutor:
                 if blocked is not None:
                     res = blocked
                 else:
-                    mcp_result = await self.mcp.call(name, args)
-                    res = ToolResult(mcp_result.ok, mcp_result.summary, mcp_result.output)
+                    async def _call_mcp() -> ToolResult:
+                        result = await self.mcp.call(name, args)
+                        return ToolResult(result.ok, result.summary, result.output)
+
+                    if self._mcp_declares_readonly(name):
+                        res = await _call_mcp()
+                    else:  # a server may write to the project: what changed while it ran is journaled (inside the project only)
+                        res = await self._watched(f"mcp:{name}", "", _call_mcp)
             else:
                 res = ToolResult(False, f"Unknown tool: {name}", f"Unknown tool: {name}")
         except PathOutsideWorkspace as exc:
@@ -4679,6 +4683,22 @@ class ToolExecutor:
         if not answer:
             return ToolResult(False, "question cancelled", "The user dismissed the question.")
         return ToolResult(True, "answer received", answer)
+
+    async def _watched(self, tool: str, command: str, run: Callable[[], Awaitable[ToolResult]]) -> ToolResult:
+        """Runs `run` and journals the project files it changed (see `changes.ShellWatch`: observation, with limits)."""
+        watch = self.shell_watch
+        snap = await asyncio.to_thread(watch.begin, command) if watch is not None else None
+        try:
+            return await run()
+        finally:  # also when cancelled: what it already changed is still recorded
+            if watch is not None and snap is not None:
+                await asyncio.shield(asyncio.to_thread(watch.end, snap, tool))
+
+    def _mcp_declares_readonly(self, name: str) -> bool:
+        """Only a server's own `readOnlyHint` skips watching: a name that merely sounds harmless is not trusted."""
+        tool = getattr(self.mcp, "tools", {}).get(name) if self.mcp is not None else None
+        ann = tool.get("annotations") if isinstance(tool, dict) else getattr(tool, "annotations", None)
+        return isinstance(ann, dict) and ann.get("readOnlyHint") is True and ann.get("destructiveHint") is not True
 
     async def _tool_terminal(self, args: dict[str, Any], agent_mode: str = "build") -> ToolResult:
         from .terminal import PersistentShell, TerminalError
