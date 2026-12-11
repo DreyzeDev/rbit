@@ -1,0 +1,809 @@
+// !$*UTF8*$!
+{
+	archiveVersion = 1;
+	classes = {
+	};
+	objectVersion = 56;
+	objects = {
+
+/* Begin PBXBuildFile section */
+		08A76A1AC9118BDF4D8E7095 = {
+			isa = PBXBuildFile;
+			fileRef = CBAC4F78E70819A8B51AFED9;
+		};
+		0E7029273E73B72DCC43D987 = {
+			isa = PBXBuildFile;
+			fileRef = DABAF39C90AD5207E56E5737;
+		};
+		26EB400FC274C3639EDE1ABE = {
+			isa = PBXBuildFile;
+			fileRef = 98C4D94B5E3648AB3F798559;
+		};
+		3E6D9743BA4EA3DB1BA40BEC = {
+			isa = PBXBuildFile;
+			fileRef = DC6D78D433244F78466AB265;
+		};
+		41E94C04CEEBCCD2F2A6AC51 = {
+			isa = PBXBuildFile;
+			fileRef = 29708E92353207C7DFDC778F;
+		};
+		41ECF6DBB8CABBA727AD2ABF = {
+			isa = PBXBuildFile;
+			fileRef = 943244FAD957CBFC64D912B5;
+		};
+		4AC8EE33DBB067D3FDE7693E = {
+			isa = PBXBuildFile;
+			fileRef = 98C4D94B5E3648AB3F798559;
+		};
+		607E4690FE680504945C3831 = {
+			isa = PBXBuildFile;
+			fileRef = CBAC4F78E70819A8B51AFED9;
+		};
+		67FF7C2873752B1444194F95 = {
+			isa = PBXBuildFile;
+			fileRef = 00F07253F7500CE9E4F918E4;
+		};
+		77853B73CA884467644B028D = {
+			isa = PBXBuildFile;
+			fileRef = CDD37DFCEF4EF69347AF7EE3;
+		};
+		78A6AFE0CA093404FF1861EB = {
+			isa = PBXBuildFile;
+			fileRef = AA1D63D430703935AF6DA918;
+		};
+		7B6FA2508EEB431BECA085F9 = {
+			isa = PBXBuildFile;
+			fileRef = B550AFE431EE917864544034;
+		};
+		8BF8F74650AA5A9056631EFF = {
+			isa = PBXBuildFile;
+			fileRef = 83D13E2427906443668BCD3B;
+		};
+		94D33B05B2B84E3B063D2ACD = {
+			isa = PBXBuildFile;
+			fileRef = 1F16FD113B4D215722486F90;
+		};
+		9BBF47E3B959E27D2F2056FC = {
+			isa = PBXBuildFile;
+			fileRef = 1F16FD113B4D215722486F90;
+		};
+		9F8248E5ED48BB32F51E5645 = {
+			isa = PBXBuildFile;
+			fileRef = ADA355EF706B0A69572C1580;
+		};
+		A11E9993CFF10B81BD50EC1E = {
+			isa = PBXBuildFile;
+			fileRef = 442707FAFE8DC63D275159B4;
+		};
+		A18CDDC3DEC1F65B32DE3816 = {
+			isa = PBXBuildFile;
+			fileRef = C3937C19E0EDD4FCF7379750;
+		};
+		A268918424F7BBC11DB752F2 = {
+			isa = PBXBuildFile;
+			fileRef = CFEE55A02984C083C52C8EFC;
+			settings = {
+				ATTRIBUTES = (
+					RemoveHeadersOnCopy,
+				);
+			};
+		};
+		A83C35ECE299CE8A4DCDDB12 = {
+			isa = PBXBuildFile;
+			fileRef = F79D12E69F06134AAA82064E;
+		};
+		AFCD2544BAF54644A785D392 = {
+			isa = PBXBuildFile;
+			fileRef = C3937C19E0EDD4FCF7379750;
+		};
+		B7BAE1C690AA9BCFD2A75F71 = {
+			isa = PBXBuildFile;
+			fileRef = 0F66C572B57812E2646743FC;
+		};
+		BDD6AD1F76A117C3F93788EF = {
+			isa = PBXBuildFile;
+			fileRef = D8D44A9F2894842ACE81A5A7;
+		};
+		C175C6B13A78632F9CF5B14E = {
+			isa = PBXBuildFile;
+			fileRef = D35EC48B6F8BFCC8DF5C8E6B;
+		};
+		CA969AF028F3F3F74F1B982D = {
+			isa = PBXBuildFile;
+			fileRef = 28C32C86B1377FDC9965966C;
+		};
+		E4DCBD83CB18D436883886A9 = {
+			isa = PBXBuildFile;
+			fileRef = 78AAD2FBA79C79E64DB7ECDB;
+		};
+		EBAF7E8250D327DD0FD7AC70 = {
+			isa = PBXBuildFile;
+			fileRef = 2186FEEB528EA0BB29209E6C;
+		};
+		F17EBCE21FB074C2EDC3DD21 = {
+			isa = PBXBuildFile;
+			fileRef = A6DBA3290DC1B9B49A9CE4AC;
+		};
+		FEE0B369C8F0532FF8F1874E = {
+			isa = PBXBuildFile;
+			fileRef = B9D8CC7BBC37523CC49AFC69;
+		};
+/* End PBXBuildFile section */
+
+/* Begin PBXContainerItemProxy section */
+		6332FA84B7BDEC43CA23DF4F = {
+			isa = PBXContainerItemProxy;
+			containerPortal = 46F86FAA6BBF9AC94A7E4595;
+			proxyType = 1;
+			remoteGlobalIDString = 3B349027366F684A61204B00;
+			remoteInfo = RbitWidgets;
+		};
+/* End PBXContainerItemProxy section */
+
+/* Begin PBXCopyFilesBuildPhase section */
+		D6062DB1E0DCAEA4BCC38674 = {
+			isa = PBXCopyFilesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				A268918424F7BBC11DB752F2,
+			);
+			name = "Embed Foundation Extensions";
+			dstPath = "";
+			dstSubfolderSpec = 13;
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXCopyFilesBuildPhase section */
+
+/* Begin PBXFileReference section */
+		00F07253F7500CE9E4F918E4 = {
+			isa = PBXFileReference;
+			lastKnownFileType = sourcecode.swift;
+			path = Turn.swift;
+			sourceTree = "<group>";
+		};
+		0F66C572B57812E2646743FC = {
+			isa = PBXFileReference;
+			lastKnownFileType = sourcecode.swift;
+			path = RootView.swift;
+			sourceTree = "<group>";
+		};
+		1F16FD113B4D215722486F90 = {
+			isa = PBXFileReference;
+			lastKnownFileType = sourcecode.swift;
+			path = RbitActivity.swift;
+			sourceTree = "<group>";
+		};
+		2186FEEB528EA0BB29209E6C = {
+			isa = PBXFileReference;
+			lastKnownFileType = sourcecode.swift;
+			path = AppSettings.swift;
+			sourceTree = "<group>";
+		};
+		28C32C86B1377FDC9965966C = {
+			isa = PBXFileReference;
+			lastKnownFileType = sourcecode.swift;
+			path = ProjectView.swift;
+			sourceTree = "<group>";
+		};
+		29708E92353207C7DFDC778F = {
+			isa = PBXFileReference;
+			lastKnownFileType = sourcecode.swift;
+			path = LiveActivityController.swift;
+			sourceTree = "<group>";
+		};
+		43D7A1883E9BAFF390C79706 = {
+			isa = PBXFileReference;
+			lastKnownFileType = text.plist.entitlements;
+			path = RbitWidgets.entitlements;
+			sourceTree = "<group>";
+		};
+		442707FAFE8DC63D275159B4 = {
+			isa = PBXFileReference;
+			lastKnownFileType = sourcecode.swift;
+			path = OnboardingView.swift;
+			sourceTree = "<group>";
+		};
+		5E389DD53DECE08FA9D8E05A = {
+			isa = PBXFileReference;
+			lastKnownFileType = text.plist.xml;
+			path = Info.plist;
+			sourceTree = "<group>";
+		};
+		771EC38BF766632F4E0D975C = {
+			isa = PBXFileReference;
+			lastKnownFileType = text.plist.entitlements;
+			path = RbitNext.entitlements;
+			sourceTree = "<group>";
+		};
+		78AAD2FBA79C79E64DB7ECDB = {
+			isa = PBXFileReference;
+			lastKnownFileType = sourcecode.swift;
+			path = API.swift;
+			sourceTree = "<group>";
+		};
+		83D13E2427906443668BCD3B = {
+			isa = PBXFileReference;
+			lastKnownFileType = sourcecode.swift;
+			path = LiveActivityWidget.swift;
+			sourceTree = "<group>";
+		};
+		84337AD8D27FCD69AF2C4FC2 = {
+			isa = PBXFileReference;
+			explicitFileType = wrapper.application;
+			includeInIndex = 0;
+			path = RbitNext.app;
+			sourceTree = BUILT_PRODUCTS_DIR;
+		};
+		943244FAD957CBFC64D912B5 = {
+			isa = PBXFileReference;
+			lastKnownFileType = sourcecode.swift;
+			path = RbitNextApp.swift;
+			sourceTree = "<group>";
+		};
+		98C4D94B5E3648AB3F798559 = {
+			isa = PBXFileReference;
+			lastKnownFileType = sourcecode.swift;
+			path = Bit.swift;
+			sourceTree = "<group>";
+		};
+		A6DBA3290DC1B9B49A9CE4AC = {
+			isa = PBXFileReference;
+			lastKnownFileType = sourcecode.swift;
+			path = HomeView.swift;
+			sourceTree = "<group>";
+		};
+		AA1D63D430703935AF6DA918 = {
+			isa = PBXFileReference;
+			lastKnownFileType = sourcecode.swift;
+			path = Components.swift;
+			sourceTree = "<group>";
+		};
+		ADA355EF706B0A69572C1580 = {
+			isa = PBXFileReference;
+			lastKnownFileType = sourcecode.swift;
+			path = SessionView.swift;
+			sourceTree = "<group>";
+		};
+		B550AFE431EE917864544034 = {
+			isa = PBXFileReference;
+			lastKnownFileType = sourcecode.swift;
+			path = Notifications.swift;
+			sourceTree = "<group>";
+		};
+		B9D8CC7BBC37523CC49AFC69 = {
+			isa = PBXFileReference;
+			lastKnownFileType = sourcecode.swift;
+			path = RbitClient.swift;
+			sourceTree = "<group>";
+		};
+		C3937C19E0EDD4FCF7379750 = {
+			isa = PBXFileReference;
+			lastKnownFileType = sourcecode.swift;
+			path = Tokens.swift;
+			sourceTree = "<group>";
+		};
+		CBAC4F78E70819A8B51AFED9 = {
+			isa = PBXFileReference;
+			lastKnownFileType = sourcecode.swift;
+			path = SharedStore.swift;
+			sourceTree = "<group>";
+		};
+		CDD37DFCEF4EF69347AF7EE3 = {
+			isa = PBXFileReference;
+			lastKnownFileType = sourcecode.swift;
+			path = ApprovalSheet.swift;
+			sourceTree = "<group>";
+		};
+		CFEE55A02984C083C52C8EFC = {
+			isa = PBXFileReference;
+			explicitFileType = "wrapper.app-extension";
+			includeInIndex = 0;
+			path = RbitWidgets.appex;
+			sourceTree = BUILT_PRODUCTS_DIR;
+		};
+		D0DBD5C939024DF62DC1CBF4 = {
+			isa = PBXFileReference;
+			lastKnownFileType = text.plist.xml;
+			path = Info.plist;
+			sourceTree = "<group>";
+		};
+		D35EC48B6F8BFCC8DF5C8E6B = {
+			isa = PBXFileReference;
+			lastKnownFileType = folder.assetcatalog;
+			path = Assets.xcassets;
+			sourceTree = "<group>";
+		};
+		D8D44A9F2894842ACE81A5A7 = {
+			isa = PBXFileReference;
+			lastKnownFileType = sourcecode.swift;
+			path = StatusWidget.swift;
+			sourceTree = "<group>";
+		};
+		DABAF39C90AD5207E56E5737 = {
+			isa = PBXFileReference;
+			lastKnownFileType = sourcecode.swift;
+			path = AppModel.swift;
+			sourceTree = "<group>";
+		};
+		DC6D78D433244F78466AB265 = {
+			isa = PBXFileReference;
+			lastKnownFileType = sourcecode.swift;
+			path = SettingsView.swift;
+			sourceTree = "<group>";
+		};
+		F79D12E69F06134AAA82064E = {
+			isa = PBXFileReference;
+			lastKnownFileType = sourcecode.swift;
+			path = RbitWidgetsBundle.swift;
+			sourceTree = "<group>";
+		};
+/* End PBXFileReference section */
+
+/* Begin PBXFrameworksBuildPhase section */
+		0BC31D12D08ABE6783D1D603 = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		6464CBCF44A21E81060591AB = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXFrameworksBuildPhase section */
+
+/* Begin PBXGroup section */
+		1645CED80D0FA3C47282F2F8 = {
+			isa = PBXGroup;
+			children = (
+				DABAF39C90AD5207E56E5737,
+				2186FEEB528EA0BB29209E6C,
+				29708E92353207C7DFDC778F,
+				B550AFE431EE917864544034,
+			);
+			path = State;
+			sourceTree = "<group>";
+		};
+		2F3A6B1E78F896718625FF06 = {
+			isa = PBXGroup;
+			children = (
+				84337AD8D27FCD69AF2C4FC2,
+				CFEE55A02984C083C52C8EFC,
+			);
+			name = Products;
+			sourceTree = "<group>";
+		};
+		518DA81DB9B99529C0C0AEBE = {
+			isa = PBXGroup;
+			children = (
+				D1D0524B025E57AFFF263442,
+				B46A6AFB1DC88CE23F6E63F1,
+				60068F95D7FA45275A90C0CB,
+				2F3A6B1E78F896718625FF06,
+			);
+			sourceTree = "<group>";
+		};
+		60068F95D7FA45275A90C0CB = {
+			isa = PBXGroup;
+			children = (
+				D0DBD5C939024DF62DC1CBF4,
+				83D13E2427906443668BCD3B,
+				43D7A1883E9BAFF390C79706,
+				F79D12E69F06134AAA82064E,
+				D8D44A9F2894842ACE81A5A7,
+			);
+			path = Widgets;
+			sourceTree = "<group>";
+		};
+		7C26541AA1291173D19A04FA = {
+			isa = PBXGroup;
+			children = (
+				78AAD2FBA79C79E64DB7ECDB,
+				B9D8CC7BBC37523CC49AFC69,
+				00F07253F7500CE9E4F918E4,
+			);
+			path = Model;
+			sourceTree = "<group>";
+		};
+		99D45A13655825DDF9DB3FC4 = {
+			isa = PBXGroup;
+			children = (
+				CDD37DFCEF4EF69347AF7EE3,
+				AA1D63D430703935AF6DA918,
+				A6DBA3290DC1B9B49A9CE4AC,
+				442707FAFE8DC63D275159B4,
+				28C32C86B1377FDC9965966C,
+				0F66C572B57812E2646743FC,
+				ADA355EF706B0A69572C1580,
+				DC6D78D433244F78466AB265,
+			);
+			path = Views;
+			sourceTree = "<group>";
+		};
+		B46A6AFB1DC88CE23F6E63F1 = {
+			isa = PBXGroup;
+			children = (
+				98C4D94B5E3648AB3F798559,
+				1F16FD113B4D215722486F90,
+				CBAC4F78E70819A8B51AFED9,
+				C3937C19E0EDD4FCF7379750,
+			);
+			path = Shared;
+			sourceTree = "<group>";
+		};
+		D1D0524B025E57AFFF263442 = {
+			isa = PBXGroup;
+			children = (
+				D35EC48B6F8BFCC8DF5C8E6B,
+				5E389DD53DECE08FA9D8E05A,
+				771EC38BF766632F4E0D975C,
+				943244FAD957CBFC64D912B5,
+				7C26541AA1291173D19A04FA,
+				1645CED80D0FA3C47282F2F8,
+				99D45A13655825DDF9DB3FC4,
+			);
+			path = App;
+			sourceTree = "<group>";
+		};
+/* End PBXGroup section */
+
+/* Begin PBXNativeTarget section */
+		3B349027366F684A61204B00 = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = FDA4A50F4ADCDF2B4290434C;
+			buildPhases = (
+				C0A37F2271B2F9E1BA8E0F61,
+				0BC31D12D08ABE6783D1D603,
+				09D27CE9CD22284E08946B79,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			name = RbitWidgets;
+			productName = RbitWidgets;
+			productReference = CFEE55A02984C083C52C8EFC;
+			productType = "com.apple.product-type.app-extension";
+		};
+		E3435DDA2687639586BF0B70 = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = 1D97B77EAD2380603A3F2A82;
+			buildPhases = (
+				9872F502CB7CC97062631D09,
+				6464CBCF44A21E81060591AB,
+				EECAEE5718F50B50CAC7C5BF,
+				D6062DB1E0DCAEA4BCC38674,
+			);
+			buildRules = (
+			);
+			dependencies = (
+				C2DC6B12B35EDE702AA2274D,
+			);
+			name = RbitNext;
+			productName = RbitNext;
+			productReference = 84337AD8D27FCD69AF2C4FC2;
+			productType = "com.apple.product-type.application";
+		};
+/* End PBXNativeTarget section */
+
+/* Begin PBXProject section */
+		46F86FAA6BBF9AC94A7E4595 = {
+			isa = PBXProject;
+			attributes = {
+				BuildIndependentTargetsInParallel = 1;
+				LastSwiftUpdateCheck = 1600;
+				LastUpgradeCheck = 1600;
+				TargetAttributes = {
+					E3435DDA2687639586BF0B70 = {
+						CreatedOnToolsVersion = 16.0;
+					};
+					3B349027366F684A61204B00 = {
+						CreatedOnToolsVersion = 16.0;
+					};
+				};
+			};
+			buildConfigurationList = 1F4E3D13C2320EDA50221924;
+			compatibilityVersion = "Xcode 14.0";
+			developmentRegion = ru;
+			hasScannedForEncodings = 0;
+			knownRegions = (
+				en,
+				Base,
+				ru,
+			);
+			mainGroup = 518DA81DB9B99529C0C0AEBE;
+			productRefGroup = 2F3A6B1E78F896718625FF06;
+			projectDirPath = "";
+			projectRoot = "";
+			targets = (
+				E3435DDA2687639586BF0B70,
+				3B349027366F684A61204B00,
+			);
+		};
+/* End PBXProject section */
+
+/* Begin PBXResourcesBuildPhase section */
+		09D27CE9CD22284E08946B79 = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		EECAEE5718F50B50CAC7C5BF = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				C175C6B13A78632F9CF5B14E,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXResourcesBuildPhase section */
+
+/* Begin PBXSourcesBuildPhase section */
+		9872F502CB7CC97062631D09 = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				E4DCBD83CB18D436883886A9,
+				FEE0B369C8F0532FF8F1874E,
+				67FF7C2873752B1444194F95,
+				41ECF6DBB8CABBA727AD2ABF,
+				0E7029273E73B72DCC43D987,
+				EBAF7E8250D327DD0FD7AC70,
+				41E94C04CEEBCCD2F2A6AC51,
+				7B6FA2508EEB431BECA085F9,
+				77853B73CA884467644B028D,
+				78A6AFE0CA093404FF1861EB,
+				F17EBCE21FB074C2EDC3DD21,
+				A11E9993CFF10B81BD50EC1E,
+				CA969AF028F3F3F74F1B982D,
+				B7BAE1C690AA9BCFD2A75F71,
+				9F8248E5ED48BB32F51E5645,
+				3E6D9743BA4EA3DB1BA40BEC,
+				4AC8EE33DBB067D3FDE7693E,
+				9BBF47E3B959E27D2F2056FC,
+				607E4690FE680504945C3831,
+				AFCD2544BAF54644A785D392,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		C0A37F2271B2F9E1BA8E0F61 = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				26EB400FC274C3639EDE1ABE,
+				94D33B05B2B84E3B063D2ACD,
+				08A76A1AC9118BDF4D8E7095,
+				A18CDDC3DEC1F65B32DE3816,
+				8BF8F74650AA5A9056631EFF,
+				A83C35ECE299CE8A4DCDDB12,
+				BDD6AD1F76A117C3F93788EF,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXSourcesBuildPhase section */
+
+/* Begin PBXTargetDependency section */
+		C2DC6B12B35EDE702AA2274D = {
+			isa = PBXTargetDependency;
+			target = 3B349027366F684A61204B00;
+			targetProxy = 6332FA84B7BDEC43CA23DF4F;
+		};
+/* End PBXTargetDependency section */
+
+/* Begin XCBuildConfiguration section */
+		0615050D04BD2DC4E6CFFAFF = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 1;
+				DEVELOPMENT_TEAM = "";
+				GENERATE_INFOPLIST_FILE = NO;
+				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
+				MARKETING_VERSION = 2.0;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
+				SUPPORTS_MACCATALYST = NO;
+				SUPPORTS_MAC_DESIGNED_FOR_IPHONE_IPAD = NO;
+				SWIFT_EMIT_LOC_STRINGS = YES;
+				SWIFT_STRICT_CONCURRENCY = minimal;
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = 1;
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
+				CODE_SIGN_ENTITLEMENTS = App/RbitNext.entitlements;
+				ENABLE_PREVIEWS = YES;
+				INFOPLIST_FILE = App/Info.plist;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = dev.dreyze.rbit.next;
+			};
+			name = Debug;
+		};
+		2761849A6D0E26CA4E1817A1 = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 1;
+				DEVELOPMENT_TEAM = "";
+				GENERATE_INFOPLIST_FILE = NO;
+				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
+				MARKETING_VERSION = 2.0;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
+				SUPPORTS_MACCATALYST = NO;
+				SUPPORTS_MAC_DESIGNED_FOR_IPHONE_IPAD = NO;
+				SWIFT_EMIT_LOC_STRINGS = YES;
+				SWIFT_STRICT_CONCURRENCY = minimal;
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = 1;
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
+				CODE_SIGN_ENTITLEMENTS = App/RbitNext.entitlements;
+				ENABLE_PREVIEWS = YES;
+				INFOPLIST_FILE = App/Info.plist;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = dev.dreyze.rbit.next;
+			};
+			name = Release;
+		};
+		4A43692AD8BCEEB8B727C85B = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				ASSETCATALOG_COMPILER_GENERATE_SWIFT_ASSET_SYMBOL_EXTENSIONS = YES;
+				CLANG_ENABLE_MODULES = YES;
+				CLANG_ENABLE_OBJC_ARC = YES;
+				COPY_PHASE_STRIP = NO;
+				ENABLE_STRICT_OBJC_MSGSEND = YES;
+				ENABLE_USER_SCRIPT_SANDBOXING = YES;
+				GCC_C_LANGUAGE_STANDARD = gnu17;
+				GCC_NO_COMMON_BLOCKS = YES;
+				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
+				LOCALIZATION_PREFERS_STRING_CATALOGS = YES;
+				MTL_FAST_MATH = YES;
+				SDKROOT = iphoneos;
+				SWIFT_STRICT_CONCURRENCY = minimal;
+				DEBUG_INFORMATION_FORMAT = dwarf;
+				ENABLE_TESTABILITY = YES;
+				GCC_DYNAMIC_NO_PIC = NO;
+				GCC_OPTIMIZATION_LEVEL = 0;
+				GCC_PREPROCESSOR_DEFINITIONS = (
+					"DEBUG=1",
+					"$(inherited)",
+				);
+				MTL_ENABLE_DEBUG_INFO = INCLUDE_SOURCE;
+				ONLY_ACTIVE_ARCH = YES;
+				SWIFT_ACTIVE_COMPILATION_CONDITIONS = "DEBUG $(inherited)";
+				SWIFT_OPTIMIZATION_LEVEL = "-Onone";
+			};
+			name = Debug;
+		};
+		70CE29FEBBD59D71E870199A = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 1;
+				DEVELOPMENT_TEAM = "";
+				GENERATE_INFOPLIST_FILE = NO;
+				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
+				MARKETING_VERSION = 2.0;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
+				SUPPORTS_MACCATALYST = NO;
+				SUPPORTS_MAC_DESIGNED_FOR_IPHONE_IPAD = NO;
+				SWIFT_EMIT_LOC_STRINGS = YES;
+				SWIFT_STRICT_CONCURRENCY = minimal;
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = 1;
+				CODE_SIGN_ENTITLEMENTS = Widgets/RbitWidgets.entitlements;
+				INFOPLIST_FILE = Widgets/Info.plist;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@executable_path/../../Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = dev.dreyze.rbit.next.widgets;
+				SKIP_INSTALL = YES;
+			};
+			name = Debug;
+		};
+		C28449456A5A705A7479770B = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				ASSETCATALOG_COMPILER_GENERATE_SWIFT_ASSET_SYMBOL_EXTENSIONS = YES;
+				CLANG_ENABLE_MODULES = YES;
+				CLANG_ENABLE_OBJC_ARC = YES;
+				COPY_PHASE_STRIP = NO;
+				ENABLE_STRICT_OBJC_MSGSEND = YES;
+				ENABLE_USER_SCRIPT_SANDBOXING = YES;
+				GCC_C_LANGUAGE_STANDARD = gnu17;
+				GCC_NO_COMMON_BLOCKS = YES;
+				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
+				LOCALIZATION_PREFERS_STRING_CATALOGS = YES;
+				MTL_FAST_MATH = YES;
+				SDKROOT = iphoneos;
+				SWIFT_STRICT_CONCURRENCY = minimal;
+				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
+				ENABLE_NS_ASSERTIONS = NO;
+				MTL_ENABLE_DEBUG_INFO = NO;
+				SWIFT_COMPILATION_MODE = wholemodule;
+				SWIFT_OPTIMIZATION_LEVEL = "-O";
+				VALIDATE_PRODUCT = YES;
+			};
+			name = Release;
+		};
+		EB895C6D878D54EF9F516502 = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 1;
+				DEVELOPMENT_TEAM = "";
+				GENERATE_INFOPLIST_FILE = NO;
+				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
+				MARKETING_VERSION = 2.0;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
+				SUPPORTS_MACCATALYST = NO;
+				SUPPORTS_MAC_DESIGNED_FOR_IPHONE_IPAD = NO;
+				SWIFT_EMIT_LOC_STRINGS = YES;
+				SWIFT_STRICT_CONCURRENCY = minimal;
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = 1;
+				CODE_SIGN_ENTITLEMENTS = Widgets/RbitWidgets.entitlements;
+				INFOPLIST_FILE = Widgets/Info.plist;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@executable_path/../../Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = dev.dreyze.rbit.next.widgets;
+				SKIP_INSTALL = YES;
+			};
+			name = Release;
+		};
+/* End XCBuildConfiguration section */
+
+/* Begin XCConfigurationList section */
+		1D97B77EAD2380603A3F2A82 = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				0615050D04BD2DC4E6CFFAFF,
+				2761849A6D0E26CA4E1817A1,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		1F4E3D13C2320EDA50221924 = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				4A43692AD8BCEEB8B727C85B,
+				C28449456A5A705A7479770B,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		FDA4A50F4ADCDF2B4290434C = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				70CE29FEBBD59D71E870199A,
+				EB895C6D878D54EF9F516502,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+/* End XCConfigurationList section */
+	};
+	rootObject = 46F86FAA6BBF9AC94A7E4595;
+}
