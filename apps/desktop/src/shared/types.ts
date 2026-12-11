@@ -75,6 +75,11 @@ export interface RbitBridge {
     abort(streamId: string): Promise<void>;
     onEvent(cb: (e: StreamEvent) => void): () => void;
   };
+  /** The `shell_sandbox` mode new cores start with. `source` says where it comes from; an environment value wins over the saved one. */
+  sandbox: {
+    getMode(): Promise<{ mode: "off" | "auto" | "strict"; source: "environment" | "settings" | "default" }>;
+    setMode(mode: "off" | "auto" | "strict"): Promise<{ mode: "off" | "auto" | "strict"; source: "environment" | "settings" | "default" }>;
+  };
   theme: {
     get(): Promise<"light" | "dark" | "system">;
     set(t: "light" | "dark" | "system"): Promise<void>;

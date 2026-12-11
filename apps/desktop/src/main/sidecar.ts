@@ -103,6 +103,8 @@ export class SidecarManager {
   constructor(
     private readonly resolveProject: (id: string) => Project | undefined,
     private readonly onStatus: (s: SidecarStatus) => void = () => undefined,
+    /** The `shell_sandbox` mode a core is started with (read at each start, so a changed setting applies to the next start). */
+    private readonly shellSandbox: () => string = () => process.env.RBIT_SHELL_SANDBOX || "auto",
   ) {}
 
   status(projectId: string): SidecarStatus {
@@ -135,7 +137,7 @@ export class SidecarManager {
         RBIT_SERVER_TOKEN: token,
         RBIT_PARENT_PID: String(process.pid), // the core stops itself if this app dies without cleaning up (crash, kill -9)
         RBIT_APPROVALS: "1", // every shell command is confirmed by the user
-        RBIT_SHELL_SANDBOX: process.env.RBIT_SHELL_SANDBOX || "auto",
+        RBIT_SHELL_SANDBOX: this.shellSandbox(),
       },
       stdio: ["ignore", "ignore", "pipe"],
     });

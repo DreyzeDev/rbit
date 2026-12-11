@@ -202,7 +202,7 @@ export function App() {
           </Suspense>
         )}
         {page === "code" ? null : page === "settings" ? (
-          <SettingsPage theme={pref} onTheme={setPref} />
+          <SettingsPage theme={pref} onTheme={setPref} client={ready ? client : null} projectName={activeProject?.name} />
         ) : page === "session" && client && sessionId && activeId ? (
           <Workspace client={client} projectId={activeId} sessionId={sessionId} agents={info.status?.agents ?? []} models={info.models} approvalsOn={info.status?.approvals ?? true} projectBusy={projectBusy} onBack={() => setPage("sessions")} onChanged={bump} />
         ) : page === "home" ? (

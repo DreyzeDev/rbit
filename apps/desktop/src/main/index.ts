@@ -1,10 +1,11 @@
 import { app, BrowserWindow, dialog, ipcMain, nativeTheme, shell } from "electron";
 import { randomUUID } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync } from "node:fs";
 import { join } from "node:path";
 import type { ApiRequest } from "../shared/types";
 import { relativeInside } from "./paths";
 import { ProjectStore } from "./projects";
+import { isShellSandboxMode, readSettings, resolveShellSandbox, writeSettings } from "./settings";
 import { probeCore, SidecarManager } from "./sidecar";
 
 type ThemePref = "light" | "dark" | "system";
@@ -14,28 +15,21 @@ const userData = app.getPath("userData");
 // (Program Files, an AppImage mount) and must not be modified by running it, so the caches go to the user data folder.
 if (!process.env.PYTHONPYCACHEPREFIX) process.env.PYTHONPYCACHEPREFIX = join(userData, "pycache");
 const projects = new ProjectStore(join(userData, "projects.json"));
+const settingsFile = join(userData, "settings.json");
 const sidecars = new SidecarManager(
   (id) => projects.get(id),
   (s) => {
     if (win && !win.isDestroyed()) win.webContents.send("sidecar:status-event", s);
   },
+  () => resolveShellSandbox(process.env.RBIT_SHELL_SANDBOX, readSettings(settingsFile).shellSandbox).mode,
 );
-const settingsFile = join(userData, "settings.json");
 
 function readTheme(): ThemePref {
-  try {
-    const t = JSON.parse(readFileSync(settingsFile, "utf8")).theme;
-    return t === "light" || t === "dark" ? t : "system";
-  } catch {
-    return "system";
-  }
+  return readSettings(settingsFile).theme ?? "system";
 }
 
 function writeTheme(theme: ThemePref): void {
-  mkdirSync(userData, { recursive: true });
-  const tmp = `${settingsFile}.tmp`;
-  writeFileSync(tmp, JSON.stringify({ theme }), "utf8");
-  renameSync(tmp, settingsFile);
+  writeSettings(settingsFile, { theme });
 }
 
 let win: BrowserWindow | null = null;
@@ -171,6 +165,12 @@ function registerIpc(): void {
     const v: ThemePref = t === "light" || t === "dark" ? t : "system";
     writeTheme(v);
     nativeTheme.themeSource = v;
+  });
+  handle("sandbox:getMode", () => resolveShellSandbox(process.env.RBIT_SHELL_SANDBOX, readSettings(settingsFile).shellSandbox));
+  handle("sandbox:setMode", (mode: unknown) => {
+    if (!isShellSandboxMode(mode)) throw new Error("bad sandbox mode");
+    writeSettings(settingsFile, { shellSandbox: mode });
+    return resolveShellSandbox(process.env.RBIT_SHELL_SANDBOX, mode);
   });
   handle("theme:resolved", () => (nativeTheme.shouldUseDarkColors ? "dark" : "light"));
 }

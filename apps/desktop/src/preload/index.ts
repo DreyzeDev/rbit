@@ -35,6 +35,10 @@ const bridge: RbitBridge = {
       return () => ipcRenderer.removeListener("stream:event", fn);
     },
   },
+  sandbox: {
+    getMode: () => invoke("sandbox:getMode"),
+    setMode: (mode) => invoke("sandbox:setMode", mode),
+  },
   theme: {
     get: () => invoke("theme:get"),
     set: (t) => invoke("theme:set", t),
