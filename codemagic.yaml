@@ -43,3 +43,43 @@ workflows:
     artifacts:
       - build.log
       - errors.txt
+
+  ios-v2-ipa:
+    name: iOS app v2 (unsigned IPA)
+    instance_type: mac_mini_m2
+    max_build_duration: 40
+    environment:
+      xcode: latest
+    # Started by hand in Codemagic. The IPA is unsigned: re-sign it when installing
+    # (Sideloadly, AltStore and similar do that with your Apple ID).
+    scripts:
+      - name: Build for iPhone without signing
+        script: |
+          set -o pipefail
+          xcodebuild -version
+          xcodebuild \
+            -project ios-v2/RbitNext.xcodeproj \
+            -scheme RbitNext \
+            -configuration Release \
+            -sdk iphoneos \
+            -destination 'generic/platform=iOS' \
+            -derivedDataPath build \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            build > build.log 2>&1 || true
+          grep -E "error: " build.log | sed "s|$CM_BUILD_DIR/||" | sort -u | head -80 | tee errors.txt || true
+          grep -q "\*\* BUILD SUCCEEDED \*\*" build.log
+      - name: Package RbitNext.ipa
+        script: |
+          app="build/Build/Products/Release-iphoneos/RbitNext.app"
+          test -d "$app/PlugIns/RbitWidgets.appex"
+          rm -rf Payload RbitNext.ipa
+          mkdir Payload
+          cp -R "$app" Payload/
+          zip -qry RbitNext.ipa Payload
+          ls -lh RbitNext.ipa
+    artifacts:
+      - RbitNext.ipa
+      - build.log
+      - errors.txt
