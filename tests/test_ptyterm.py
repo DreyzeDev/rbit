@@ -422,3 +422,24 @@ def test_a_sandboxed_terminal_survives_the_request_thread_that_created_it(ws: Pa
     term.write(b"echo still-alive-$((40+2))\n")  # type: ignore[attr-defined]
     assert "still-alive-42" in _read_all(term, 5)
     mgr.close_all()
+
+
+def test_the_shells_job_control_noise_inside_a_sandbox_is_not_shown(ws: Path) -> None:
+    if sandbox.backend() is None:
+        pytest.skip("needs a sandbox backend (the message only appears inside one)")
+    mgr = terminal.TerminalManager(ws)
+    term = mgr.create({"shell_sandbox": "auto"})
+    try:
+        term.write(b"echo ready-$((1+1))\n")
+        out = _read_all(term, 3)
+        assert "ready-2" in out
+        assert "cannot set terminal process group" not in out and "no job control" not in out
+    finally:
+        mgr.close_all()
+
+
+def test_only_the_known_startup_lines_are_removed() -> None:
+    noisy = b"bash: cannot set terminal process group (1): Inappropriate ioctl for device\r\nbash: no job control in this shell\r\nuser$ "
+    assert terminal._STARTUP_NOISE.sub(b"", noisy) == b"user$ "
+    other = b"bash: cd: nowhere: No such file or directory\r\n"
+    assert terminal._STARTUP_NOISE.sub(b"", other) == other

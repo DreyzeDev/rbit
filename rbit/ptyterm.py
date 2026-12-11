@@ -16,6 +16,7 @@ from __future__ import annotations
 import base64
 import concurrent.futures
 import os
+import re
 import shutil
 import signal
 import subprocess
@@ -33,6 +34,12 @@ READ_CHUNK = 16384
 # Secrets of the rbit process itself: a shell the user types into must not inherit them.
 _PRIVATE_ENV = {"RBIT_SERVER_TOKEN", "RBIT_PAIR_TOKEN"}
 _PRIVATE_SUFFIXES = ("_KEY", "_TOKEN", "_SECRET", "_PASSWORD", "_PASSPHRASE", "_PASS")
+# bash starting inside a sandbox is pid 1 of its own pid namespace and cannot take the terminal's process group: it
+# prints these two lines and works normally (no job control). They are noise, not a problem, and are dropped from the
+# first output only, so a later real message of the same kind is never hidden.
+_STARTUP_NOISE = re.compile(
+    rb"bash: cannot set terminal process group \(-?\d+\): Inappropriate ioctl for device\r?\n|bash: no job control in this shell\r?\n"
+)
 GROUP_GRACE_SECONDS = 3.0  # how long programs left in the terminal's process group get to exit after SIGHUP
 
 
@@ -212,6 +219,10 @@ class Terminal:
                 data = b""
             if not data:
                 break
+            if self.sandboxed and self._next_seq == 0:
+                data = _STARTUP_NOISE.sub(b"", data)
+                if not data:
+                    continue
             with self._cond:
                 self._chunks.append((self._next_seq, data))
                 self._next_seq += len(data)
