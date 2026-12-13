@@ -1,6 +1,6 @@
 // rbit desktop: spawns `rbit serve` (the local HTTP/NDJSON backend) and shows
 // the chat UI. Requires Python with the rbit package installed.
-const { app, BrowserWindow, shell, ipcMain, dialog } = require("electron");
+const { app, BrowserWindow, Menu, shell, ipcMain, dialog } = require("electron");
 const { pathToFileURL } = require("url");
 const { spawn } = require("child_process");
 const http = require("http");
@@ -181,7 +181,7 @@ function createWindow() {
     height: 860,
     minWidth: 900,
     minHeight: 600,
-    backgroundColor: "#141414",
+    backgroundColor: "#0e0e10",
     title: "rbit",
     autoHideMenuBar: true,
     webPreferences: {
@@ -208,8 +208,26 @@ app.on("second-instance", () => {
   }
 });
 
+// macOS: the default menu binds Cmd+M to "Minimize", which would swallow the model picker shortcut.
+// Keep the standard menus (copy/paste need the Edit menu) and move Minimize to Option+Cmd+M.
+function setMacMenu() {
+  if (process.platform !== "darwin") return;
+  Menu.setApplicationMenu(
+    Menu.buildFromTemplate([
+      { role: "appMenu" },
+      { role: "editMenu" },
+      { role: "viewMenu" },
+      {
+        label: "Window",
+        submenu: [{ role: "minimize", accelerator: "Alt+Command+M" }, { role: "zoom" }, { type: "separator" }, { role: "front" }],
+      },
+    ])
+  );
+}
+
 app.whenReady().then(async () => {
   if (!GOT_LOCK) return;
+  setMacMenu();
   PORT = await choosePort(PREFERRED_PORT);
   startBackend();
   backendReady = await waitBackend();

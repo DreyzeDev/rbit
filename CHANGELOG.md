@@ -6,6 +6,10 @@ All notable changes to rbit are documented here. The format follows
 
 ## [Unreleased]
 
+### Changed
+
+- **Desktop: new interface (rbit Desktop concept).** Sidebar with sessions (name + status: working, waiting for you, done), the agent's steps collapsed into one line, a "Changed N files" row that opens a separate review screen with the diff, an inline approval card with two buttons, a composer with "+" (mode and folder), a model chip with effort bars and a model/effort menu (Ctrl/Cmd+M), microphone and send. Bit sits on top of the composer and shows whether the agent is working, waiting or done. Codex-style settings with their own menu (General, Models, Sandbox, Keys, Appearance, Bit, Instructions, Archive). Dark and light themes; the UI is in Russian. The turn request now carries the chosen effort.
+
 ## [1.7.4] - 2026-12-02
 
 ### Added
