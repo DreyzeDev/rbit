@@ -1,0 +1,73 @@
+name: iOS app v2
+
+on:
+  push:
+    branches: [claude/ios-app-v2]
+    paths:
+      - "ios-v2/**"
+      - ".github/workflows/ios-v2.yml"
+  pull_request:
+    paths:
+      - "ios-v2/**"
+      - ".github/workflows/ios-v2.yml"
+  workflow_dispatch:
+
+concurrency:
+  group: ios-v2-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build for iOS Simulator
+    runs-on: macos-15
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: maxim-lobanov/setup-xcode@v1
+        with:
+          xcode-version: latest-stable
+
+      - name: Project file matches the sources
+        run: |
+          python3 ios-v2/generate_project.py
+          git diff --exit-code -- ios-v2/RbitNext.xcodeproj
+
+      - name: Build app and widget extension
+        run: |
+          set -o pipefail
+          xcodebuild -version
+          status=0
+          xcodebuild \
+            -project ios-v2/RbitNext.xcodeproj \
+            -scheme RbitNext \
+            -configuration Debug \
+            -sdk iphonesimulator \
+            -destination 'generic/platform=iOS Simulator' \
+            -derivedDataPath build \
+            CODE_SIGNING_ALLOWED=NO \
+            build 2>&1 | tee build.log | grep -E "error:|\*\* BUILD" || status=$?
+          # Errors as annotations, so they show on the pull request and through the API.
+          pattern='^(/[^:]+):([0-9]+):([0-9]+): error: (.*)$'
+          { grep -E "error: " build.log || true; } | sort -u | head -60 | while IFS= read -r line; do
+            if [[ "$line" =~ $pattern ]]; then
+              file="${BASH_REMATCH[1]#$GITHUB_WORKSPACE/}"
+              echo "::error file=${file},line=${BASH_REMATCH[2]},col=${BASH_REMATCH[3]}::${BASH_REMATCH[4]}"
+            else
+              echo "::error::${line}"
+            fi
+          done
+          grep -q "\*\* BUILD SUCCEEDED \*\*" build.log
+          test -d "build/Build/Products/Debug-iphonesimulator/RbitNext.app/PlugIns/RbitWidgets.appex"
+          echo "Built RbitNext.app with RbitWidgets.appex"
+
+      - name: Upload build log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ios-v2-build-log
+          path: build.log
+          if-no-files-found: ignore
